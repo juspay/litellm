@@ -8700,6 +8700,38 @@ async def test_key_aliases_admin_sees_all():
     assert "team_id IN " not in count_sql
 
 
+@pytest.mark.asyncio
+async def test_key_aliases_expires_as_datetime_and_string():
+    """expires may arrive from query_raw as either a datetime or a str; both must serialize without raising."""
+    from datetime import datetime as _dt
+
+    mock_prisma_client = AsyncMock()
+    expires_dt = _dt(2026, 1, 1, 0, 0, 0)
+    expires_str = "2026-01-01T00:00:00"
+    mock_prisma_client.db.query_raw = AsyncMock(
+        side_effect=[
+            [{"count": 2}],
+            [
+                {"key_alias": "alias-dt", "blocked": False, "expires": expires_dt},
+                {"key_alias": "alias-str", "blocked": False, "expires": expires_str},
+            ],
+        ]
+    )
+
+    with patch("litellm.proxy.proxy_server.prisma_client", mock_prisma_client):
+        result = await key_aliases(
+            user_api_key_dict=_make_admin_key_dict(),
+            page=1,
+            size=50,
+            search=None,
+        )
+
+    assert result["aliases"] == [
+        {"key_alias": "alias-dt", "blocked": False, "expires": expires_dt.isoformat()},
+        {"key_alias": "alias-str", "blocked": False, "expires": expires_str},
+    ]
+
+
 class TestValidateKeyAliasFormat:
     @pytest.fixture(autouse=True)
     def reset_key_alias_flag(self):

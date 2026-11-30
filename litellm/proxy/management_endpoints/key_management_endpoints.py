@@ -464,6 +464,16 @@ def common_key_access_checks(
 router = APIRouter()
 
 
+def _isoformat_expires(expires: Any) -> Optional[str]:
+    if expires is None:
+        return None
+    if isinstance(expires, datetime):
+        return expires.isoformat()
+    if isinstance(expires, str):
+        return expires
+    return str(expires)
+
+
 def handle_key_type(data: GenerateKeyRequest, data_json: dict) -> dict:
     """
     Handle the key type.
@@ -5459,7 +5469,7 @@ async def key_aliases(
             {
                 "key_alias": row["key_alias"],
                 "blocked": bool(row.get("blocked")) if row.get("blocked") is not None else False,
-                "expires": row["expires"].isoformat() if row.get("expires") else None,
+                "expires": _isoformat_expires(row.get("expires")),
             }
             for row in alias_rows
             if row.get("key_alias")
