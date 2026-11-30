@@ -45,7 +45,8 @@ async def _fetch_aliases(proxy_client, caller_cleartext: str, query: str) -> set
         headers={"Authorization": f"Bearer {caller_cleartext}"},
     )
     assert resp.status_code == 200, resp.text
-    return set(resp.json()["aliases"])
+    raw = resp.json()["aliases"]
+    return {entry["key_alias"] if isinstance(entry, dict) else entry for entry in raw}
 
 
 # ORG_ADMIN-role callers are stopped 401 by the management-route gate before
@@ -91,7 +92,11 @@ async def test_key_aliases_visibility(
     if expected_status != 200:
         return
 
-    visible = {known[a] for a in resp.json()["aliases"] if a in known}
+    raw_aliases = resp.json()["aliases"]
+    alias_strings = {
+        entry["key_alias"] if isinstance(entry, dict) else entry for entry in raw_aliases
+    }
+    visible = {known[a] for a in alias_strings if a in known}
     assert visible == set(
         expected_tags
     ), f"{actor.value}: expected {sorted(expected_tags)}, got {sorted(visible)}"

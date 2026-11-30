@@ -1,5 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../../../tests/test-utils";
 import { PaginatedModelSelect } from "./PaginatedModelSelect";
@@ -79,8 +80,8 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "GPT-4 (model-1)" })).toBeInTheDocument();
-      expect(screen.getByRole("option", { name: "Claude-3 (model-2)" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /GPT-4/ })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /Claude-3/ })).toBeInTheDocument();
     });
   });
 
@@ -106,7 +107,7 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "GPT-4 (model-1)" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /GPT-4/ })).toBeInTheDocument();
     });
   });
 
@@ -153,7 +154,7 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "GPT-4 (model-1)" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /GPT-4/ })).toBeInTheDocument();
     });
 
     const scrollableContainer = document.querySelector(".ant-select-dropdown .rc-virtual-list-holder");
@@ -225,9 +226,9 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "Valid Model (valid-id)" })).toBeInTheDocument();
-      expect(screen.queryByRole("option", { name: "No ID" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("option", { name: "Empty ID" })).not.toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /Valid Model/ })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /No ID/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /Empty ID/ })).not.toBeInTheDocument();
     });
   });
 
@@ -257,7 +258,7 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "id-only" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /id-only/ })).toBeInTheDocument();
     });
   });
 
@@ -285,9 +286,67 @@ describe("PaginatedModelSelect", () => {
     await userEvent.click(screen.getByRole("combobox"));
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "GPT-4 (model-1)" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /GPT-4/ })).toBeInTheDocument();
     });
 
     expect(mockFetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it("renders the api_base in the option when litellm_params.api_base is set", async () => {
+    mockUseInfiniteModelInfo.mockReturnValue({
+      ...defaultHookReturn,
+      data: {
+        pages: [
+          {
+            data: [
+              {
+                model_name: "GPT-4",
+                model_info: { id: "model-1" },
+                litellm_params: { api_base: "https://api.openai.com" },
+              },
+            ],
+            total_count: 1,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+      },
+    } as any);
+
+    renderWithProviders(<PaginatedModelSelect onChange={mockOnChange} />);
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByText("API base: https://api.openai.com")).toBeInTheDocument();
+    });
+  });
+
+  it("joins multiple selections into a comma-joined string on change", async () => {
+    const user = userEvent.setup({ delay: null });
+    const Container = () => {
+      const [value, setValue] = React.useState("");
+      return (
+        <PaginatedModelSelect
+          value={value}
+          onChange={(v) => {
+            setValue(v);
+            mockOnChange(v);
+          }}
+        />
+      );
+    };
+    renderWithProviders(<Container />);
+
+    await user.click(screen.getByRole("combobox"));
+    const first = await screen.findByRole("option", { name: /GPT-4/ });
+    await user.click(first);
+    await user.click(screen.getByRole("combobox"));
+    const second = await screen.findByRole("option", { name: /Claude-3/ });
+    await user.click(second);
+
+    await waitFor(() => {
+      expect(mockOnChange).toHaveBeenLastCalledWith("model-1,model-2");
+    });
   });
 });

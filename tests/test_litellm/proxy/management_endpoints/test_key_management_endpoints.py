@@ -8510,7 +8510,10 @@ async def test_key_aliases_response_shape():
     mock_prisma_client.db.query_raw = AsyncMock(
         side_effect=[
             [{"count": 2}],
-            [{"key_alias": "alias-alpha"}, {"key_alias": "alias-beta"}],
+            [
+                {"key_alias": "alias-alpha", "blocked": False, "expires": None},
+                {"key_alias": "alias-beta", "blocked": True, "expires": None},
+            ],
         ]
     )
 
@@ -8522,7 +8525,10 @@ async def test_key_aliases_response_shape():
             search=None,
         )
 
-    assert result["aliases"] == ["alias-alpha", "alias-beta"]
+    assert result["aliases"] == [
+        {"key_alias": "alias-alpha", "blocked": False, "expires": None},
+        {"key_alias": "alias-beta", "blocked": True, "expires": None},
+    ]
     assert result["total_count"] == 2
     assert result["current_page"] == 1
     assert result["total_pages"] == 1
@@ -8533,6 +8539,8 @@ async def test_key_aliases_response_shape():
     aliases_sql = mock_prisma_client.db.query_raw.call_args_list[1].args[0]
     assert "key_alias IS NOT NULL" in count_sql
     assert "key_alias IS NOT NULL" in aliases_sql
+    assert "blocked" in aliases_sql
+    assert "expires" in aliases_sql
 
 
 @pytest.mark.asyncio
@@ -8628,7 +8636,7 @@ async def test_key_aliases_internal_user_scoped_to_own_keys_and_teams():
     mock_prisma_client.db.query_raw = AsyncMock(
         side_effect=[
             [{"count": 1}],
-            [{"key_alias": "my-alias"}],
+            [{"key_alias": "my-alias", "blocked": False, "expires": None}],
         ]
     )
 
@@ -8645,7 +8653,9 @@ async def test_key_aliases_internal_user_scoped_to_own_keys_and_teams():
             search=None,
         )
 
-    assert result["aliases"] == ["my-alias"]
+    assert result["aliases"] == [
+        {"key_alias": "my-alias", "blocked": False, "expires": None}
+    ]
 
     # Verify the SQL includes user_id and team_id scoping
     count_sql = mock_prisma_client.db.query_raw.call_args_list[0].args[0]
@@ -8667,9 +8677,9 @@ async def test_key_aliases_admin_sees_all():
         side_effect=[
             [{"count": 3}],
             [
-                {"key_alias": "alias-a"},
-                {"key_alias": "alias-b"},
-                {"key_alias": "alias-c"},
+                {"key_alias": "alias-a", "blocked": False, "expires": None},
+                {"key_alias": "alias-b", "blocked": False, "expires": None},
+                {"key_alias": "alias-c", "blocked": False, "expires": None},
             ],
         ]
     )

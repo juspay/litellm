@@ -6582,7 +6582,7 @@ export interface paths {
          *
          *     Returns:
          *         {
-         *             "aliases": List[str],
+         *             "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
          *             "total_count": int,
          *             "current_page": int,
          *             "total_pages": int,

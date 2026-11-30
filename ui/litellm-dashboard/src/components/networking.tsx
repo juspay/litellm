@@ -2508,8 +2508,14 @@ export const keyListCall = async (
   }
 };
 
+export interface KeyAliasInfo {
+  key_alias: string;
+  blocked: boolean;
+  expires: string | null;
+}
+
 export interface PaginatedKeyAliasResponse {
-  aliases: string[];
+  aliases: KeyAliasInfo[];
   total_count: number;
   current_page: number;
   total_pages: number;

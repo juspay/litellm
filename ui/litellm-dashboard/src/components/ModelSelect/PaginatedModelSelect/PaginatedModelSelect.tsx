@@ -42,14 +42,24 @@ export const PaginatedModelSelect = ({
     if (!data?.pages) return [];
 
     const seen = new Set<string>();
-    const result: { label: string; value: string; modelName: string; modelId: string }[] = [];
+    const result: {
+      label: string;
+      value: string;
+      modelName: string;
+      modelId: string;
+      apiBase?: string;
+    }[] = [];
 
     for (const page of data.pages) {
       for (const model of page.data) {
         const modelId = model.model_info?.id ?? "";
         const modelName = model.model_name ?? "";
+        const litellmParams = (model.litellm_params ?? {}) as Record<string, unknown>;
+        const apiBase =
+          typeof litellmParams.api_base === "string" && litellmParams.api_base
+            ? litellmParams.api_base
+            : undefined;
 
-        // Dedupe by id - skip models without id (can't uniquely identify)
         if (!modelId || seen.has(modelId)) continue;
         seen.add(modelId);
 
@@ -58,6 +68,7 @@ export const PaginatedModelSelect = ({
           value: modelId,
           modelName,
           modelId,
+          apiBase,
         });
       }
     }
@@ -65,27 +76,28 @@ export const PaginatedModelSelect = ({
     return result;
   }, [data]);
 
-  const optionRender = (option: { data: { modelName: string; modelId: string; label: string } }) => {
-    const { modelName, modelId } = option.data;
+  const optionRender = (option: {
+    data: { modelName: string; modelId: string; apiBase?: string };
+  }) => {
+    const { modelName, modelId, apiBase } = option.data;
 
     return (
-      <>
+      <Space direction="vertical">
         {modelName ? (
-          <Space direction="vertical">
-            <Space direction="horizontal">
-              <Text strong>Model name:</Text>
-              <Text ellipsis>{modelName}</Text>
-            </Space>
-            <Text ellipsis type="secondary">
-              Model ID: {modelId}
-            </Text>
+          <Space direction="horizontal">
+            <Text strong>Model name:</Text>
+            <Text ellipsis>{modelName}</Text>
           </Space>
-        ) : (
+        ) : null}
+        <Text ellipsis type="secondary">
+          Model ID: {modelId}
+        </Text>
+        {apiBase ? (
           <Text ellipsis type="secondary">
-            Model ID: {modelId}
+            API base: {apiBase}
           </Text>
-        )}
-      </>
+        ) : null}
+      </Space>
     );
   };
 
@@ -103,14 +115,20 @@ export const PaginatedModelSelect = ({
     setDebouncedSearch(value);
   };
 
-  const handleChange = (v: string | string[] | null) => {
-    const normalized = typeof v === "string" ? v : Array.isArray(v) ? v[0] ?? "" : "";
-    onChange?.(normalized);
+  const selectedValues = useMemo(
+    () => (value ? value.split(",").filter(Boolean) : []),
+    [value],
+  );
+
+  const handleChange = (v: string[]) => {
+    onChange?.(v.join(","));
   };
 
   return (
     <Select
-      value={value || undefined}
+      mode="multiple"
+      maxTagCount="responsive"
+      value={selectedValues}
       onChange={handleChange}
       placeholder={placeholder}
       style={{ width: "100%", ...style }}
@@ -125,6 +143,7 @@ export const PaginatedModelSelect = ({
       notFoundContent={isLoading ? <LoadingOutlined spin /> : "No models found"}
       options={options}
       optionRender={optionRender}
+      popupMatchSelectWidth={false}
       popupRender={(menu) => (
         <>
           {menu}

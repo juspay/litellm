@@ -2,9 +2,7 @@ import FilterTeamDropdown from "../common_components/FilterTeamDropdown";
 import { PaginatedKeyAliasSelect } from "../KeyAliasSelect/PaginatedKeyAliasSelect/PaginatedKeyAliasSelect";
 import { PaginatedModelSelect } from "../ModelSelect/PaginatedModelSelect/PaginatedModelSelect";
 import { FilterOption } from "../molecules/filter";
-import { allEndUsersCall } from "../networking";
 import { ERROR_CODE_OPTIONS } from "./constants";
-import { FILTER_KEYS } from "./log_filter_logic";
 
 export function getLogFilterOptions(accessToken: string): FilterOption[] {
   return [
@@ -17,6 +15,7 @@ export function getLogFilterOptions(accessToken: string): FilterOption[] {
       name: "Status",
       label: "Status",
       isSearchable: false,
+      multi: true,
       options: [
         { label: "Success", value: "success" },
         { label: "Failure", value: "failure" },
@@ -28,20 +27,10 @@ export function getLogFilterOptions(accessToken: string): FilterOption[] {
       customComponent: PaginatedKeyAliasSelect,
     },
     {
-      name: "End User",
-      label: "End User",
-      isSearchable: true,
-      searchFn: async (searchText: string) => {
-        const data = await allEndUsersCall(accessToken);
-        const users = data?.map((u: any) => u.user_id) || [];
-        const filtered = users.filter((u: string) => u.toLowerCase().includes(searchText.toLowerCase()));
-        return filtered.map((u: string) => ({ label: u, value: u }));
-      },
-    },
-    {
       name: "Error Code",
       label: "Error Code",
       isSearchable: true,
+      multi: true,
       searchFn: async (searchText: string) => {
         if (!searchText) return ERROR_CODE_OPTIONS;
         const lower = searchText.toLowerCase();
@@ -67,11 +56,6 @@ export function getLogFilterOptions(accessToken: string): FilterOption[] {
       name: "Model",
       label: "Model",
       customComponent: PaginatedModelSelect,
-    },
-    {
-      name: FILTER_KEYS.PUBLIC_MODEL_OR_SEARCH_TOOL,
-      label: "Public model / search tool",
-      isSearchable: false,
     },
   ];
 }

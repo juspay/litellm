@@ -1,5 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../../../tests/test-utils";
 import { PaginatedKeyAliasSelect } from "./PaginatedKeyAliasSelect";
@@ -27,7 +28,10 @@ const mockUseInfiniteKeyAliases = vi.mocked(useInfiniteKeyAliases);
 const mockPagesWithAliases = {
   pages: [
     {
-      aliases: ["alias-1", "alias-2"],
+      aliases: [
+        { key_alias: "alias-1", blocked: false, expires: null },
+        { key_alias: "alias-2", blocked: false, expires: null },
+      ],
       total_count: 2,
       current_page: 1,
       total_pages: 1,
@@ -76,8 +80,8 @@ describe("PaginatedKeyAliasSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "alias-1" })).toBeInTheDocument();
-      expect(screen.getByRole("option", { name: "alias-2" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /alias-1/ })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /alias-2/ })).toBeInTheDocument();
     });
   });
 
@@ -88,7 +92,7 @@ describe("PaginatedKeyAliasSelect", () => {
     const combobox = screen.getByRole("combobox");
     await user.click(combobox);
 
-    const option = await screen.findByTitle("alias-1");
+    const option = await screen.findByRole("option", { name: /alias-1/ });
     await user.click(option);
 
     await waitFor(() => {
@@ -139,7 +143,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "alias-1" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /alias-1/ })).toBeInTheDocument();
     });
 
     const scrollableContainer = document.querySelector(".ant-select-dropdown .rc-virtual-list-holder");
@@ -152,7 +156,10 @@ describe("PaginatedKeyAliasSelect", () => {
       data: {
         pages: [
           {
-            aliases: ["alias-1", "alias-1"],
+            aliases: [
+              { key_alias: "alias-1", blocked: false, expires: null },
+              { key_alias: "alias-1", blocked: false, expires: null },
+            ],
             total_count: 2,
             current_page: 1,
             total_pages: 1,
@@ -168,7 +175,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      const options = screen.queryAllByRole("option", { name: "alias-1" });
+      const options = screen.queryAllByRole("option", { name: /alias-1/ });
       expect(options.length).toBe(1);
     });
   });
@@ -179,8 +186,11 @@ describe("PaginatedKeyAliasSelect", () => {
       data: {
         pages: [
           {
-            aliases: ["valid-alias", "", null],
-            total_count: 3,
+            aliases: [
+              { key_alias: "valid-alias", blocked: false, expires: null },
+              { key_alias: "", blocked: false, expires: null },
+            ],
+            total_count: 2,
             current_page: 1,
             total_pages: 1,
             size: 50,
@@ -195,7 +205,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await userEvent.click(combobox);
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "valid-alias" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /valid-alias/ })).toBeInTheDocument();
       const allOptions = screen.queryAllByRole("option");
       expect(allOptions.length).toBe(1);
     });
@@ -225,7 +235,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await userEvent.click(screen.getByRole("combobox"));
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: "alias-1" })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /alias-1/ })).toBeInTheDocument();
     });
 
     expect(mockFetchNextPage).not.toHaveBeenCalled();
@@ -244,6 +254,98 @@ describe("PaginatedKeyAliasSelect", () => {
 
     await waitFor(() => {
       expect(screen.getByText("No key aliases found")).toBeInTheDocument();
+    });
+  });
+
+  it("renders an Active badge for an unblocked, non-expired key", async () => {
+    renderWithProviders(<PaginatedKeyAliasSelect onChange={mockOnChange} />);
+
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /alias-1/ })).toHaveTextContent("Active");
+    });
+  });
+
+  it("renders a Blocked badge for a blocked key", async () => {
+    mockUseInfiniteKeyAliases.mockReturnValue({
+      ...defaultHookReturn,
+      data: {
+        pages: [
+          {
+            aliases: [{ key_alias: "blocked-alias", blocked: true, expires: null }],
+            total_count: 1,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+      },
+    } as any);
+
+    renderWithProviders(<PaginatedKeyAliasSelect onChange={mockOnChange} />);
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /blocked-alias/ })).toHaveTextContent("Blocked");
+    });
+  });
+
+  it("renders an Expired badge for a key whose expires is in the past", async () => {
+    mockUseInfiniteKeyAliases.mockReturnValue({
+      ...defaultHookReturn,
+      data: {
+        pages: [
+          {
+            aliases: [
+              {
+                key_alias: "expired-alias",
+                blocked: false,
+                expires: "2020-01-01T00:00:00",
+              },
+            ],
+            total_count: 1,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+      },
+    } as any);
+
+    renderWithProviders(<PaginatedKeyAliasSelect onChange={mockOnChange} />);
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /expired-alias/ })).toHaveTextContent("Expired");
+    });
+  });
+
+  it("joins multiple selections into a comma-joined string on change", async () => {
+    const user = userEvent.setup({ delay: null });
+    const Container = () => {
+      const [value, setValue] = React.useState("");
+      return (
+        <PaginatedKeyAliasSelect
+          value={value}
+          onChange={(v) => {
+            setValue(v);
+            mockOnChange(v);
+          }}
+        />
+      );
+    };
+    renderWithProviders(<Container />);
+
+    await user.click(screen.getByRole("combobox"));
+    const first = await screen.findByRole("option", { name: /alias-1/ });
+    await user.click(first);
+    await user.click(screen.getByRole("combobox"));
+    const second = await screen.findByRole("option", { name: /alias-2/ });
+    await user.click(second);
+
+    await waitFor(() => {
+      expect(mockOnChange).toHaveBeenLastCalledWith("alias-1,alias-2");
     });
   });
 });

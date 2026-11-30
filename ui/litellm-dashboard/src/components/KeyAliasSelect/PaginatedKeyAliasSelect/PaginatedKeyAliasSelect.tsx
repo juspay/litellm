@@ -1,8 +1,14 @@
 import { useInfiniteKeyAliases } from "@/app/(dashboard)/hooks/keys/useKeyAliases";
 import { LoadingOutlined } from "@ant-design/icons";
 import { useDebouncedState } from "@tanstack/react-pacer/debouncer";
-import { Select } from "antd";
+import { Select, Tag } from "antd";
 import { useMemo, useState, type UIEvent } from "react";
+import {
+  KEY_STATUS_COLOR,
+  KEY_STATUS_LABEL,
+  getKeyStatus,
+  type KeyStatus,
+} from "../keyStatus";
 
 export interface PaginatedKeyAliasSelectProps {
   value?: string;
@@ -45,13 +51,32 @@ export const PaginatedKeyAliasSelect = ({
     if (!data?.pages) return [];
 
     const seen = new Set<string>();
-    const result: { label: string; value: string }[] = [];
+    const result: {
+      label: React.ReactNode;
+      value: string;
+      status: KeyStatus;
+    }[] = [];
 
     for (const page of data.pages) {
       for (const alias of page.aliases) {
-        if (!alias || seen.has(alias)) continue;
-        seen.add(alias);
-        result.push({ label: alias, value: alias });
+        const aliasStr = alias.key_alias;
+        if (!aliasStr || seen.has(aliasStr)) continue;
+        seen.add(aliasStr);
+        const status = getKeyStatus(alias);
+        result.push({
+          label: (
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">{aliasStr}</span>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${KEY_STATUS_COLOR[status]}`}
+              >
+                {KEY_STATUS_LABEL[status]}
+              </span>
+            </div>
+          ),
+          value: aliasStr,
+          status,
+        });
       }
     }
 
@@ -72,13 +97,36 @@ export const PaginatedKeyAliasSelect = ({
     setDebouncedSearch(value);
   };
 
-  const handleChange = (v: string | null) => {
-    onChange?.(v ?? "");
+  const selectedValues = useMemo(
+    () => (value ? value.split(",").filter(Boolean) : []),
+    [value],
+  );
+
+  const handleChange = (v: string[]) => {
+    onChange?.(v.join(","));
+  };
+
+  const tagRender = (props: { label: React.ReactNode; value: string; closable: boolean; onClose: () => void }) => {
+    const { label, value: aliasValue, closable, onClose } = props;
+    const matched = options.find((o) => o.value === aliasValue);
+    const status = matched?.status ?? "active";
+    return (
+      <Tag
+        closable={closable}
+        onClose={onClose}
+        className={`flex items-center gap-1 ${KEY_STATUS_COLOR[status]}`}
+      >
+        {typeof label === "string" ? label : aliasValue}
+      </Tag>
+    );
   };
 
   return (
     <Select
-      value={value || undefined}
+      mode="multiple"
+      maxTagCount="responsive"
+      tagRender={tagRender}
+      value={selectedValues}
       onChange={handleChange}
       placeholder={placeholder}
       style={{ width: "100%", ...style }}
@@ -92,6 +140,7 @@ export const PaginatedKeyAliasSelect = ({
       loading={isLoading}
       notFoundContent={isLoading ? <LoadingOutlined spin /> : "No key aliases found"}
       options={options}
+      popupMatchSelectWidth={false}
       popupRender={(menu) => (
         <>
           {menu}

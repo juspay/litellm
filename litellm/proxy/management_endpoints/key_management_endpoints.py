@@ -5393,7 +5393,7 @@ async def key_aliases(
 
     Returns:
         {
-            "aliases": List[str],
+            "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
             "total_count": int,
             "current_page": int,
             "total_pages": int,
@@ -5448,14 +5448,22 @@ async def key_aliases(
         limit_idx = len(aliases_params) - 1
         offset_idx = len(aliases_params)
         aliases_sql = (
-            f"SELECT key_alias"
+            f"SELECT key_alias, blocked, expires"
             f' FROM "LiteLLM_VerificationToken"'
             f" WHERE {where_sql}"
             f" ORDER BY key_alias ASC"
             f" LIMIT ${limit_idx} OFFSET ${offset_idx}"
         )
         alias_rows = await prisma_client.db.query_raw(aliases_sql, *aliases_params)
-        aliases: List[str] = [row["key_alias"] for row in alias_rows if row.get("key_alias")]
+        aliases: List[Dict[str, Any]] = [
+            {
+                "key_alias": row["key_alias"],
+                "blocked": bool(row.get("blocked")) if row.get("blocked") is not None else False,
+                "expires": row["expires"].isoformat() if row.get("expires") else None,
+            }
+            for row in alias_rows
+            if row.get("key_alias")
+        ]
 
         total_pages = -(-total_count // size) if total_count > 0 else 0
         verbose_proxy_logger.debug(

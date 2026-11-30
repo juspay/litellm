@@ -43,6 +43,7 @@ export type LogEntry = {
   team_id: string;
   model: string;
   model_id: string;
+  model_group?: string;
   api_base?: string;
   call_type: string;
   spend: number;
@@ -379,6 +380,20 @@ export const createColumns = (sortProps?: LogsSortProps): ColumnDef<LogEntry>[] 
             <span className="max-w-[15ch] truncate block">{modelName}</span>
           </Tooltip>
         </div>
+      );
+    },
+  },
+  {
+    header: "Public Model Name",
+    accessorKey: "model_group",
+    size: 180,
+    cell: (info: any) => {
+      const value = String(info.getValue() || "");
+      if (!value) return <span className="text-gray-400">-</span>;
+      return (
+        <Tooltip title={value}>
+          <span className="max-w-[15ch] truncate block">{value}</span>
+        </Tooltip>
       );
     },
   },

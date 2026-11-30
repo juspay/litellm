@@ -18,6 +18,7 @@ export interface FilterOption {
   options?: Array<{ label: string; value: string }>;
   customComponent?: React.ComponentType<FilterOptionCustomComponentProps>;
   loading?: boolean;
+  multi?: boolean;
 }
 
 interface FilterValues {
@@ -133,6 +134,15 @@ const FilterComponent: React.FC<FilterComponentProps> = ({
     onApplyFilters(newValues);
   };
 
+  const splitMultiValue = (name: string): string[] => {
+    const raw = tempValues[name] || "";
+    return raw.split(",").filter(Boolean);
+  };
+
+  const handleMultiChange = (name: string, values: string[]) => {
+    handleFilterChange(name, values.join(","));
+  };
+
   const resetFilters = () => {
     const emptyValues: FilterValues = {};
     options.forEach((option) => {
@@ -174,8 +184,14 @@ const FilterComponent: React.FC<FilterComponentProps> = ({
                     showSearch
                     className="w-full"
                     placeholder={`Search ${option.label || option.name}...`}
-                    value={tempValues[option.name] || undefined}
-                    onChange={(value) => handleFilterChange(option.name, value)}
+                    value={option.multi ? splitMultiValue(option.name) : tempValues[option.name] || undefined}
+                    mode={option.multi ? "multiple" : undefined}
+                    maxTagCount={option.multi ? "responsive" : undefined}
+                    onChange={(value) =>
+                      option.multi
+                        ? handleMultiChange(option.name, value as string[])
+                        : handleFilterChange(option.name, value as string)
+                    }
                     onOpenChange={(open) => handleDropdownVisibleChange(open, option)}
                     onSearch={(value) => {
                       setSearchInputValueMap((prev) => ({
@@ -190,15 +206,23 @@ const FilterComponent: React.FC<FilterComponentProps> = ({
                     loading={isOptionLoading}
                     options={searchOptionsMap[option.name] || []}
                     allowClear
+                    popupMatchSelectWidth={false}
                     notFoundContent={isOptionLoading ? "Loading..." : "No results found"}
                   />
                 ) : option.options ? (
                   <Select
                     className="w-full"
                     placeholder={`Select ${option.label || option.name}...`}
-                    value={tempValues[option.name] || undefined}
-                    onChange={(value) => handleFilterChange(option.name, value)}
+                    value={option.multi ? splitMultiValue(option.name) : tempValues[option.name] || undefined}
+                    mode={option.multi ? "multiple" : undefined}
+                    maxTagCount={option.multi ? "responsive" : undefined}
+                    onChange={(value) =>
+                      option.multi
+                        ? handleMultiChange(option.name, value as string[])
+                        : handleFilterChange(option.name, value as string)
+                    }
                     allowClear
+                    popupMatchSelectWidth={false}
                   >
                     {option.options.map((opt) => (
                       <Select.Option key={opt.value} value={opt.value}>

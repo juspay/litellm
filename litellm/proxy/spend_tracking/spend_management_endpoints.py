@@ -66,6 +66,63 @@ _SORT_COLUMN_TO_ORDER_BY_EXPR: dict[str, str] = {
 }
 
 
+def _split_comma_list(value: Optional[str]) -> Optional[tuple[str, ...]]:
+    if value is None:
+        return None
+    parts = tuple(p.strip() for p in value.split(","))
+    filtered = tuple(p for p in parts if p)
+    return filtered or None
+
+
+_COUNT_COMMA_EQUALITY_KEYS = frozenset(
+    {
+        "team_id",
+        "user",
+        "api_key",
+        "request_id",
+        "model",
+        "model_id",
+        "model_group",
+        "end_user",
+    }
+)
+
+
+def _where_conditions_for_count(where: Dict[str, Any]) -> Dict[str, Any]:
+    normalized: Dict[str, Any] = {}
+    for key, val in where.items():
+        if key in _COUNT_COMMA_EQUALITY_KEYS and isinstance(val, str):
+            values = _split_comma_list(val)
+            if values is None:
+                continue
+            normalized[key] = {"in": list(values)} if len(values) > 1 else values[0]
+        else:
+            normalized[key] = val
+    return normalized
+
+
+def _multi_value_equality_clause(
+    column: str,
+    raw_value: Optional[str],
+    params: list,
+    param_index: int,
+) -> tuple[Optional[str], int]:
+    """Build a SQL equality clause that supports comma-joined multi-value input.
+
+    Returns ``(sql_fragment, new_param_index)`` or ``(None, param_index)`` when
+    the value is empty. For a single value, emits ``col = $N``; for multiple,
+    ``col = ANY($N::text[])``.
+    """
+    values = _split_comma_list(raw_value)
+    if values is None:
+        return None, param_index
+    if len(values) == 1:
+        params.append(values[0])
+        return f"{column} = ${param_index}", param_index + 1
+    params.append(list(values))
+    return f"{column} = ANY(${param_index}::text[])", param_index + 1
+
+
 def _get_read_prisma_client():
     """Get the Prisma client. It routes reads to DATABASE_URL_READ_REPLICA when configured."""
     from litellm.proxy.proxy_server import prisma_client
@@ -1910,16 +1967,18 @@ async def ui_view_spend_logs(
         permitted_team_ids: List[str] | None = None
         if not is_admin_view:
             if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+                requested_team_ids = _split_comma_list(team_id) or ()
+                for tid in requested_team_ids:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend for team_id={}".format(tid)},
+                        )
                 where_conditions["team_id"] = team_id
                 where_conditions.pop("user", None)
             else:
@@ -1977,9 +2036,9 @@ async def ui_view_spend_logs(
         ]:
             val = where_conditions.get(wc_key)
             if val is not None and isinstance(val, str):
-                sql_conditions.append(f"{sql_col} = ${p}")
-                sql_params.append(val)
-                p += 1
+                clause, p = _multi_value_equality_clause(sql_col, val, sql_params, p)
+                if clause is not None:
+                    sql_conditions.append(clause)
 
         # Multi-team OR filter: (user = $X OR team_id = ANY($Y))
         if permitted_team_ids is not None and len(permitted_team_ids) > 0:
@@ -1991,12 +2050,18 @@ async def ui_view_spend_logs(
 
         # Status filter
         if status_filter is not None:
-            if status_filter == "success":
-                sql_conditions.append("(status = 'success' OR status IS NULL)")
-            else:
-                sql_conditions.append(f"status = ${p}")
-                sql_params.append(status_filter)
-                p += 1
+            statuses = _split_comma_list(status_filter)
+            if statuses is not None:
+                if statuses == ("success",):
+                    sql_conditions.append("(status = 'success' OR status IS NULL)")
+                elif statuses == ("failure",):
+                    sql_conditions.append("(status <> 'success' AND status IS NOT NULL)")
+                else:
+                    sql_conditions.append(
+                        f"(status = ANY(${p}::text[]) OR ('success' = ANY(${p}::text[]) AND status IS NULL))"
+                    )
+                    sql_params.append(list(statuses))
+                    p += 1
 
         # Spend range
         if min_spend is not None:
@@ -2010,17 +2075,42 @@ async def ui_view_spend_logs(
 
         # Metadata JSON filters (PostgreSQL JSONB operators)
         if key_alias is not None:
-            sql_conditions.append(f"metadata->>'user_api_key_alias' LIKE ${p}")
-            sql_params.append(f"%{key_alias}%")
-            p += 1
+            aliases = _split_comma_list(key_alias)
+            if aliases is not None:
+                if len(aliases) == 1:
+                    sql_conditions.append(f"metadata->>'user_api_key_alias' = ${p}")
+                    sql_params.append(aliases[0])
+                    p += 1
+                else:
+                    sql_conditions.append(f"metadata->>'user_api_key_alias' = ANY(${p}::text[])")
+                    sql_params.append(list(aliases))
+                    p += 1
         if error_code is not None:
-            sql_conditions.append(f"metadata->'error_information'->>'error_code' = ${p}")
-            sql_params.append(error_code)
-            p += 1
+            codes = _split_comma_list(error_code)
+            if codes is not None:
+                if len(codes) == 1:
+                    sql_conditions.append(f"metadata->'error_information'->>'error_code' = ${p}")
+                    sql_params.append(codes[0])
+                    p += 1
+                else:
+                    sql_conditions.append(f"metadata->'error_information'->>'error_code' = ANY(${p}::text[])")
+                    sql_params.append(list(codes))
+                    p += 1
         if error_message is not None:
-            sql_conditions.append(f"metadata->'error_information'->>'error_message' LIKE ${p}")
-            sql_params.append(f"%{error_message}%")
-            p += 1
+            messages = _split_comma_list(error_message)
+            if messages is not None:
+                if len(messages) == 1:
+                    sql_conditions.append(f"metadata->'error_information'->>'error_message' LIKE ${p}")
+                    sql_params.append(f"%{messages[0]}%")
+                    p += 1
+                else:
+                    or_clauses = " OR ".join(
+                        f"metadata->'error_information'->>'error_message' LIKE ${p + i}" for i in range(len(messages))
+                    )
+                    sql_conditions.append(f"({or_clauses})")
+                    for m in messages:
+                        sql_params.append(f"%{m}%")
+                        p += 1
 
         # Build the ORDER BY expression. The expression comes exclusively from
         # _SORT_COLUMN_TO_ORDER_BY_EXPR — the same map that validated sort_by —
@@ -2066,9 +2156,10 @@ async def ui_view_spend_logs(
         if data:
             total_records = int(data[0]["total_count"])
         elif page > 1:
+            count_where = _where_conditions_for_count(where_conditions)
             total_records = int(
                 await SpendLogsRepository(prisma_client).table.count(
-                    where=where_conditions,
+                    where=count_where,
                 )
             )
         else:
@@ -2407,16 +2498,18 @@ async def ui_view_error_stats(
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
         if not is_admin_view:
             if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+                requested_team_ids = _split_comma_list(team_id) or ()
+                for tid in requested_team_ids:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend for team_id={}".format(tid)},
+                        )
                 where_conditions["team_id"] = team_id
             else:
                 if _can_user_view_spend_log(user_api_key_dict=user_api_key_dict):
@@ -2488,63 +2581,77 @@ async def ui_view_error_stats(
             params.append(where_conditions["startTime"]["lte"])
             param_index += 1
 
-        if "team_id" in where_conditions:
-            sql_query += f" AND team_id = ${param_index}"
-            params.append(where_conditions["team_id"])
-            param_index += 1
-
-        if "api_key" in where_conditions:
-            sql_query += f" AND api_key = ${param_index}"
-            params.append(where_conditions["api_key"])
-            param_index += 1
-
-        if "request_id" in where_conditions:
-            sql_query += f" AND request_id = ${param_index}"
-            params.append(where_conditions["request_id"])
-            param_index += 1
-
-        if "user" in where_conditions:
-            sql_query += f' AND "user" = ${param_index}'
-            params.append(where_conditions["user"])
-            param_index += 1
-
-        if "model" in where_conditions:
-            sql_query += f" AND model = ${param_index}"
-            params.append(where_conditions["model"])
-            param_index += 1
-
-        if "model_id" in where_conditions:
-            sql_query += f" AND model_id = ${param_index}"
-            params.append(where_conditions["model_id"])
-            param_index += 1
-
-        if "end_user" in where_conditions:
-            sql_query += f" AND end_user = ${param_index}"
-            params.append(where_conditions["end_user"])
-            param_index += 1
+        for col, wc_key in [
+            ("team_id", "team_id"),
+            ("api_key", "api_key"),
+            ("request_id", "request_id"),
+            ('"user"', "user"),
+            ("model", "model"),
+            ("model_id", "model_id"),
+            ("end_user", "end_user"),
+        ]:
+            if wc_key in where_conditions:
+                clause, param_index = _multi_value_equality_clause(col, where_conditions[wc_key], params, param_index)
+                if clause is not None:
+                    sql_query += f" AND {clause}"
 
         if "metadata" in where_conditions:
-            sql_query += f" AND metadata::text LIKE ${param_index}"
-            params.append(f"%{where_conditions['metadata']['string_contains']}%")
-            param_index += 1
+            aliases = _split_comma_list(where_conditions["metadata"]["string_contains"])
+            if aliases is not None:
+                if len(aliases) == 1:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ${param_index}"
+                    params.append(aliases[0])
+                    param_index += 1
+                else:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ANY(${param_index}::text[])"
+                    params.append(list(aliases))
+                    param_index += 1
 
         if "error_code" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
-            params.append(where_conditions["error_code"])
-            param_index += 1
+            codes = _split_comma_list(where_conditions["error_code"])
+            if codes is not None:
+                if len(codes) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
+                    params.append(codes[0])
+                    param_index += 1
+                else:
+                    sql_query += (
+                        f" AND (metadata::jsonb)->'error_information'->>'error_code' = ANY(${param_index}::text[])"
+                    )
+                    params.append(list(codes))
+                    param_index += 1
 
         if "error_message" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
-            params.append(f"%{where_conditions['error_message']}%")
-            param_index += 1
+            messages = _split_comma_list(where_conditions["error_message"])
+            if messages is not None:
+                if len(messages) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
+                    params.append(f"%{messages[0]}%")
+                    param_index += 1
+                else:
+                    or_clauses = " OR ".join(
+                        f"(metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index + i}"
+                        for i in range(len(messages))
+                    )
+                    sql_query += f" AND ({or_clauses})"
+                    for m in messages:
+                        params.append(f"%{m}%")
+                        param_index += 1
 
         if status_filter is not None:
-            if status_filter == "success":
-                sql_query += " AND (status = 'success' OR status IS NULL)"
-            else:
-                sql_query += f" AND status = ${param_index}"
-                params.append(status_filter)
-                param_index += 1
+            statuses = _split_comma_list(status_filter)
+            if statuses is not None:
+                if statuses == ("success",):
+                    sql_query += " AND (status = 'success' OR status IS NULL)"
+                elif statuses == ("failure",):
+                    sql_query += " AND (status <> 'success' AND status IS NOT NULL)"
+                else:
+                    sql_query += (
+                        f" AND (status = ANY(${param_index}::text[]) "
+                        f"OR ('success' = ANY(${param_index}::text[]) AND status IS NULL))"
+                    )
+                    params.append(list(statuses))
+                    param_index += 1
 
         sql_query += " GROUP BY 1, 2 ORDER BY 1 ASC, 3 DESC"
 
@@ -2719,16 +2826,18 @@ async def ui_view_failure_logs_analytics_paginated(
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
         if not is_admin_view:
             if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+                requested_team_ids = _split_comma_list(team_id) or ()
+                for tid in requested_team_ids:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend for team_id={}".format(tid)},
+                        )
                 where_conditions["team_id"] = team_id
             else:
                 if _can_user_view_spend_log(user_api_key_dict=user_api_key_dict):
@@ -2759,55 +2868,62 @@ async def ui_view_failure_logs_analytics_paginated(
             params.append(where_conditions["startTime"]["lte"])
             param_index += 1
 
-        if "team_id" in where_conditions:
-            sql_query += f" AND team_id = ${param_index}"
-            params.append(where_conditions["team_id"])
-            param_index += 1
-
-        if "api_key" in where_conditions:
-            sql_query += f" AND api_key = ${param_index}"
-            params.append(where_conditions["api_key"])
-            param_index += 1
-
-        if "request_id" in where_conditions:
-            sql_query += f" AND request_id = ${param_index}"
-            params.append(where_conditions["request_id"])
-            param_index += 1
-
-        if "user" in where_conditions:
-            sql_query += f' AND "user" = ${param_index}'
-            params.append(where_conditions["user"])
-            param_index += 1
-
-        if "model" in where_conditions:
-            sql_query += f" AND model = ${param_index}"
-            params.append(where_conditions["model"])
-            param_index += 1
-
-        if "model_id" in where_conditions:
-            sql_query += f" AND model_id = ${param_index}"
-            params.append(where_conditions["model_id"])
-            param_index += 1
-
-        if "end_user" in where_conditions:
-            sql_query += f" AND end_user = ${param_index}"
-            params.append(where_conditions["end_user"])
-            param_index += 1
+        for col, wc_key in [
+            ("team_id", "team_id"),
+            ("api_key", "api_key"),
+            ("request_id", "request_id"),
+            ('"user"', "user"),
+            ("model", "model"),
+            ("model_id", "model_id"),
+            ("end_user", "end_user"),
+        ]:
+            if wc_key in where_conditions:
+                clause, param_index = _multi_value_equality_clause(col, where_conditions[wc_key], params, param_index)
+                if clause is not None:
+                    sql_query += f" AND {clause}"
 
         if "metadata" in where_conditions:
-            sql_query += f" AND metadata::text LIKE ${param_index}"
-            params.append(f"%{where_conditions['metadata']['string_contains']}%")
-            param_index += 1
+            aliases = _split_comma_list(where_conditions["metadata"]["string_contains"])
+            if aliases is not None:
+                if len(aliases) == 1:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ${param_index}"
+                    params.append(aliases[0])
+                    param_index += 1
+                else:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ANY(${param_index}::text[])"
+                    params.append(list(aliases))
+                    param_index += 1
 
         if "error_code" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
-            params.append(where_conditions["error_code"])
-            param_index += 1
+            codes = _split_comma_list(where_conditions["error_code"])
+            if codes is not None:
+                if len(codes) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
+                    params.append(codes[0])
+                    param_index += 1
+                else:
+                    sql_query += (
+                        f" AND (metadata::jsonb)->'error_information'->>'error_code' = ANY(${param_index}::text[])"
+                    )
+                    params.append(list(codes))
+                    param_index += 1
 
         if "error_message" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
-            params.append(f"%{where_conditions['error_message']}%")
-            param_index += 1
+            messages = _split_comma_list(where_conditions["error_message"])
+            if messages is not None:
+                if len(messages) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
+                    params.append(f"%{messages[0]}%")
+                    param_index += 1
+                else:
+                    or_clauses = " OR ".join(
+                        f"(metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index + i}"
+                        for i in range(len(messages))
+                    )
+                    sql_query += f" AND ({or_clauses})"
+                    for m in messages:
+                        params.append(f"%{m}%")
+                        param_index += 1
 
         # Filter by selected error classes
         if error_class_list:

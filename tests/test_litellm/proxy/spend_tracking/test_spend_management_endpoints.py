@@ -95,6 +95,8 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         gte = re.search(r'"startTime" >= \(\$(\d+)', cond)
         lte = re.search(r'"startTime" <= \(\$(\d+)', cond)
         alias = re.search(r"user_api_key_alias' LIKE \$(\d+)", cond)
+        alias_eq = re.search(r"user_api_key_alias' = \$(\d+)", cond)
+        alias_any = re.search(r"user_api_key_alias' = ANY\(\$(\d+)::text\[\]\)", cond)
         code = re.search(r"error_code' = \$(\d+)", cond)
         msg = re.search(r"error_message' LIKE \$(\d+)", cond)
         status = re.fullmatch(r"status = \$(\d+)", cond)
@@ -106,13 +108,29 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
             where["OR"] = where.get("OR", []) + [{"multi_team": True}]
         elif "status = 'success'" in cond:
             where["OR"] = where.get("OR", []) + [{"status": "success"}]
+        elif "status <> 'success'" in cond:
+            where["status"] = {"equals": "failure"}
         elif status:
             where["status"] = {"equals": params[int(status.group(1)) - 1]}
+        elif alias_any:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_alias"],
+                    "in": list(params[int(alias_any.group(1)) - 1]),
+                }
+            )
         elif alias:
             metadata_conds.append(
                 {
                     "path": ["user_api_key_alias"],
                     "string_contains": str(params[int(alias.group(1)) - 1]).strip("%"),
+                }
+            )
+        elif alias_eq:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_alias"],
+                    "equals": params[int(alias_eq.group(1)) - 1],
                 }
             )
         elif code:
@@ -132,7 +150,11 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         else:
             for sql_col, key in eq_cols.items():
                 eq = re.fullmatch(rf"{re.escape(sql_col)} = \$(\d+)", cond)
-                if eq:
+                any_eq = re.fullmatch(rf"{re.escape(sql_col)} = ANY\(\$(\d+)::text\[\]\)", cond)
+                if any_eq:
+                    where[key] = {"in": params[int(any_eq.group(1)) - 1]}
+                    break
+                elif eq:
                     where[key] = params[int(eq.group(1)) - 1]
                     break
 
@@ -595,6 +617,84 @@ async def test_ui_view_spend_logs_with_user_id(client, monkeypatch):
     assert data["total"] == 1
     assert len(data["data"]) == 1
     assert data["data"][0]["user"] == "test_user_1"
+
+
+def test_split_comma_list_returns_none_for_none():
+    assert spend_management_endpoints._split_comma_list(None) is None
+
+
+def test_split_comma_list_returns_none_for_empty_and_whitespace():
+    assert spend_management_endpoints._split_comma_list("") is None
+    assert spend_management_endpoints._split_comma_list(" , , ") is None
+
+
+def test_split_comma_list_strips_and_drops_empties():
+    assert spend_management_endpoints._split_comma_list("a, b ,c") == ("a", "b", "c")
+
+
+def test_split_comma_list_single_value():
+    assert spend_management_endpoints._split_comma_list("solo") == ("solo",)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_multi_value_model_filter(client, monkeypatch):
+    """A comma-joined model filter must match logs for either model (SQL ANY)."""
+    mock_spend_logs = [
+        {
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-3.5-turbo",
+        },
+        {
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.10,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-4",
+        },
+        {
+            "request_id": "req3",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.01,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "claude-3",
+        },
+    ]
+
+    def filter_by_models(where):
+        if "model" in where and isinstance(where["model"], dict) and "in" in where["model"]:
+            return [log for log in mock_spend_logs if log["model"] in where["model"]["in"]]
+        return mock_spend_logs
+
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.prisma_client",
+        make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_models),
+    )
+
+    start_date, end_date = _default_date_range()
+    response = client.get(
+        "/spend/logs/ui",
+        params={
+            "model": "gpt-3.5-turbo,gpt-4",
+            "start_date": start_date,
+            "end_date": end_date,
+        },
+        headers={"Authorization": "Bearer sk-test"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2
+    returned_models = sorted(row["model"] for row in data["data"])
+    assert returned_models == ["gpt-3.5-turbo", "gpt-4"]
 
 
 # Mock spend logs with distinct values for sorting tests.
@@ -2863,7 +2963,7 @@ async def test_ui_view_spend_logs_with_error_code_and_key_alias(client):
                 if "metadata" in cond:
                     mf = cond["metadata"]
                     if mf.get("path") == ["user_api_key_alias"]:
-                        key_alias = mf.get("string_contains")
+                        key_alias = mf.get("string_contains") or mf.get("equals")
                     elif mf.get("path") == ["error_information", "error_code"]:
                         error_code = str(mf.get("equals", "")).strip('"')
             if key_alias == "test-key-1" and error_code == "500":
