@@ -37,7 +37,7 @@ export const FILTER_KEYS = {
 } as const;
 
 export type FilterKey = keyof typeof FILTER_KEYS;
-export type LogFilterState = Record<(typeof FILTER_KEYS)[FilterKey], string>;
+export type LogFilterState = Record<(typeof FILTER_KEYS)[FilterKey], string | string[]>;
 
 export type UseLogFilterLogicReturn = {
   logsQuery: UseQueryResult<PaginatedResponse>;
@@ -53,6 +53,16 @@ const TEXT_FILTER_KEYS: readonly (keyof LogFilterState)[] = [
   FILTER_KEYS.REQUEST_ID,
   FILTER_KEYS.USER_ID,
 ];
+
+export function asString(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0] || undefined;
+  return value || undefined;
+}
+
+export function asArray(value: string | string[] | undefined): string[] | undefined {
+  if (Array.isArray(value)) return value.length > 0 ? value : undefined;
+  return value ? [value] : undefined;
+}
 
 // Live-tail polls every 15s, but only on page 1 (newest) while live tail is on.
 export const LIVE_TAIL_INTERVAL_MS = 15000;
@@ -156,15 +166,15 @@ export function useLogFilterLogic({
         page: currentPage,
         page_size: pageSize,
         params: {
-          api_key: effectiveFilters[FILTER_KEYS.KEY_HASH] || undefined,
-          team_id: effectiveFilters[FILTER_KEYS.TEAM_ID] || undefined,
-          request_id: effectiveFilters[FILTER_KEYS.REQUEST_ID] || undefined,
-          user_id: effectiveFilters[FILTER_KEYS.USER_ID] || (filterByCurrentUser ? userID ?? undefined : undefined),
-          status_filter: effectiveFilters[FILTER_KEYS.STATUS] || undefined,
-          model_id: effectiveFilters[FILTER_KEYS.MODEL] || undefined,
-          key_alias: effectiveFilters[FILTER_KEYS.KEY_ALIAS] || undefined,
-          error_code: effectiveFilters[FILTER_KEYS.ERROR_CODE] || undefined,
-          error_message: effectiveFilters[FILTER_KEYS.ERROR_MESSAGE] || undefined,
+          api_key: asString(effectiveFilters[FILTER_KEYS.KEY_HASH]),
+          team_id: asArray(effectiveFilters[FILTER_KEYS.TEAM_ID]),
+          request_id: asString(effectiveFilters[FILTER_KEYS.REQUEST_ID]),
+          user_id: asString(effectiveFilters[FILTER_KEYS.USER_ID]) || (filterByCurrentUser ? userID ?? undefined : undefined),
+          status_filter: asArray(effectiveFilters[FILTER_KEYS.STATUS]),
+          model_id: asArray(effectiveFilters[FILTER_KEYS.MODEL]),
+          key_alias: asArray(effectiveFilters[FILTER_KEYS.KEY_ALIAS]),
+          error_code: asArray(effectiveFilters[FILTER_KEYS.ERROR_CODE]),
+          error_message: asString(effectiveFilters[FILTER_KEYS.ERROR_MESSAGE]),
           sort_by: sortBy,
           sort_order: sortOrder,
         },

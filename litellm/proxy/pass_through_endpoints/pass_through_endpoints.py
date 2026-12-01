@@ -163,13 +163,22 @@ async def chat_completion_pass_through_endpoint(
         body = await request.body()
         body_str = body.decode()
         try:
-            data = ast.literal_eval(body_str)
-        except Exception:
             data = json.loads(body_str)
+        except json.JSONDecodeError:
+            # Legacy compatibility: some clients send Python-literal bodies
+            # (e.g. single-quoted dicts). JSON is the contract; this fallback
+            # accepts what a JSON parser rejects.
+            data = ast.literal_eval(body_str)
 
         data["adapter_id"] = adapter_id
 
-        verbose_proxy_logger.debug("Request received by LiteLLM:\n%s", data)
+        # Log only structural metadata: the body carries provider credentials
+        # and full prompt content that must never reach the debug stream.
+        verbose_proxy_logger.debug(
+            "Request received by LiteLLM chat completion pass through: model=%s message_count=%s",
+            data.get("model"),
+            len(data.get("messages", [])) if isinstance(data.get("messages"), list) else None,
+        )
         data["model"] = (
             general_settings.get("completion_model", None)  # server default
             or user_model  # model name passed via cli args

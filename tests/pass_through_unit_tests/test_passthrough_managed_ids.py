@@ -2085,3 +2085,64 @@ class TestListPassthroughIdsFromDb:
         where = pc.db.litellm_managedobjecttable.find_many.call_args.kwargs["where"]
         assert where["model_object_id"] == {"startswith": "passthrough:azure:"}
         assert pc.db.litellm_managedobjecttable.find_many.await_count == 1
+
+
+class TestRawIdGuardFailsClosed:
+    """A DB failure in the raw-id ownership guard must deny (404), not skip the
+    check and forward the raw provider id upstream."""
+
+    @pytest.mark.asyncio
+    async def test_file_guard_raises_404_on_lookup_failure(self):
+        from litellm.proxy.pass_through_endpoints.managed_id_rewriter import _guard_raw_provider_id
+        from fastapi import HTTPException
+
+        pc = _prisma_client()
+        pc.db.litellm_managedfiletable.find_many = AsyncMock(side_effect=RuntimeError("db down"))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _guard_raw_provider_id(
+                raw_id="file-abc123",
+                provider="openai",
+                user_api_key_dict=_user(),
+                prisma_client=pc,
+                budget=None,
+            )
+        assert exc_info.value.status_code == 404
+        assert "Managed resource not found." in str(exc_info.value.detail)
+
+    @pytest.mark.asyncio
+    async def test_object_guard_raises_404_on_lookup_failure(self):
+        from litellm.proxy.pass_through_endpoints.managed_id_rewriter import _guard_raw_provider_id
+        from fastapi import HTTPException
+
+        pc = _prisma_client()
+        pc.db.litellm_managedobjecttable.find_first = AsyncMock(side_effect=RuntimeError("db down"))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _guard_raw_provider_id(
+                raw_id="batch_abc123",
+                provider="openai",
+                user_api_key_dict=_user(),
+                prisma_client=pc,
+                budget=None,
+            )
+        assert exc_info.value.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_mint_denies_on_dedup_failure_for_non_create_route(self):
+        from litellm.proxy.pass_through_endpoints.managed_id_rewriter import _mint_or_reuse_file
+        from fastapi import HTTPException
+
+        pc = _prisma_client()
+        pc.db.litellm_managedfiletable.find_many = AsyncMock(side_effect=RuntimeError("db down"))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _mint_or_reuse_file(
+                raw_id="file-abc123",
+                provider="openai",
+                user_api_key_dict=_user(),
+                prisma_client=pc,
+                managed_files_hook=_managed_files_hook(),
+                is_create_route=False,
+            )
+        assert exc_info.value.status_code == 404

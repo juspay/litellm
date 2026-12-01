@@ -8653,9 +8653,8 @@ async def test_key_aliases_internal_user_scoped_to_own_keys_and_teams():
             search=None,
         )
 
-    assert result["aliases"] == [
-        {"key_alias": "my-alias", "blocked": False, "expires": None}
-    ]
+    # Non-admin callers get alias names only; blocked/expires are admin-only.
+    assert result["aliases"] == [{"key_alias": "my-alias"}]
 
     # Verify the SQL includes user_id and team_id scoping
     count_sql = mock_prisma_client.db.query_raw.call_args_list[0].args[0]
@@ -8667,6 +8666,40 @@ async def test_key_aliases_internal_user_scoped_to_own_keys_and_teams():
     assert "user-123" in count_params
     assert "team-abc" in count_params
     assert "team-xyz" in count_params
+
+
+@pytest.mark.asyncio
+async def test_key_aliases_non_admin_omits_key_status():
+    """A non-admin caller must not learn blocked/expires state for aliases
+    visible through team membership (status oracle)."""
+    mock_prisma_client = AsyncMock()
+    mock_user_row = MagicMock()
+    mock_user_row.teams = ["team-abc"]
+    mock_prisma_client.db.litellm_usertable.find_unique = AsyncMock(return_value=mock_user_row)
+    mock_prisma_client.db.query_raw = AsyncMock(
+        side_effect=[
+            [{"count": 1}],
+            [{"key_alias": "team-key", "blocked": True, "expires": "2020-01-01T00:00:00"}],
+        ]
+    )
+
+    viewer = UserAPIKeyAuth(
+        user_role=LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
+        user_id="user-123",
+    )
+
+    with patch("litellm.proxy.proxy_server.prisma_client", mock_prisma_client):
+        result = await key_aliases(
+            user_api_key_dict=viewer,
+            page=1,
+            size=50,
+            search=None,
+        )
+
+    entry = result["aliases"][0]
+    assert entry == {"key_alias": "team-key"}
+    assert "blocked" not in entry
+    assert "expires" not in entry
 
 
 @pytest.mark.asyncio

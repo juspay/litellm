@@ -64,13 +64,13 @@ const FilterTeamDropdown: React.FC<FilterOptionCustomComponentProps> = ({ value,
     setDebouncedSearch(val);
   };
 
-  const selectedValues = useMemo(
-    () => (value ? value.split(",").filter(Boolean) : []),
-    [value],
-  );
+  const selectedValues = useMemo(() => {
+    if (Array.isArray(value)) return value;
+    return value ? [value] : [];
+  }, [value]);
 
   const handleChange = (v: string[]) => {
-    onChange?.(v.join(","));
+    onChange?.(v);
   };
 
   return (

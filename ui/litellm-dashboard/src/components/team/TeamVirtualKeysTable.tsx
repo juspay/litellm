@@ -136,19 +136,24 @@ export function TeamVirtualKeysTable({ teamId, teamAlias, organization }: TeamVi
     return () => window.removeEventListener("storage", handleStorageChange);
   }, [handleStorageChange]);
 
-  const handleFilterChange = useCallback((newFilters: Record<string, string>, skipDebounce = false) => {
-    setFilters((prev) => ({
-      ...prev,
-      "Organization ID": newFilters["Organization ID"] ?? prev["Organization ID"],
-      "Key Alias": newFilters["Key Alias"] ?? prev["Key Alias"],
-      "User ID": newFilters["User ID"] ?? prev["User ID"],
-      "Sort By": newFilters["Sort By"] ?? prev["Sort By"] ?? "created_at",
-      "Sort Order": newFilters["Sort Order"] ?? prev["Sort Order"] ?? "desc",
-    }));
-    if (!skipDebounce) {
-      setTablePagination((prev) => ({ ...prev, pageIndex: 0 }));
-    }
-  }, []);
+  const handleFilterChange = useCallback(
+    (newFilters: Record<string, string | string[]>, skipDebounce = false) => {
+      const asStr = (v: string | string[] | undefined) =>
+        Array.isArray(v) ? v.join(",") : v ?? undefined;
+      setFilters((prev) => ({
+        ...prev,
+        "Organization ID": asStr(newFilters["Organization ID"]) ?? prev["Organization ID"],
+        "Key Alias": asStr(newFilters["Key Alias"]) ?? prev["Key Alias"],
+        "User ID": asStr(newFilters["User ID"]) ?? prev["User ID"],
+        "Sort By": asStr(newFilters["Sort By"]) ?? prev["Sort By"] ?? "created_at",
+        "Sort Order": asStr(newFilters["Sort Order"]) ?? prev["Sort Order"] ?? "desc",
+      }));
+      if (!skipDebounce) {
+        setTablePagination((prev) => ({ ...prev, pageIndex: 0 }));
+      }
+    },
+    [],
+  );
 
   const handleFilterReset = useCallback(() => {
     setFilters({

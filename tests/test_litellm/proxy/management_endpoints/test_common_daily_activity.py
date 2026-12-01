@@ -837,6 +837,31 @@ class TestBuildAggregatedSqlQuery:
         assert "model = $4" in sql
         assert "api_key = $5" in sql
 
+    def test_rejects_unknown_entity_id_field(self):
+        """A request-derived entity_id_field must never reach the SQL f-string."""
+        with pytest.raises(ValueError, match="Unknown entity id field"):
+            _build_aggregated_sql_query(
+                table_name="litellm_dailyuserspend",
+                entity_id_field='user_id" UNION SELECT token FROM "LiteLLM_VerificationToken --',
+                entity_id="user-1",
+                start_date="2026-05-29",
+                end_date="2026-05-29",
+                model=None,
+                api_key=None,
+            )
+
+    def test_rejects_unknown_table_name(self):
+        with pytest.raises(ValueError, match="Unknown table name"):
+            _build_aggregated_sql_query(
+                table_name='litellm_dailyuserspend; DROP TABLE x --',
+                entity_id_field="user_id",
+                entity_id="user-1",
+                start_date="2026-05-29",
+                end_date="2026-05-29",
+                model=None,
+                api_key=None,
+            )
+
 
 @pytest.mark.asyncio
 async def test_get_daily_activity_aggregated_empty_result_set():

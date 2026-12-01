@@ -7,8 +7,8 @@ import { useMemo, useState, type UIEvent } from "react";
 const { Text } = Typography;
 
 export interface PaginatedModelSelectProps {
-  value?: string;
-  onChange?: (value: string) => void;
+  value?: string | string[];
+  onChange?: (value: string | string[]) => void;
   placeholder?: string;
   style?: React.CSSProperties;
   pageSize?: number;
@@ -115,13 +115,13 @@ export const PaginatedModelSelect = ({
     setDebouncedSearch(value);
   };
 
-  const selectedValues = useMemo(
-    () => (value ? value.split(",").filter(Boolean) : []),
-    [value],
-  );
+  const selectedValues = useMemo(() => {
+    if (Array.isArray(value)) return value;
+    return value ? [value] : [];
+  }, [value]);
 
   const handleChange = (v: string[]) => {
-    onChange?.(v.join(","));
+    onChange?.(v);
   };
 
   return (

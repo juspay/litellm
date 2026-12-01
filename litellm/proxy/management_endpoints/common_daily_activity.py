@@ -34,6 +34,21 @@ _PRISMA_TO_PG_TABLE: Dict[str, str] = {
     "litellm_dailytagspend": "LiteLLM_DailyTagSpend",
 }
 
+# Closed set of entity-id columns _build_aggregated_sql_query may interpolate
+# into SQL. Both identifiers come from internal maps today, but the function is
+# public to the module: pinning the allowed values means a future caller
+# passing a request-derived name fails here instead of injecting SQL.
+_ALLOWED_ENTITY_ID_FIELDS = frozenset(
+    {
+        "user_id",
+        "team_id",
+        "organization_id",
+        "end_user_id",
+        "tag",
+        "agent_id",
+    }
+)
+
 
 def update_metrics(existing_metrics: SpendMetrics, record: Any) -> SpendMetrics:
     """Update metrics with new record data.
@@ -401,6 +416,8 @@ def _build_aggregated_sql_query(
     pg_table = _PRISMA_TO_PG_TABLE.get(table_name)
     if pg_table is None:
         raise ValueError(f"Unknown table name: {table_name}")
+    if entity_id_field not in _ALLOWED_ENTITY_ID_FIELDS:
+        raise ValueError(f"Unknown entity id field: {entity_id_field}")
 
     adjusted_start, adjusted_end = _adjust_dates_for_timezone(start_date, end_date, timezone_offset_minutes)
 

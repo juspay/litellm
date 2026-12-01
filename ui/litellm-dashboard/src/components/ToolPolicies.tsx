@@ -39,7 +39,7 @@ function getTrendSubtitle(newToday: number, newYesterday: number): string | unde
 type SortField = "tool_name" | "input_policy" | "output_policy" | "team_id" | "key_alias" | "created_at" | "call_count";
 
 interface FilterValues {
-  [key: string]: string;
+  [key: string]: string | string[];
 }
 
 interface ToolPoliciesProps {
@@ -224,10 +224,13 @@ export const ToolPolicies: React.FC<ToolPoliciesProps> = ({ accessToken, onSelec
         t.output_policy.toLowerCase().includes(q);
       if (!matchesSearch) return false;
     }
-    if (activeFilters["Input Policy"] && t.input_policy !== activeFilters["Input Policy"]) return false;
-    if (activeFilters["Output Policy"] && t.output_policy !== activeFilters["Output Policy"]) return false;
-    if (activeFilters["Team Name"] && t.team_id !== activeFilters["Team Name"]) return false;
-    if (activeFilters["Key Name"] && t.key_alias !== activeFilters["Key Name"]) return false;
+    const filterStr = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+    if (filterStr(activeFilters["Input Policy"]) && t.input_policy !== filterStr(activeFilters["Input Policy"]))
+      return false;
+    if (filterStr(activeFilters["Output Policy"]) && t.output_policy !== filterStr(activeFilters["Output Policy"]))
+      return false;
+    if (filterStr(activeFilters["Team Name"]) && t.team_id !== filterStr(activeFilters["Team Name"])) return false;
+    if (filterStr(activeFilters["Key Name"]) && t.key_alias !== filterStr(activeFilters["Key Name"])) return false;
     return true;
   });
 

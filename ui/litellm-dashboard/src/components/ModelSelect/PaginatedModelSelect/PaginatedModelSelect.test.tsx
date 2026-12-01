@@ -96,7 +96,7 @@ describe("PaginatedModelSelect", () => {
     await user.click(visibleOption);
 
     await waitFor(() => {
-      expect(mockOnChange).toHaveBeenCalledWith("model-1");
+      expect(mockOnChange).toHaveBeenCalledWith(["model-1"]);
     });
   });
 
@@ -322,15 +322,15 @@ describe("PaginatedModelSelect", () => {
     });
   });
 
-  it("joins multiple selections into a comma-joined string on change", async () => {
+  it("passes multiple selections as an array on change", async () => {
     const user = userEvent.setup({ delay: null });
     const Container = () => {
-      const [value, setValue] = React.useState("");
+      const [value, setValue] = React.useState<string[]>([]);
       return (
         <PaginatedModelSelect
           value={value}
           onChange={(v) => {
-            setValue(v);
+            setValue(v as string[]);
             mockOnChange(v);
           }}
         />
@@ -346,7 +346,7 @@ describe("PaginatedModelSelect", () => {
     await user.click(second);
 
     await waitFor(() => {
-      expect(mockOnChange).toHaveBeenLastCalledWith("model-1,model-2");
+      expect(mockOnChange).toHaveBeenLastCalledWith(["model-1", "model-2"]);
     });
   });
 });

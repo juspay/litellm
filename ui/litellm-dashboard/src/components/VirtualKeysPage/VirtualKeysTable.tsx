@@ -110,13 +110,15 @@ export function VirtualKeysTable({ accessToken }: { accessToken?: string | null 
     refetch();
   };
 
-  const handleFilterChange = (newFilters: Record<string, string>) => {
+  const handleFilterChange = (newFilters: Record<string, string | string[]>) => {
+    const asStr = (v: string | string[] | undefined) =>
+      Array.isArray(v) ? v.join(",") : v || "";
     setFilters({
-      "Team ID": newFilters["Team ID"] || "",
-      "Organization ID": newFilters["Organization ID"] || "",
-      "Key Alias": newFilters["Key Alias"] || "",
-      "User ID": newFilters["User ID"] || "",
-      "Key Hash": newFilters["Key Hash"] || "",
+      "Team ID": asStr(newFilters["Team ID"]),
+      "Organization ID": asStr(newFilters["Organization ID"]),
+      "Key Alias": asStr(newFilters["Key Alias"]),
+      "User ID": asStr(newFilters["User ID"]),
+      "Key Hash": asStr(newFilters["Key Hash"]),
     });
     setTablePagination((prev) => ({ ...prev, pageIndex: 0 }));
   };

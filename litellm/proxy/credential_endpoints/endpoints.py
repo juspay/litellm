@@ -130,7 +130,7 @@ async def get_credentials(
             {
                 "credential_name": credential.credential_name,
                 "credential_values": _get_masked_values(credential.credential_values),
-                "credential_info": credential.credential_info,
+                "credential_info": _get_masked_values(credential.credential_info or {}),
             }
             for credential in litellm.credential_list
         ]

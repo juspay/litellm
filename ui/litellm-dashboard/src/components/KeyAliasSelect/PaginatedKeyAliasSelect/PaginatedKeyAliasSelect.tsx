@@ -11,14 +11,14 @@ import {
 } from "../keyStatus";
 
 export interface PaginatedKeyAliasSelectProps {
-  value?: string;
-  onChange?: (value: string) => void;
+  value?: string | string[];
+  onChange?: (value: string | string[]) => void;
   placeholder?: string;
   style?: React.CSSProperties;
   pageSize?: number;
   allowClear?: boolean;
   disabled?: boolean;
-  allFilters?: { [key: string]: string };
+  allFilters?: { [key: string]: string | string[] };
 }
 
 const SCROLL_THRESHOLD = 0.8;
@@ -39,7 +39,8 @@ export const PaginatedKeyAliasSelect = ({
     wait: DEBOUNCE_MS,
   });
 
-  const teamId = allFilters?.["Team ID"] || undefined;
+  const teamIdRaw = allFilters?.["Team ID"];
+  const teamId = Array.isArray(teamIdRaw) ? teamIdRaw[0] : teamIdRaw || undefined;
 
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useInfiniteKeyAliases(
     pageSize,
@@ -67,11 +68,13 @@ export const PaginatedKeyAliasSelect = ({
           label: (
             <div className="flex items-center justify-between gap-2">
               <span className="truncate">{aliasStr}</span>
-              <span
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${KEY_STATUS_COLOR[status]}`}
-              >
-                {KEY_STATUS_LABEL[status]}
-              </span>
+              {status !== "unknown" && (
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${KEY_STATUS_COLOR[status]}`}
+                >
+                  {KEY_STATUS_LABEL[status]}
+                </span>
+              )}
             </div>
           ),
           value: aliasStr,
@@ -97,19 +100,19 @@ export const PaginatedKeyAliasSelect = ({
     setDebouncedSearch(value);
   };
 
-  const selectedValues = useMemo(
-    () => (value ? value.split(",").filter(Boolean) : []),
-    [value],
-  );
+  const selectedValues = useMemo(() => {
+    if (Array.isArray(value)) return value;
+    return value ? [value] : [];
+  }, [value]);
 
   const handleChange = (v: string[]) => {
-    onChange?.(v.join(","));
+    onChange?.(v);
   };
 
   const tagRender = (props: { label: React.ReactNode; value: string; closable: boolean; onClose: () => void }) => {
     const { label, value: aliasValue, closable, onClose } = props;
     const matched = options.find((o) => o.value === aliasValue);
-    const status = matched?.status ?? "active";
+    const status = matched?.status ?? "unknown";
     return (
       <Tag
         closable={closable}

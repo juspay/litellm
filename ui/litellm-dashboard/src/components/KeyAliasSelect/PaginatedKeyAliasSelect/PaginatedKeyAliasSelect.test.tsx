@@ -96,7 +96,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await user.click(option);
 
     await waitFor(() => {
-      expect(mockOnChange).toHaveBeenCalledWith("alias-1");
+      expect(mockOnChange).toHaveBeenCalledWith(["alias-1"]);
     });
   });
 
@@ -321,15 +321,15 @@ describe("PaginatedKeyAliasSelect", () => {
     });
   });
 
-  it("joins multiple selections into a comma-joined string on change", async () => {
+  it("passes multiple selections as an array on change", async () => {
     const user = userEvent.setup({ delay: null });
     const Container = () => {
-      const [value, setValue] = React.useState("");
+      const [value, setValue] = React.useState<string[]>([]);
       return (
         <PaginatedKeyAliasSelect
           value={value}
           onChange={(v) => {
-            setValue(v);
+            setValue(v as string[]);
             mockOnChange(v);
           }}
         />
@@ -345,7 +345,7 @@ describe("PaginatedKeyAliasSelect", () => {
     await user.click(second);
 
     await waitFor(() => {
-      expect(mockOnChange).toHaveBeenLastCalledWith("alias-1,alias-2");
+      expect(mockOnChange).toHaveBeenLastCalledWith(["alias-1", "alias-2"]);
     });
   });
 });

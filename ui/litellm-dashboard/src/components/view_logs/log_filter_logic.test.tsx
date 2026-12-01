@@ -212,21 +212,27 @@ describe("useLogFilterLogic", () => {
     const filterCases: Array<{
       filterKey: keyof LogFilterState;
       paramName: string;
-      value: string;
+      value: string | string[];
+      expected: string | string[];
     }> = [
-      { filterKey: "Team ID", paramName: "team_id", value: "team-a" },
-      { filterKey: "Key Hash", paramName: "api_key", value: "key-x" },
-      { filterKey: "Request ID", paramName: "request_id", value: "req-xyz" },
-      { filterKey: "User ID", paramName: "user_id", value: "user-123" },
-      { filterKey: "Status", paramName: "status_filter", value: "error" },
-      { filterKey: "Model", paramName: "model_id", value: "gpt-4" },
-      { filterKey: "Error Code", paramName: "error_code", value: "429" },
-      { filterKey: "Error Message", paramName: "error_message", value: "rate limit exceeded" },
+      { filterKey: "Team ID", paramName: "team_id", value: "team-a", expected: ["team-a"] },
+      { filterKey: "Key Hash", paramName: "api_key", value: "key-x", expected: "key-x" },
+      { filterKey: "Request ID", paramName: "request_id", value: "req-xyz", expected: "req-xyz" },
+      { filterKey: "User ID", paramName: "user_id", value: "user-123", expected: "user-123" },
+      { filterKey: "Status", paramName: "status_filter", value: "error", expected: ["error"] },
+      { filterKey: "Model", paramName: "model_id", value: "gpt-4", expected: ["gpt-4"] },
+      { filterKey: "Error Code", paramName: "error_code", value: "429", expected: ["429"] },
+      {
+        filterKey: "Error Message",
+        paramName: "error_message",
+        value: "rate limit exceeded",
+        expected: "rate limit exceeded",
+      },
     ];
 
     it.each(filterCases)(
       "forwards $filterKey as params.$paramName to uiSpendLogsCall",
-      async ({ filterKey, paramName, value }) => {
+      async ({ filterKey, paramName, value, expected }) => {
         const { result } = renderFilterHook();
 
         act(() => {
@@ -237,7 +243,7 @@ describe("useLogFilterLogic", () => {
           () => {
             expect(uiSpendLogsCall).toHaveBeenCalledWith(
               expect.objectContaining({
-                params: expect.objectContaining({ [paramName]: value }),
+                params: expect.objectContaining({ [paramName]: expected }),
               }),
             );
           },
@@ -340,28 +346,28 @@ describe("useLogFilterLogic", () => {
         () =>
           expect(uiSpendLogsCall).toHaveBeenCalledWith(
             expect.objectContaining({
-              params: expect.objectContaining({ team_id: "team-instant" }),
+              params: expect.objectContaining({ team_id: ["team-instant"] }),
             }),
           ),
         { timeout: 100 },
       );
     });
 
-    it("forwards multi-select comma-joined values as a single param string", async () => {
+    it("forwards multi-select values as an array, keeping commas atomic", async () => {
       const { result } = renderFilterHook();
 
       await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled(), { timeout: 500 });
       vi.mocked(uiSpendLogsCall).mockClear();
 
       act(() => {
-        result.current.handleFilterChange({ "Team ID": "team-a,team-b" });
+        result.current.handleFilterChange({ "Team ID": ["team-a", "team,b"] });
       });
 
       await waitFor(
         () =>
           expect(uiSpendLogsCall).toHaveBeenCalledWith(
             expect.objectContaining({
-              params: expect.objectContaining({ team_id: "team-a,team-b" }),
+              params: expect.objectContaining({ team_id: ["team-a", "team,b"] }),
             }),
           ),
         { timeout: 500 },

@@ -4,10 +4,10 @@ import debounce from "lodash/debounce";
 import React, { useCallback, useEffect, useState } from "react";
 
 export interface FilterOptionCustomComponentProps {
-  value?: string;
-  onChange: (value: string) => void;
+  value?: string | string[];
+  onChange: (value: string | string[]) => void;
   placeholder?: string;
-  allFilters?: { [key: string]: string };
+  allFilters?: { [key: string]: string | string[] };
 }
 
 export interface FilterOption {
@@ -22,7 +22,7 @@ export interface FilterOption {
 }
 
 interface FilterValues {
-  [key: string]: string;
+  [key: string]: string | string[];
 }
 
 interface FilterComponentProps {
@@ -125,22 +125,23 @@ const FilterComponent: React.FC<FilterComponentProps> = ({
     }
   }, [showFilters, options, loadInitialOptions, initialOptionsLoaded]);
 
-  const handleFilterChange = (name: string, value: string) => {
+  const handleFilterChange = (name: string, value: string | string[]) => {
     const newValues = {
       ...tempValues,
       [name]: value,
     };
     setTempValues(newValues);
-    onApplyFilters(newValues);
+    onApplyFilters(newValues as FilterValues);
   };
 
   const splitMultiValue = (name: string): string[] => {
-    const raw = tempValues[name] || "";
-    return raw.split(",").filter(Boolean);
+    const raw = tempValues[name];
+    if (Array.isArray(raw)) return raw;
+    return [];
   };
 
   const handleMultiChange = (name: string, values: string[]) => {
-    handleFilterChange(name, values.join(","));
+    handleFilterChange(name, values);
   };
 
   const resetFilters = () => {
@@ -236,7 +237,7 @@ const FilterComponent: React.FC<FilterComponentProps> = ({
                     return (
                       <CustomComponent
                         value={tempValues[option.name] || undefined}
-                        onChange={(value) => handleFilterChange(option.name, value ?? "")}
+                        onChange={(value) => handleFilterChange(option.name, value ?? (option.multi ? [] : ""))}
                         placeholder={`Select ${option.label || option.name}...`}
                         allFilters={tempValues}
                       />

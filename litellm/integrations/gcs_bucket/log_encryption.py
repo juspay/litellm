@@ -42,9 +42,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from litellm._logging import verbose_proxy_logger
+
 GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH = "GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH"
 GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE = "GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE"
 GCS_LOG_ENCRYPTION_KMS_KEY = "GCS_LOG_ENCRYPTION_KMS_KEY"
+GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY = "GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY"
 
 _DEFAULT_KMS_LOCATION = "global"
 _DEFAULT_KMS_KEY_RING = "gcs-logs"
@@ -164,6 +167,20 @@ class LogEncryptionConfig:
                 f"{GCS_LOG_ENCRYPTION_KMS_KEY} or {GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE} must name the KMS key"
             )
         if public_key_path:
+            if os.getenv(GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY, "false").lower() != "true":
+                raise ValueError(
+                    f"{GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH} is a development-only override. A local key "
+                    f"silently wins over the KMS key while envelopes still record the KMS resource, "
+                    f"so logs get encrypted to a key KMS cannot unwrap. Set "
+                    f"{GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY}=true to explicitly accept this, or unset "
+                    f"{GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH} in production."
+                )
+            verbose_proxy_logger.warning(
+                "GCS log encryption is using a LOCAL public key from %s; envelopes record KMS key %s. "
+                "KMS will not be able to unwrap these logs.",
+                public_key_path,
+                kms_resource,
+            )
             pem_bytes = Path(public_key_path).read_bytes()
         else:
             pem_bytes = _fetch_kms_public_key(kms_resource)

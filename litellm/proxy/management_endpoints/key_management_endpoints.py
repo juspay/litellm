@@ -474,6 +474,17 @@ def _isoformat_expires(expires: Any) -> Optional[str]:
     return str(expires)
 
 
+def _alias_row_to_dict(row: Dict[str, Any], include_status: bool) -> Dict[str, Any]:
+    """Serialize a key-alias row. Key status (blocked/expires) is proxy-admin
+    only: a non-admin caller must not be able to enumerate which keys in teams
+    they are merely listed in are revoked or expiring."""
+    alias: Dict[str, Any] = {"key_alias": row["key_alias"]}
+    if include_status:
+        alias["blocked"] = bool(row.get("blocked")) if row.get("blocked") is not None else False
+        alias["expires"] = _isoformat_expires(row.get("expires"))
+    return alias
+
+
 def handle_key_type(data: GenerateKeyRequest, data_json: dict) -> dict:
     """
     Handle the key type.
@@ -5409,6 +5420,9 @@ async def key_aliases(
             "total_pages": int,
             "size": int,
         }
+
+    "blocked" and "expires" are only included for proxy-admin callers; other
+    callers receive {"key_alias": str} entries.
     """
     try:
         from litellm.proxy.proxy_server import prisma_client
@@ -5466,13 +5480,7 @@ async def key_aliases(
         )
         alias_rows = await prisma_client.db.query_raw(aliases_sql, *aliases_params)
         aliases: List[Dict[str, Any]] = [
-            {
-                "key_alias": row["key_alias"],
-                "blocked": bool(row.get("blocked")) if row.get("blocked") is not None else False,
-                "expires": _isoformat_expires(row.get("expires")),
-            }
-            for row in alias_rows
-            if row.get("key_alias")
+            _alias_row_to_dict(row, include_status=is_proxy_admin) for row in alias_rows if row.get("key_alias")
         ]
 
         total_pages = -(-total_count // size) if total_count > 0 else 0
