@@ -1974,19 +1974,19 @@ export const userFilterUICall = async (accessToken: string, params: URLSearchPar
  * Optional query params for /spend/logs/ui - matches backend spend_management_endpoints.py
  */
 interface UiSpendLogsParams {
-  api_key?: string;
-  team_id?: string;
-  request_id?: string;
-  user_id?: string;
-  end_user?: string;
-  status_filter?: string;
+  api_key?: string | string[];
+  team_id?: string | string[];
+  request_id?: string | string[];
+  user_id?: string | string[];
+  end_user?: string | string[];
+  status_filter?: string | string[];
   /** Filter by model name (e.g. "gpt-4") */
-  model?: string;
+  model?: string | string[];
   /** Filter by model ID (litellm model deployment id) */
-  model_id?: string;
-  key_alias?: string;
-  error_code?: string;
-  error_message?: string;
+  model_id?: string | string[];
+  key_alias?: string | string[];
+  error_code?: string | string[];
+  error_message?: string | string[];
   sort_by?: string;
   sort_order?: "asc" | "desc";
   min_spend?: number;
@@ -2020,11 +2020,18 @@ export const uiSpendLogsCall = async ({
     queryParams.append("page", page.toString());
     queryParams.append("page_size", page_size.toString());
 
-    // Add optional params only when explicitly provided
+    // Add optional params only when explicitly provided. Array values are sent
+    // as repeated query params so each value stays atomic (never comma-joined).
     for (const [key, value] of Object.entries(params)) {
       if (value == null) continue;
       if (key === "min_spend" || key === "max_spend") {
         queryParams.append(key, value.toString());
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== undefined && item !== null && item !== "") {
+            queryParams.append(key, String(item));
+          }
+        }
       } else if (typeof value === "string" && value !== "") {
         queryParams.append(key, String(value));
       }
@@ -2072,19 +2079,19 @@ export const adminSpendLogsCall = async (accessToken: string) => {
 
 export const errorStatsCall = async (
   accessToken: string,
-  api_key?: string,
-  team_id?: string,
+  api_key?: string | string[],
+  team_id?: string | string[],
   request_id?: string,
   start_date?: string,
   end_date?: string,
   user_id?: string,
-  end_user?: string,
-  status_filter?: string,
-  model?: string,
-  model_id?: string,
-  key_alias?: string,
-  error_code?: string,
-  error_message?: string,
+  end_user?: string | string[],
+  status_filter?: string | string[],
+  model?: string | string[],
+  model_id?: string | string[],
+  key_alias?: string | string[],
+  error_code?: string | string[],
+  error_message?: string | string[],
 ) => {
   try {
     return await apiClient.get(`/spend/logs/error_stats`, {
@@ -2114,18 +2121,18 @@ export const errorStatsCall = async (
 export const failureLogsAnalyticsPaginatedCall = async (
   accessToken: string,
   params: {
-    api_key?: string;
-    team_id?: string;
+    api_key?: string | string[];
+    team_id?: string | string[];
     request_id?: string;
     start_date?: string;
     end_date?: string;
     user_id?: string;
-    end_user?: string;
-    model?: string;
-    model_id?: string;
-    key_alias?: string;
-    error_code?: string;
-    error_message?: string;
+    end_user?: string | string[];
+    model?: string | string[];
+    model_id?: string | string[];
+    key_alias?: string | string[];
+    error_code?: string | string[];
+    error_message?: string | string[];
     error_classes?: string;
     page?: number;
     page_size?: number;
@@ -2508,8 +2515,14 @@ export const keyListCall = async (
   }
 };
 
+export interface KeyAliasInfo {
+  key_alias: string;
+  blocked?: boolean;
+  expires?: string | null;
+}
+
 export interface PaginatedKeyAliasResponse {
-  aliases: string[];
+  aliases: KeyAliasInfo[];
   total_count: number;
   current_page: number;
   total_pages: number;

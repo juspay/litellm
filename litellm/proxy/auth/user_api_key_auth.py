@@ -9,6 +9,7 @@ Returns a UserAPIKeyAuth object if the API key is valid
 
 import asyncio
 import fnmatch
+import os
 import re
 import secrets
 from datetime import datetime, timezone
@@ -1409,6 +1410,25 @@ async def _user_api_key_auth_builder(
             elif isinstance(response, UserAPIKeyAuth):
                 return response
         if master_key is None:
+            if (
+                not general_settings.get("enable_jwt_auth", False)
+                and not general_settings.get("enable_oauth2_auth", False)
+                and not general_settings.get("enable_oauth2_proxy_auth", False)
+                and user_custom_auth is None
+                and os.getenv("LITELLM_ALLOW_NO_MASTER_KEY", "false").lower() != "true"
+            ):
+                raise ProxyException(
+                    message=(
+                        "The proxy has no authentication configured: LITELLM_MASTER_KEY is unset and no "
+                        "custom, JWT, or OAuth2 auth is enabled. Refusing to authenticate arbitrary "
+                        "credentials. Set LITELLM_MASTER_KEY (or general_settings.master_key), or set "
+                        "LITELLM_ALLOW_NO_MASTER_KEY=true to explicitly run unauthenticated (local "
+                        "development only; bind to loopback)"
+                    ),
+                    type=ProxyErrorTypes.auth_error,
+                    param="master_key",
+                    code=status.HTTP_401_UNAUTHORIZED,
+                )
             if isinstance(api_key, str):
                 return UserAPIKeyAuth(
                     api_key=api_key,
@@ -2721,9 +2741,10 @@ def get_api_key_from_custom_header(request: Request, custom_litellm_key_header_n
     custom_litellm_key_header_name = custom_litellm_key_header_name.lower()
     _headers = {k.lower(): v for k, v in request.headers.items()}
     verbose_proxy_logger.debug(
-        "searching for custom_litellm_key_header_name= %s, in headers=%s",
+        "searching for custom_litellm_key_header_name= %s, present=%s, available_headers=%s",
         custom_litellm_key_header_name,
-        _headers,
+        custom_litellm_key_header_name in _headers,
+        list(_headers.keys()),
     )
     custom_api_key = _headers.get(custom_litellm_key_header_name)
     if custom_api_key:

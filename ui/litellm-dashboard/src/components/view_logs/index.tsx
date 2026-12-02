@@ -14,7 +14,7 @@ import { createColumns, LogEntry, type LogsSortField } from "./columns";
 import { AGENT_CALL_TYPES, MCP_CALL_TYPES } from "./constants";
 import { ErrorStatsTable } from "./ErrorStatsTable";
 import { getLogFilterOptions } from "./filter_options";
-import { useLogFilterLogic, defaultFilters, FILTER_KEYS, type LogFilterState } from "./log_filter_logic";
+import { useLogFilterLogic, defaultFilters, FILTER_KEYS, asArray, asString, type LogFilterState } from "./log_filter_logic";
 import { LogDetailsDrawer } from "./LogDetailsDrawer";
 import { LogsTableToolbar } from "./LogsTableToolbar";
 import { DataTable } from "./table";
@@ -95,18 +95,6 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
     sessionStorage.setItem("isLiveTail", JSON.stringify(isLiveTail));
   }, [isLiveTail]);
 
-  // Timestamp for forcing FilterComponent remount during live tail
-  const [liveTailTimestamp, setLiveTailTimestamp] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    if (isLiveTail && !isCustomDate) {
-      const interval = setInterval(() => {
-        setLiveTailTimestamp(Date.now());
-      }, 15000);
-      return () => clearInterval(interval);
-    }
-  }, [isLiveTail, isCustomDate]);
-
   useEffect(() => {
     const fetchKeyInfo = async () => {
       if (selectedKeyIdInfoView && accessToken) {
@@ -164,19 +152,19 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
       return (
         (await errorStatsCall(
           accessToken,
-          filters[FILTER_KEYS.KEY_HASH] || undefined,
-          filters[FILTER_KEYS.TEAM_ID] || undefined,
-          filters[FILTER_KEYS.REQUEST_ID] || undefined,
+          asString(filters[FILTER_KEYS.KEY_HASH]),
+          asArray(filters[FILTER_KEYS.TEAM_ID]),
+          asString(filters[FILTER_KEYS.REQUEST_ID]),
           formattedStartTime,
           formattedEndTime,
-          filters[FILTER_KEYS.USER_ID] || (filterByCurrentUser ? userID ?? undefined : undefined),
-          filters[FILTER_KEYS.END_USER] || undefined,
-          filters[FILTER_KEYS.STATUS] || undefined,
-          filters[FILTER_KEYS.PUBLIC_MODEL_OR_SEARCH_TOOL] || undefined,
-          filters[FILTER_KEYS.MODEL] || undefined,
-          filters[FILTER_KEYS.KEY_ALIAS] || undefined,
-          filters[FILTER_KEYS.ERROR_CODE] || undefined,
-          filters[FILTER_KEYS.ERROR_MESSAGE] || undefined,
+          asString(filters[FILTER_KEYS.USER_ID]) || (filterByCurrentUser ? userID ?? undefined : undefined),
+          undefined,
+          asArray(filters[FILTER_KEYS.STATUS]),
+          undefined,
+          asArray(filters[FILTER_KEYS.MODEL]),
+          asArray(filters[FILTER_KEYS.KEY_ALIAS]),
+          asArray(filters[FILTER_KEYS.ERROR_CODE]),
+          asString(filters[FILTER_KEYS.ERROR_MESSAGE]),
         )) || { time_bucket_size: "", data: [] }
       );
     },
@@ -210,18 +198,18 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
 
       return (
         (await failureLogsAnalyticsPaginatedCall(accessToken, {
-          api_key: filters[FILTER_KEYS.KEY_HASH] || undefined,
-          team_id: filters[FILTER_KEYS.TEAM_ID] || undefined,
-          request_id: filters[FILTER_KEYS.REQUEST_ID] || undefined,
+          api_key: asString(filters[FILTER_KEYS.KEY_HASH]),
+          team_id: asArray(filters[FILTER_KEYS.TEAM_ID]),
+          request_id: asString(filters[FILTER_KEYS.REQUEST_ID]),
           start_date: formattedStartTime,
           end_date: formattedEndTime,
-          user_id: filters[FILTER_KEYS.USER_ID] || (filterByCurrentUser ? userID ?? undefined : undefined),
-          end_user: filters[FILTER_KEYS.END_USER] || undefined,
-          model: filters[FILTER_KEYS.PUBLIC_MODEL_OR_SEARCH_TOOL] || undefined,
-          model_id: filters[FILTER_KEYS.MODEL] || undefined,
-          key_alias: filters[FILTER_KEYS.KEY_ALIAS] || undefined,
-          error_code: filters[FILTER_KEYS.ERROR_CODE] || undefined,
-          error_message: filters[FILTER_KEYS.ERROR_MESSAGE] || undefined,
+          user_id: asString(filters[FILTER_KEYS.USER_ID]) || (filterByCurrentUser ? userID ?? undefined : undefined),
+          end_user: undefined,
+          model: undefined,
+          model_id: asArray(filters[FILTER_KEYS.MODEL]),
+          key_alias: asArray(filters[FILTER_KEYS.KEY_ALIAS]),
+          error_code: asArray(filters[FILTER_KEYS.ERROR_CODE]),
+          error_message: asString(filters[FILTER_KEYS.ERROR_MESSAGE]),
           error_classes: selectedErrorCategories.length > 0 ? selectedErrorCategories.join(",") : undefined,
           page: failureLogsAnalyticsCurrentPage,
           page_size: failureLogsAnalyticsCurrentPageSize,
@@ -371,7 +359,7 @@ export default function SpendLogsTable({ accessToken, token, userRole, userID, p
             ) : (
               <>
                 <FilterComponent
-                  key={`${startTime}-${endTime}-${isLiveTail && !isCustomDate ? liveTailTimestamp : "static"}`}
+                  key={`${startTime}-${endTime}`}
                   options={getLogFilterOptions(accessToken)}
                   onApplyFilters={handleFilterChange}
                   onResetFilters={handleFilterReset}

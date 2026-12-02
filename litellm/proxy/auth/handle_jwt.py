@@ -1015,6 +1015,49 @@ class JWTHandler:
 
         kid = header.get("kid", None)
 
+        # Do NOT select the issuer config from the unverified `iss` claim: an
+        # attacker-chosen iss/kid would drive which JWKS endpoint and issuer
+        # constraints are used (issuer-confusion probing). Instead, try each
+        # configured issuer's verification and accept the first that validates
+        # the signature; a forged iss cannot steer which keys validate the
+        # token. The unverified iss is used only to pick which error to
+        # surface when everything fails, which cannot change acceptance.
+        litellm_jwtauth = getattr(self, "litellm_jwtauth", None)
+        issuer_configs = getattr(litellm_jwtauth, "issuers", None) if litellm_jwtauth is not None else None
+        if issuer_configs:
+            claims = self.get_unverified_claims(token=token) or {}
+            unverified_iss = claims.get("iss")
+            matched_issuer_error: Exception | None = None
+            for issuer_config in issuer_configs:
+                try:
+                    return await self._auth_jwt_with_issuer(
+                        token=token,
+                        issuer_config=issuer_config,
+                        kid=kid,
+                    )
+                except Exception as e:
+                    if issuer_config.issuer == unverified_iss and matched_issuer_error is None:
+                        matched_issuer_error = e
+            # No issuer validated. When the unverified iss names a configured
+            # issuer, surface that issuer's validation error (the token claimed
+            # that issuer and its keys rejected it). Otherwise fall through to
+            # the global JWKS path so deployments that mix issuer configs with
+            # the global public key keep working.
+            if matched_issuer_error is not None:
+                raise matched_issuer_error
+            decode_kwargs = self._build_decode_kwargs()
+            public_key = await self.get_public_key(kid=kid)
+            if public_key is not None:
+                payload = self._decode_jwt_with_public_key(
+                    token=token,
+                    public_key=public_key,
+                    audience=decode_kwargs["audience"],
+                    issuer=decode_kwargs["issuer"],
+                    options=decode_kwargs["options"],
+                )
+                return {k: v for k, v in payload.items() if k not in self.LITELLM_INTERNAL_CLAIMS}
+            raise Exception("Invalid JWT Submitted")
+
         issuer_config = self._get_configured_issuer(token=token)
         if issuer_config is not None:
             return await self._auth_jwt_with_issuer(

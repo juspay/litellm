@@ -208,6 +208,7 @@ def test_invalid_purpose(mocker: MockerFixture, monkeypatch, llm_router: Router)
     """
     Asserts 'create_file' is called with the correct arguments
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     # Create a simple test file content
     test_file_content = b"test audio content"
     test_file = ("test.wav", test_file_content, "audio/wav")
@@ -228,7 +229,7 @@ def test_invalid_purpose(mocker: MockerFixture, monkeypatch, llm_router: Router)
     assert "Invalid purpose: my-bad-purpose" in response.json()["error"]["message"]
 
 
-def test_get_file_content_rejects_raw_cloud_storage_uri(llm_router: Router):
+def test_get_file_content_rejects_raw_cloud_storage_uri(monkeypatch, llm_router: Router):
     """A raw s3:// file id must be rejected on the proxy content endpoint.
 
     Such an id is not a managed unified id, so it would otherwise skip the
@@ -237,6 +238,7 @@ def test_get_file_content_rejects_raw_cloud_storage_uri(llm_router: Router):
     """
     from urllib.parse import quote
 
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     s3_file_id = "s3://my-bucket/litellm-batch-outputs/job-123/input.jsonl.out"
     response = client.get(
         f"/v1/files/{quote(s3_file_id, safe='')}/content?provider=bedrock",
@@ -258,6 +260,7 @@ def test_mock_create_audio_file(mocker: MockerFixture, monkeypatch, llm_router: 
     from litellm.proxy.utils import ProxyLogging
 
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
 
     # Mock create_file as an async function
@@ -410,6 +413,7 @@ def test_create_file_batch_streams_from_upload_spool(monkeypatch, llm_router: Ro
     from litellm.types.llms.openai import OpenAIFileObject
 
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
     setup_proxy_logging_object(monkeypatch, llm_router)
@@ -486,6 +490,7 @@ def test_target_storage_invokes_storage_backend(
     from litellm.proxy._types import LitellmUserRoles
 
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
     setup_proxy_logging_object(monkeypatch, llm_router)
@@ -545,6 +550,7 @@ def test_target_storage_with_target_models(
     from litellm.proxy._types import LitellmUserRoles
 
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
     setup_proxy_logging_object(monkeypatch, llm_router)
@@ -854,6 +860,8 @@ def test_create_file_with_expires_after(
     """
     Test that expires_after is properly parsed and passed through when creating a file
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     from litellm.llms.base_llm.files.transformation import BaseFileEndpoints
     from litellm.types.llms.openai import OpenAIFileObject
 
@@ -944,6 +952,8 @@ def test_create_file_with_expires_after_missing_anchor(
     """
     Test that an error is returned when expires_after[anchor] is missing
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     proxy_logging_obj = ProxyLogging(
         user_api_key_cache=DualCache(default_in_memory_ttl=1)
     )
@@ -981,6 +991,8 @@ def test_create_file_with_expires_after_missing_seconds(
     """
     Test that an error is returned when expires_after[seconds] is missing
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     proxy_logging_obj = ProxyLogging(
         user_api_key_cache=DualCache(default_in_memory_ttl=1)
     )
@@ -1018,6 +1030,8 @@ def test_create_file_with_expires_after_valid_values(
     """
     Test that expires_after works with valid anchor and seconds values
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     from litellm.llms.base_llm.files.transformation import BaseFileEndpoints
     from litellm.types.llms.openai import OpenAIFileObject
 
@@ -1106,6 +1120,8 @@ def test_create_file_without_expires_after(
     """
     Test that file creation works normally without expires_after
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     from litellm.llms.base_llm.files.transformation import BaseFileEndpoints
     from litellm.types.llms.openai import OpenAIFileObject
 
@@ -1319,6 +1335,8 @@ def test_create_file_with_nested_litellm_metadata(
     Regression test for: litellm_metadata[spend_logs_metadata][owner] format should be
     correctly parsed into nested dictionary structure.
     """
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
     from litellm.llms.base_llm.files.transformation import BaseFileEndpoints
     from litellm.types.llms.openai import OpenAIFileObject
 
@@ -1425,6 +1443,7 @@ def test_create_file_with_deep_nested_litellm_metadata(
     from litellm.types.llms.openai import OpenAIFileObject
 
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
 
     proxy_logging_obj = ProxyLogging(
@@ -1785,6 +1804,7 @@ def test_get_file_content_streams_openai_direct_path(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, llm_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
     proxy_logging_obj.post_call_failure_hook = mocker.AsyncMock()
@@ -1842,6 +1862,7 @@ def test_get_file_content_routed_provider_skips_streaming_when_resolved_provider
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, llm_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
     proxy_logging_obj.post_call_failure_hook = mocker.AsyncMock()
@@ -1916,6 +1937,7 @@ def test_get_file_content_non_openai_provider_skips_streaming_handler(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, llm_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     proxy_logging_obj.post_call_failure_hook = mocker.AsyncMock()
 
@@ -1980,6 +2002,7 @@ def test_require_managed_files_rejects_missing_target_model_names(
 
     monkeypatch.setattr("litellm.require_managed_files", True)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
     setup_proxy_logging_object(monkeypatch, llm_router)
@@ -2017,6 +2040,7 @@ def test_require_managed_files_allows_managed_file_upload(
 
     monkeypatch.setattr("litellm.require_managed_files", True)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
 
@@ -2097,6 +2121,7 @@ def test_require_managed_files_rejects_model_param_bypass(
 
     monkeypatch.setattr("litellm.require_managed_files", True)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
     setup_proxy_logging_object(monkeypatch, llm_router)
@@ -2140,6 +2165,7 @@ def test_require_managed_files_accepts_target_model_names_bracket_form(
 
     monkeypatch.setattr("litellm.require_managed_files", True)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
 
@@ -2218,6 +2244,7 @@ def test_require_managed_files_accepts_repeated_target_model_names_bracket_form(
 
     monkeypatch.setattr("litellm.require_managed_files", True)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", llm_router)
 
@@ -2312,6 +2339,7 @@ def test_list_files_resolves_wildcard_deployment_credentials(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, wildcard_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", wildcard_router)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
@@ -2371,6 +2399,7 @@ def test_list_files_without_target_model_names_uses_team_openai_deployment(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, wildcard_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", wildcard_router)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
@@ -2439,6 +2468,7 @@ def test_list_files_restricted_team_does_not_leak_global_openai_credentials(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", router)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
@@ -2509,6 +2539,7 @@ def test_list_files_prefers_team_byok_over_global_openai_deployment(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", router)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()
@@ -2576,6 +2607,7 @@ def test_list_files_with_all_proxy_models_team_uses_openai_deployment(
 
     proxy_logging_obj = setup_proxy_logging_object(monkeypatch, wildcard_router)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
     monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", wildcard_router)
     proxy_logging_obj.update_request_status = mocker.AsyncMock()

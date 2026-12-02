@@ -66,6 +66,7 @@ def _set_encryption_env(monkeypatch: pytest.MonkeyPatch, tmp_path, private_key: 
     )
     monkeypatch.setenv(GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH, str(pem_path))
     monkeypatch.setenv(GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE, KMS_RESOURCE)
+    monkeypatch.setenv(log_encryption.GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY, "true")
 
 
 def _make_logger(monkeypatch: pytest.MonkeyPatch, tmp_path, private_key: rsa.RSAPrivateKey) -> ProductionGCSLogger:
@@ -128,6 +129,30 @@ class TestLoadConfigFromEnv:
         config, error = try_load_encryption_config_from_env()
         assert config is None
         assert error is None
+
+    def test_local_key_rejected_without_explicit_opt_in(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, private_key
+    ):
+        """A local public key file must not silently win over KMS: envelopes
+        would record the KMS resource while encrypting to a key KMS cannot
+        unwrap, destroying the logs. Operators must set
+        GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY=true to accept the risk."""
+        pem_path = tmp_path / "public-key.pem"
+        pem_path.write_bytes(
+            private_key.public_key().public_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        monkeypatch.setenv(GCS_LOG_ENCRYPTION_PUBLIC_KEY_PATH, str(pem_path))
+        monkeypatch.setenv(GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE, KMS_RESOURCE)
+        monkeypatch.delenv(log_encryption.GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY, raising=False)
+
+        config, error = try_load_encryption_config_from_env()
+
+        assert config is None
+        assert error is not None
+        assert log_encryption.GCS_LOG_ENCRYPTION_ALLOW_LOCAL_KEY in error
 
     def test_error_when_kms_resource_missing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path, config: LogEncryptionConfig

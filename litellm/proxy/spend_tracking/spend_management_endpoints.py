@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Any,
     Dict,
     List,
@@ -64,6 +65,62 @@ _SORT_COLUMN_TO_ORDER_BY_EXPR: dict[str, str] = {
         'ELSE (EXTRACT(EPOCH FROM ("completionStartTime" - "startTime")) * 1000) END'
     ),
 }
+
+
+def _clean_filter_list(values: list[str] | None) -> Optional[tuple[str, ...]]:
+    if values is None:
+        return None
+    cleaned = tuple(v.strip() for v in values if v and v.strip())
+    return cleaned or None
+
+
+_COUNT_LIST_EQUALITY_KEYS = frozenset(
+    {
+        "team_id",
+        "user",
+        "api_key",
+        "request_id",
+        "model",
+        "model_id",
+        "model_group",
+        "end_user",
+    }
+)
+
+
+def _where_conditions_for_count(where: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    for key, val in where.items():
+        if key in _COUNT_LIST_EQUALITY_KEYS and isinstance(val, list) and len(val) > 1:
+            normalized[key] = {"in": list(val)}
+        else:
+            normalized[key] = val
+    return normalized
+
+
+def _multi_value_equality_clause(
+    column: str,
+    values: list[str] | None,
+    params: list,
+    param_index: int,
+) -> tuple[Optional[str], int]:
+    """Build a SQL equality clause from a list of atomic filter values.
+
+    Each value is treated as an indivisible string (never re-split), so values
+    that legitimately contain commas match exactly.
+
+    Returns ``(sql_fragment, new_param_index)`` or ``(None, param_index)`` when
+    the value is empty. For a single value, emits ``col = $N``; for multiple,
+    ``col = ANY($N::text[])``.
+    """
+    cleaned = _clean_filter_list(values)
+    if cleaned is None:
+        return None, param_index
+    if len(cleaned) == 1:
+        params.append(cleaned[0])
+        return f"{column} = ${param_index}", param_index + 1
+    params.append(list(cleaned))
+    return f"{column} = ANY(${param_index}::text[])", param_index + 1
 
 
 def _get_read_prisma_client():
@@ -1706,10 +1763,12 @@ async def calculate_spend(request: SpendCalculateRequest):
 )
 async def ui_view_spend_logs(
     request: Request,
-    api_key: str | None = fastapi.Query(
-        default=None,
-        description="Get spend logs based on api key",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Get spend logs based on api key",
+        ),
+    ] = None,
     user_id: str | None = fastapi.Query(
         default=None,
         description="Get spend logs based on user_id",
@@ -1718,10 +1777,12 @@ async def ui_view_spend_logs(
         default=None,
         description="request_id to get spend logs for specific request_id",
     ),
-    team_id: str | None = fastapi.Query(
-        default=None,
-        description="Filter spend logs by team_id",
-    ),
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter spend logs by team_id",
+        ),
+    ] = None,
     min_spend: float | None = fastapi.Query(
         default=None,
         description="Filter logs with spend greater than or equal to this value",
@@ -1741,21 +1802,25 @@ async def ui_view_spend_logs(
     page: int = fastapi.Query(default=1, description="Page number for pagination", ge=1),
     page_size: int = fastapi.Query(default=50, description="Number of items per page", ge=1, le=100),
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
-    status_filter: str | None = fastapi.Query(
-        default=None, description="Filter logs by status (e.g., success, failure)"
-    ),
-    model: str | None = fastapi.Query(default=None, description="Filter logs by model"),
-    model_id: str | None = fastapi.Query(
-        default=None,
-        description="Filter logs by model ID (litellm model deployment id)",
-    ),
+    status_filter: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by status (e.g., success, failure)")
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter logs by model")] = None,
+    model_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter logs by model ID (litellm model deployment id)",
+        ),
+    ] = None,
     model_group: str | None = fastapi.Query(default=None, description="Filter logs by model group"),
-    key_alias: str | None = fastapi.Query(default=None, description="Filter logs by key alias"),
-    end_user: str | None = fastapi.Query(default=None, description="Filter logs by end user"),
-    error_code: str | None = fastapi.Query(default=None, description="Filter logs by error code (e.g., '404', '500')"),
-    error_message: str | None = fastapi.Query(
-        default=None, description="Filter logs by error message (partial string match)"
-    ),
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter logs by key alias")] = None,
+    end_user: Annotated[list[str] | None, fastapi.Query(description="Filter logs by end user")] = None,
+    error_code: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by error code (e.g., '404', '500')")
+    ] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by error message (partial string match)")
+    ] = None,
     sort_by: str = fastapi.Query(
         default="startTime",
         description="Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms",
@@ -1839,66 +1904,70 @@ async def ui_view_spend_logs(
             "startTime": {"gte": start_date_iso, "lte": end_date_iso},
         }
 
-        if team_id is not None:
-            where_conditions["team_id"] = team_id
+        team_id_values = _clean_filter_list(team_id)
+        if team_id_values is not None:
+            where_conditions["team_id"] = list(team_id_values)
 
-        status_condition = _build_status_filter_condition(status_filter)
+        status_condition = _build_status_filter_condition_list(status_filter)
         if status_condition:
             where_conditions.update(status_condition)
 
-        if api_key is not None:
-            where_conditions["api_key"] = api_key
+        api_key_values = _clean_filter_list(api_key)
+        if api_key_values is not None:
+            where_conditions["api_key"] = list(api_key_values)
 
         if user_id is not None:
-            where_conditions["user"] = user_id
+            where_conditions["user"] = [user_id]
 
         if request_id is not None:
-            where_conditions["request_id"] = request_id
+            where_conditions["request_id"] = [request_id]
 
-        if model is not None:
-            where_conditions["model"] = model
+        model_values = _clean_filter_list(model)
+        if model_values is not None:
+            where_conditions["model"] = list(model_values)
 
-        if model_id is not None:
-            where_conditions["model_id"] = model_id
+        model_id_values = _clean_filter_list(model_id)
+        if model_id_values is not None:
+            where_conditions["model_id"] = list(model_id_values)
 
         if model_group is not None:
-            where_conditions["model_group"] = model_group
+            where_conditions["model_group"] = [model_group]
 
-        # Build metadata filters
         metadata_filters = []
-        if key_alias is not None:
+        key_alias_values = _clean_filter_list(key_alias)
+        error_code_values = _clean_filter_list(error_code)
+        error_message_values = _clean_filter_list(error_message)
+        if key_alias_values is not None:
             metadata_filters.append(
                 {
                     "path": ["user_api_key_alias"],
-                    "string_contains": key_alias,
+                    "in": list(key_alias_values),
                 }
             )
-
-        if error_code is not None:
+        if error_code_values is not None:
             metadata_filters.append(
                 {
                     "path": ["error_information", "error_code"],
-                    "equals": f'"{error_code}"',
+                    "in": list(error_code_values),
                 }
             )
-
-        if error_message is not None:
+        if error_message_values is not None:
             metadata_filters.append(
                 {
                     "path": ["error_information", "error_message"],
-                    "string_contains": error_message,
+                    "in": list(error_message_values),
                 }
             )
+        if len(metadata_filters) == 1:
+            where_conditions["metadata"] = metadata_filters[0]
+        elif len(metadata_filters) > 1:
+            where_conditions["AND"] = where_conditions.get("AND", []) + [
+                {"metadata": filter_cond} for filter_cond in metadata_filters
+            ]
 
-        if metadata_filters:
-            if len(metadata_filters) == 1:
-                where_conditions["metadata"] = metadata_filters[0]
-            else:
-                where_conditions["AND"] = where_conditions.get("AND", []) + [
-                    {"metadata": filter_cond} for filter_cond in metadata_filters
-                ]
-        if end_user is not None:
-            where_conditions["end_user"] = end_user
+        end_user_values = _clean_filter_list(end_user)
+        if end_user_values is not None:
+            where_conditions["end_user"] = list(end_user_values)
 
         if min_spend is not None or max_spend is not None:
             where_conditions["spend"] = {}
@@ -1907,20 +1976,21 @@ async def ui_view_spend_logs(
             if max_spend is not None:
                 where_conditions["spend"]["lte"] = max_spend
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
-        permitted_team_ids: List[str] | None = None
+        permitted_team_ids: list[str] | None = None
         if not is_admin_view:
-            if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+            if team_id_values is not None:
+                for tid in team_id_values:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
-                where_conditions["team_id"] = team_id
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend"},
+                        )
+                where_conditions["team_id"] = list(team_id_values)
                 where_conditions.pop("user", None)
             else:
                 if _can_user_view_spend_log(user_api_key_dict=user_api_key_dict):
@@ -1938,8 +2008,13 @@ async def ui_view_spend_logs(
                             {"team_id": {"in": permitted_team_ids}},
                         ]
                     else:
-                        where_conditions["user"] = user_api_key_dict.user_id
+                        where_conditions["user"] = [user_api_key_dict.user_id]
                     where_conditions.pop("team_id", None)
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"error": "Not authorized to view spend logs"},
+                    )
         # Calculate skip value for pagination
         skip = (page - 1) * page_size
 
@@ -1976,10 +2051,10 @@ async def ui_view_spend_logs(
             ("end_user", "end_user"),
         ]:
             val = where_conditions.get(wc_key)
-            if val is not None and isinstance(val, str):
-                sql_conditions.append(f"{sql_col} = ${p}")
-                sql_params.append(val)
-                p += 1
+            if val is not None and isinstance(val, list):
+                clause, p = _multi_value_equality_clause(sql_col, val, sql_params, p)
+                if clause is not None:
+                    sql_conditions.append(clause)
 
         # Multi-team OR filter: (user = $X OR team_id = ANY($Y))
         if permitted_team_ids is not None and len(permitted_team_ids) > 0:
@@ -1990,12 +2065,17 @@ async def ui_view_spend_logs(
             sql_conditions.append(or_clause)
 
         # Status filter
-        if status_filter is not None:
-            if status_filter == "success":
+        statuses = _clean_filter_list(status_filter)
+        if statuses is not None:
+            if statuses == ("success",):
                 sql_conditions.append("(status = 'success' OR status IS NULL)")
+            elif statuses == ("failure",):
+                sql_conditions.append("(status <> 'success' AND status IS NOT NULL)")
             else:
-                sql_conditions.append(f"status = ${p}")
-                sql_params.append(status_filter)
+                sql_conditions.append(
+                    f"(status = ANY(${p}::text[]) OR ('success' = ANY(${p}::text[]) AND status IS NULL))"
+                )
+                sql_params.append(list(statuses))
                 p += 1
 
         # Spend range
@@ -2009,18 +2089,38 @@ async def ui_view_spend_logs(
             p += 1
 
         # Metadata JSON filters (PostgreSQL JSONB operators)
-        if key_alias is not None:
-            sql_conditions.append(f"metadata->>'user_api_key_alias' LIKE ${p}")
-            sql_params.append(f"%{key_alias}%")
-            p += 1
-        if error_code is not None:
-            sql_conditions.append(f"metadata->'error_information'->>'error_code' = ${p}")
-            sql_params.append(error_code)
-            p += 1
-        if error_message is not None:
-            sql_conditions.append(f"metadata->'error_information'->>'error_message' LIKE ${p}")
-            sql_params.append(f"%{error_message}%")
-            p += 1
+        if key_alias_values is not None:
+            if len(key_alias_values) == 1:
+                sql_conditions.append(f"metadata->>'user_api_key_alias' = ${p}")
+                sql_params.append(key_alias_values[0])
+                p += 1
+            else:
+                sql_conditions.append(f"metadata->>'user_api_key_alias' = ANY(${p}::text[])")
+                sql_params.append(list(key_alias_values))
+                p += 1
+        if error_code_values is not None:
+            if len(error_code_values) == 1:
+                sql_conditions.append(f"metadata->'error_information'->>'error_code' = ${p}")
+                sql_params.append(error_code_values[0])
+                p += 1
+            else:
+                sql_conditions.append(f"metadata->'error_information'->>'error_code' = ANY(${p}::text[])")
+                sql_params.append(list(error_code_values))
+                p += 1
+        if error_message_values is not None:
+            if len(error_message_values) == 1:
+                sql_conditions.append(f"metadata->'error_information'->>'error_message' LIKE ${p}")
+                sql_params.append(f"%{error_message_values[0]}%")
+                p += 1
+            else:
+                or_clauses = " OR ".join(
+                    f"metadata->'error_information'->>'error_message' LIKE ${p + i}"
+                    for i in range(len(error_message_values))
+                )
+                sql_conditions.append(f"({or_clauses})")
+                for m in error_message_values:
+                    sql_params.append(f"%{m}%")
+                    p += 1
 
         # Build the ORDER BY expression. The expression comes exclusively from
         # _SORT_COLUMN_TO_ORDER_BY_EXPR — the same map that validated sort_by —
@@ -2066,9 +2166,10 @@ async def ui_view_spend_logs(
         if data:
             total_records = int(data[0]["total_count"])
         elif page > 1:
+            count_where = _where_conditions_for_count(where_conditions)
             total_records = int(
                 await SpendLogsRepository(prisma_client).table.count(
-                    where=where_conditions,
+                    where=count_where,
                 )
             )
         else:
@@ -2291,14 +2392,18 @@ async def ui_view_request_response_for_request_id(
     },
 )
 async def ui_view_error_stats(
-    api_key: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by api key",
-    ),
-    team_id: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by team_id",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by api key",
+        ),
+    ] = None,
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by team_id",
+        ),
+    ] = None,
     request_id: Optional[str] = fastapi.Query(
         default=None,
         description="Filter by request_id",
@@ -2315,18 +2420,24 @@ async def ui_view_error_stats(
         default=None,
         description="Filter by user_id",
     ),
-    end_user: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by end user",
-    ),
-    status_filter: Optional[str] = fastapi.Query(default=None, description="Filter by status (e.g., success, failure)"),
-    model: Optional[str] = fastapi.Query(default=None, description="Filter by model"),
-    model_id: Optional[str] = fastapi.Query(
-        default=None, description="Filter by model ID (litellm model deployment id)"
-    ),
-    key_alias: Optional[str] = fastapi.Query(default=None, description="Filter by key alias"),
-    error_code: Optional[str] = fastapi.Query(default=None, description="Filter by error code"),
-    error_message: Optional[str] = fastapi.Query(default=None, description="Filter by error message (partial match)"),
+    end_user: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by end user",
+        ),
+    ] = None,
+    status_filter: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by status (e.g., success, failure)")
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter by model")] = None,
+    model_id: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by model ID (litellm model deployment id)")
+    ] = None,
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter by key alias")] = None,
+    error_code: Annotated[list[str] | None, fastapi.Query(description="Filter by error code")] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by error message (partial match)")
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -2367,61 +2478,77 @@ async def ui_view_error_stats(
             "startTime": {"gte": start_date_iso, "lte": end_date_iso},
         }
 
-        if team_id is not None:
-            where_conditions["team_id"] = team_id
+        team_id_values = _clean_filter_list(team_id)
+        api_key_values = _clean_filter_list(api_key)
+        model_values = _clean_filter_list(model)
+        model_id_values = _clean_filter_list(model_id)
+        end_user_values = _clean_filter_list(end_user)
+        key_alias_values = _clean_filter_list(key_alias)
+        error_code_values = _clean_filter_list(error_code)
+        error_message_values = _clean_filter_list(error_message)
+        status_values = _clean_filter_list(status_filter)
 
-        if api_key is not None:
-            where_conditions["api_key"] = api_key
+        if team_id_values is not None:
+            where_conditions["team_id"] = list(team_id_values)
+
+        if api_key_values is not None:
+            where_conditions["api_key"] = list(api_key_values)
 
         if request_id is not None:
-            where_conditions["request_id"] = request_id
+            where_conditions["request_id"] = [request_id]
 
         if user_id is not None:
-            where_conditions["user"] = user_id
+            where_conditions["user"] = [user_id]
 
-        if model is not None:
-            where_conditions["model"] = model
+        if model_values is not None:
+            where_conditions["model"] = list(model_values)
 
-        if model_id is not None:
-            where_conditions["model_id"] = model_id
+        if model_id_values is not None:
+            where_conditions["model_id"] = list(model_id_values)
 
-        if end_user is not None:
-            where_conditions["end_user"] = end_user
+        if end_user_values is not None:
+            where_conditions["end_user"] = list(end_user_values)
 
-        if key_alias is not None:
+        if key_alias_values is not None:
             where_conditions["metadata"] = {
                 "path": ["user_api_key_alias"],
-                "string_contains": key_alias,
+                "in": list(key_alias_values),
             }
 
-        if error_code is not None:
-            where_conditions["error_code"] = error_code
+        if error_code_values is not None:
+            where_conditions["error_code"] = list(error_code_values)
 
-        if error_message is not None:
-            where_conditions["error_message"] = error_message
+        if error_message_values is not None:
+            where_conditions["error_message"] = list(error_message_values)
 
-        status_condition = _build_status_filter_condition(status_filter)
+        status_condition = _build_status_filter_condition_list(status_filter)
         if status_condition:
             where_conditions.update(status_condition)
 
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
         if not is_admin_view:
-            if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+            if team_id_values is not None:
+                for tid in team_id_values:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
-                where_conditions["team_id"] = team_id
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend"},
+                        )
+                where_conditions["team_id"] = list(team_id_values)
             else:
                 if _can_user_view_spend_log(user_api_key_dict=user_api_key_dict):
-                    where_conditions["user"] = user_api_key_dict.user_id
+                    where_conditions["user"] = [user_api_key_dict.user_id]
                     where_conditions.pop("team_id", None)
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"error": "Not authorized to view spend logs"},
+                    )
 
         time_diff_hours = (end_date_obj - start_date_obj).total_seconds() / 3600
 
@@ -2488,62 +2615,74 @@ async def ui_view_error_stats(
             params.append(where_conditions["startTime"]["lte"])
             param_index += 1
 
-        if "team_id" in where_conditions:
-            sql_query += f" AND team_id = ${param_index}"
-            params.append(where_conditions["team_id"])
-            param_index += 1
-
-        if "api_key" in where_conditions:
-            sql_query += f" AND api_key = ${param_index}"
-            params.append(where_conditions["api_key"])
-            param_index += 1
-
-        if "request_id" in where_conditions:
-            sql_query += f" AND request_id = ${param_index}"
-            params.append(where_conditions["request_id"])
-            param_index += 1
-
-        if "user" in where_conditions:
-            sql_query += f' AND "user" = ${param_index}'
-            params.append(where_conditions["user"])
-            param_index += 1
-
-        if "model" in where_conditions:
-            sql_query += f" AND model = ${param_index}"
-            params.append(where_conditions["model"])
-            param_index += 1
-
-        if "model_id" in where_conditions:
-            sql_query += f" AND model_id = ${param_index}"
-            params.append(where_conditions["model_id"])
-            param_index += 1
-
-        if "end_user" in where_conditions:
-            sql_query += f" AND end_user = ${param_index}"
-            params.append(where_conditions["end_user"])
-            param_index += 1
+        for col, wc_key in [
+            ("team_id", "team_id"),
+            ("api_key", "api_key"),
+            ("request_id", "request_id"),
+            ('"user"', "user"),
+            ("model", "model"),
+            ("model_id", "model_id"),
+            ("end_user", "end_user"),
+        ]:
+            if wc_key in where_conditions:
+                clause, param_index = _multi_value_equality_clause(col, where_conditions[wc_key], params, param_index)
+                if clause is not None:
+                    sql_query += f" AND {clause}"
 
         if "metadata" in where_conditions:
-            sql_query += f" AND metadata::text LIKE ${param_index}"
-            params.append(f"%{where_conditions['metadata']['string_contains']}%")
-            param_index += 1
+            aliases = tuple(where_conditions["metadata"].get("in", []))
+            if aliases:
+                if len(aliases) == 1:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ${param_index}"
+                    params.append(aliases[0])
+                    param_index += 1
+                else:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ANY(${param_index}::text[])"
+                    params.append(list(aliases))
+                    param_index += 1
 
         if "error_code" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
-            params.append(where_conditions["error_code"])
-            param_index += 1
+            codes = tuple(where_conditions["error_code"])
+            if codes:
+                if len(codes) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
+                    params.append(codes[0])
+                    param_index += 1
+                else:
+                    sql_query += (
+                        f" AND (metadata::jsonb)->'error_information'->>'error_code' = ANY(${param_index}::text[])"
+                    )
+                    params.append(list(codes))
+                    param_index += 1
 
         if "error_message" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
-            params.append(f"%{where_conditions['error_message']}%")
-            param_index += 1
+            messages = tuple(where_conditions["error_message"])
+            if messages:
+                if len(messages) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
+                    params.append(f"%{messages[0]}%")
+                    param_index += 1
+                else:
+                    or_clauses = " OR ".join(
+                        f"(metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index + i}"
+                        for i in range(len(messages))
+                    )
+                    sql_query += f" AND ({or_clauses})"
+                    for m in messages:
+                        params.append(f"%{m}%")
+                        param_index += 1
 
-        if status_filter is not None:
-            if status_filter == "success":
+        if status_values is not None:
+            if status_values == ("success",):
                 sql_query += " AND (status = 'success' OR status IS NULL)"
+            elif status_values == ("failure",):
+                sql_query += " AND (status <> 'success' AND status IS NOT NULL)"
             else:
-                sql_query += f" AND status = ${param_index}"
-                params.append(status_filter)
+                sql_query += (
+                    f" AND (status = ANY(${param_index}::text[]) "
+                    f"OR ('success' = ANY(${param_index}::text[]) AND status IS NULL))"
+                )
+                params.append(list(status_values))
                 param_index += 1
 
         sql_query += " GROUP BY 1, 2 ORDER BY 1 ASC, 3 DESC"
@@ -2583,14 +2722,18 @@ async def ui_view_error_stats(
     },
 )
 async def ui_view_failure_logs_analytics_paginated(
-    api_key: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by api key",
-    ),
-    team_id: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by team_id",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by api key",
+        ),
+    ] = None,
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by team_id",
+        ),
+    ] = None,
     request_id: Optional[str] = fastapi.Query(
         default=None,
         description="Filter by request_id",
@@ -2607,17 +2750,21 @@ async def ui_view_failure_logs_analytics_paginated(
         default=None,
         description="Filter by user_id",
     ),
-    end_user: Optional[str] = fastapi.Query(
-        default=None,
-        description="Filter by end user",
-    ),
-    model: Optional[str] = fastapi.Query(default=None, description="Filter by model"),
-    model_id: Optional[str] = fastapi.Query(
-        default=None, description="Filter by model ID (litellm model deployment id)"
-    ),
-    key_alias: Optional[str] = fastapi.Query(default=None, description="Filter by key alias"),
-    error_code: Optional[str] = fastapi.Query(default=None, description="Filter by error code"),
-    error_message: Optional[str] = fastapi.Query(default=None, description="Filter by error message (partial match)"),
+    end_user: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by end user",
+        ),
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter by model")] = None,
+    model_id: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by model ID (litellm model deployment id)")
+    ] = None,
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter by key alias")] = None,
+    error_code: Annotated[list[str] | None, fastapi.Query(description="Filter by error code")] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by error message (partial match)")
+    ] = None,
     error_classes: Optional[str] = fastapi.Query(
         default=None,
         description="Comma-separated list of error classes to filter by",
@@ -2678,38 +2825,47 @@ async def ui_view_failure_logs_analytics_paginated(
             "startTime": {"gte": start_date_iso, "lte": end_date_iso},
         }
 
-        if team_id is not None:
-            where_conditions["team_id"] = team_id
+        team_id_values = _clean_filter_list(team_id)
+        api_key_values = _clean_filter_list(api_key)
+        model_values = _clean_filter_list(model)
+        model_id_values = _clean_filter_list(model_id)
+        end_user_values = _clean_filter_list(end_user)
+        key_alias_values = _clean_filter_list(key_alias)
+        error_code_values = _clean_filter_list(error_code)
+        error_message_values = _clean_filter_list(error_message)
 
-        if api_key is not None:
-            where_conditions["api_key"] = api_key
+        if team_id_values is not None:
+            where_conditions["team_id"] = list(team_id_values)
+
+        if api_key_values is not None:
+            where_conditions["api_key"] = list(api_key_values)
 
         if request_id is not None:
-            where_conditions["request_id"] = request_id
+            where_conditions["request_id"] = [request_id]
 
         if user_id is not None:
-            where_conditions["user"] = user_id
+            where_conditions["user"] = [user_id]
 
-        if model is not None:
-            where_conditions["model"] = model
+        if model_values is not None:
+            where_conditions["model"] = list(model_values)
 
-        if model_id is not None:
-            where_conditions["model_id"] = model_id
+        if model_id_values is not None:
+            where_conditions["model_id"] = list(model_id_values)
 
-        if end_user is not None:
-            where_conditions["end_user"] = end_user
+        if end_user_values is not None:
+            where_conditions["end_user"] = list(end_user_values)
 
-        if key_alias is not None:
+        if key_alias_values is not None:
             where_conditions["metadata"] = {
                 "path": ["user_api_key_alias"],
-                "string_contains": key_alias,
+                "in": list(key_alias_values),
             }
 
-        if error_code is not None:
-            where_conditions["error_code"] = error_code
+        if error_code_values is not None:
+            where_conditions["error_code"] = list(error_code_values)
 
-        if error_message is not None:
-            where_conditions["error_message"] = error_message
+        if error_message_values is not None:
+            where_conditions["error_message"] = list(error_message_values)
 
         # Parse error classes
         error_class_list = []
@@ -2718,21 +2874,22 @@ async def ui_view_failure_logs_analytics_paginated(
 
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
         if not is_admin_view:
-            if team_id is not None:
-                can_view_team = await _can_team_member_view_log(
-                    prisma_client=prisma_client,
-                    user_api_key_dict=user_api_key_dict,
-                    team_id=team_id,
-                )
-                if not can_view_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "Not authorized to view team spend for team_id={}".format(team_id)},
+            if team_id_values is not None:
+                for tid in team_id_values:
+                    can_view_team = await _can_team_member_view_log(
+                        prisma_client=prisma_client,
+                        user_api_key_dict=user_api_key_dict,
+                        team_id=tid,
                     )
-                where_conditions["team_id"] = team_id
+                    if not can_view_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={"error": "Not authorized to view team spend"},
+                        )
+                where_conditions["team_id"] = list(team_id_values)
             else:
                 if _can_user_view_spend_log(user_api_key_dict=user_api_key_dict):
-                    where_conditions["user"] = user_api_key_dict.user_id
+                    where_conditions["user"] = [user_api_key_dict.user_id]
                     where_conditions.pop("team_id", None)
                 else:
                     raise HTTPException(
@@ -2759,55 +2916,62 @@ async def ui_view_failure_logs_analytics_paginated(
             params.append(where_conditions["startTime"]["lte"])
             param_index += 1
 
-        if "team_id" in where_conditions:
-            sql_query += f" AND team_id = ${param_index}"
-            params.append(where_conditions["team_id"])
-            param_index += 1
-
-        if "api_key" in where_conditions:
-            sql_query += f" AND api_key = ${param_index}"
-            params.append(where_conditions["api_key"])
-            param_index += 1
-
-        if "request_id" in where_conditions:
-            sql_query += f" AND request_id = ${param_index}"
-            params.append(where_conditions["request_id"])
-            param_index += 1
-
-        if "user" in where_conditions:
-            sql_query += f' AND "user" = ${param_index}'
-            params.append(where_conditions["user"])
-            param_index += 1
-
-        if "model" in where_conditions:
-            sql_query += f" AND model = ${param_index}"
-            params.append(where_conditions["model"])
-            param_index += 1
-
-        if "model_id" in where_conditions:
-            sql_query += f" AND model_id = ${param_index}"
-            params.append(where_conditions["model_id"])
-            param_index += 1
-
-        if "end_user" in where_conditions:
-            sql_query += f" AND end_user = ${param_index}"
-            params.append(where_conditions["end_user"])
-            param_index += 1
+        for col, wc_key in [
+            ("team_id", "team_id"),
+            ("api_key", "api_key"),
+            ("request_id", "request_id"),
+            ('"user"', "user"),
+            ("model", "model"),
+            ("model_id", "model_id"),
+            ("end_user", "end_user"),
+        ]:
+            if wc_key in where_conditions:
+                clause, param_index = _multi_value_equality_clause(col, where_conditions[wc_key], params, param_index)
+                if clause is not None:
+                    sql_query += f" AND {clause}"
 
         if "metadata" in where_conditions:
-            sql_query += f" AND metadata::text LIKE ${param_index}"
-            params.append(f"%{where_conditions['metadata']['string_contains']}%")
-            param_index += 1
+            aliases = tuple(where_conditions["metadata"].get("in", []))
+            if aliases:
+                if len(aliases) == 1:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ${param_index}"
+                    params.append(aliases[0])
+                    param_index += 1
+                else:
+                    sql_query += f" AND metadata->>'user_api_key_alias' = ANY(${param_index}::text[])"
+                    params.append(list(aliases))
+                    param_index += 1
 
         if "error_code" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
-            params.append(where_conditions["error_code"])
-            param_index += 1
+            codes = tuple(where_conditions["error_code"])
+            if codes:
+                if len(codes) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_code' = ${param_index}"
+                    params.append(codes[0])
+                    param_index += 1
+                else:
+                    sql_query += (
+                        f" AND (metadata::jsonb)->'error_information'->>'error_code' = ANY(${param_index}::text[])"
+                    )
+                    params.append(list(codes))
+                    param_index += 1
 
         if "error_message" in where_conditions:
-            sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
-            params.append(f"%{where_conditions['error_message']}%")
-            param_index += 1
+            messages = tuple(where_conditions["error_message"])
+            if messages:
+                if len(messages) == 1:
+                    sql_query += f" AND (metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index}"
+                    params.append(f"%{messages[0]}%")
+                    param_index += 1
+                else:
+                    or_clauses = " OR ".join(
+                        f"(metadata::jsonb)->'error_information'->>'error_message' LIKE ${param_index + i}"
+                        for i in range(len(messages))
+                    )
+                    sql_query += f" AND ({or_clauses})"
+                    for m in messages:
+                        params.append(f"%{m}%")
+                        param_index += 1
 
         # Filter by selected error classes
         if error_class_list:
@@ -2946,6 +3110,11 @@ async def view_spend_logs(
     from litellm.proxy.proxy_server import prisma_client
 
     if user_api_key_dict.user_role is not None and user_api_key_dict.user_role.is_internal_user_role:
+        if user_api_key_dict.user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": "Not authorized to view spend logs"},
+            )
         user_id = user_api_key_dict.user_id
 
     try:
@@ -3103,7 +3272,9 @@ async def view_spend_logs(
     tags=["Budget & Spend Tracking"],
     dependencies=[Depends(user_api_key_auth)],
 )
-async def global_spend_reset():
+async def global_spend_reset(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
@@ -3114,7 +3285,14 @@ async def global_spend_reset():
     3. LiteLLM_TeamTable spend will be set = 0
 
     """
+    from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
     from litellm.proxy.proxy_server import prisma_client
+
+    if not is_proxy_admin(user_api_key_dict):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to reset global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -3139,13 +3317,22 @@ async def global_spend_reset():
     dependencies=[Depends(user_api_key_auth)],
     include_in_schema=False,
 )
-async def global_spend_refresh():
+async def global_spend_refresh(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
     Globally refresh spend MonthlyGlobalSpend view
     """
+    from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
     from litellm.proxy.proxy_server import prisma_client
+
+    if not is_proxy_admin(user_api_key_dict):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to refresh global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -3270,8 +3457,6 @@ async def global_spend_logs(
 
     More efficient implementation of /spend/logs, by creating a view over the spend logs table.
     """
-    import traceback
-
     from litellm.integrations.prometheus_helpers.prometheus_api import (
         get_daily_spend_from_prometheus,
         is_prometheus_connected,
@@ -3316,12 +3501,10 @@ async def global_spend_logs(
                 return response
 
     except Exception as e:
-        error_trace = traceback.format_exc()
-        error_str = str(e) + "\n" + error_trace
-        verbose_proxy_logger.error(f"/global/spend/logs Error: {error_str}")
+        verbose_proxy_logger.exception("/global/spend/logs Error")
         if isinstance(e, HTTPException):
             raise ProxyException(
-                message=getattr(e, "detail", f"/global/spend/logs Error({error_str})"),
+                message=str(getattr(e, "detail", "/global/spend/logs Error")),
                 type="internal_error",
                 param=getattr(e, "param", "None"),
                 code=getattr(e, "status_code", status.HTTP_500_INTERNAL_SERVER_ERROR),
@@ -3329,7 +3512,7 @@ async def global_spend_logs(
         elif isinstance(e, ProxyException):
             raise e
         raise ProxyException(
-            message="/global/spend/logs Error" + error_str,
+            message="/global/spend/logs Error",
             type="internal_error",
             param=getattr(e, "param", "None"),
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -3822,7 +4005,7 @@ async def ui_get_spend_by_tags(
     # tags_str is a list of strings csv of tags
     # tags_str = tag1,tag2,tag3
     # convert to list if it's not None
-    tags_list: List[str] | None = None
+    tags_list: list[str] | None = None
     if tags_str is not None and len(tags_str) > 0:
         tags_list = tags_str.split(",")
 
@@ -4134,6 +4317,19 @@ def _build_status_filter_condition(status_filter: str | None) -> Dict[str, Any]:
         return {"OR": [{"status": {"equals": "success"}}, {"status": None}]}
     else:
         return {"status": {"equals": status_filter}}
+
+
+def _build_status_filter_condition_list(statuses: list[str] | None) -> Dict[str, Any]:
+    if statuses is None:
+        return {}
+    values = _clean_filter_list(statuses)
+    if values is None:
+        return {}
+    if values == ("success",):
+        return {"OR": [{"status": {"equals": "success"}}, {"status": None}]}
+    if values == ("failure",):
+        return {"status": {"not": "success"}}
+    return {"status": {"in": list(values)}}
 
 
 def _is_admin_view_safe(user_api_key_dict: UserAPIKeyAuth) -> bool:

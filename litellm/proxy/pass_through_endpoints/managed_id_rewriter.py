@@ -402,8 +402,8 @@ async def _guard_raw_provider_id(
                 where={"flat_model_file_ids": {"has": raw_id}},
             )
         except Exception:
-            verbose_proxy_logger.debug("managed_id_rewriter: raw file-id guard lookup failed", exc_info=True)
-            return
+            verbose_proxy_logger.warning("managed_id_rewriter: raw file-id guard lookup failed", exc_info=True)
+            raise HTTPException(status_code=404, detail="Managed resource not found.")
         provider_rows = [
             row for row in (candidates or []) if _managed_id_matches_provider(row.unified_file_id, provider)
         ]
@@ -423,8 +423,8 @@ async def _guard_raw_provider_id(
                 where={"model_object_id": f"passthrough:{provider}:{raw_id}"}
             )
         except Exception:
-            verbose_proxy_logger.debug("managed_id_rewriter: raw object-id guard lookup failed", exc_info=True)
-            return
+            verbose_proxy_logger.warning("managed_id_rewriter: raw object-id guard lookup failed", exc_info=True)
+            raise HTTPException(status_code=404, detail="Managed resource not found.")
         if existing is not None and not can_access_resource(user_api_key_dict, existing.created_by, existing.team_id):
             raise HTTPException(status_code=404, detail="Managed resource not found.")
 
@@ -484,8 +484,18 @@ async def _mint_or_reuse_file(
                 order={"created_at": "asc"},
             )
         except Exception:
+            verbose_proxy_logger.warning("managed_id_rewriter: file dedup lookup failed", exc_info=True)
+            if not is_create_route:
+                # The dedup lookup is the cross-tenant guard on retrieve/delete;
+                # without it, minting would attach another owner's raw id to the
+                # caller. Deny (404 mirrors the not-found case, no existence oracle).
+                raise HTTPException(
+                    status_code=404,
+                    detail="Managed resource not found.",
+                )
+            # Create only: the raw id comes from this caller's own upload
+            # response, so minting for it cannot grant cross-tenant access.
             candidates = []
-            verbose_proxy_logger.debug("managed_id_rewriter: file dedup lookup failed", exc_info=True)
         provider_rows = [
             row for row in (candidates or []) if _managed_id_matches_provider(row.unified_file_id, provider)
         ]

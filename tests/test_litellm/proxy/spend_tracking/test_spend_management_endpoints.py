@@ -95,6 +95,8 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         gte = re.search(r'"startTime" >= \(\$(\d+)', cond)
         lte = re.search(r'"startTime" <= \(\$(\d+)', cond)
         alias = re.search(r"user_api_key_alias' LIKE \$(\d+)", cond)
+        alias_eq = re.search(r"user_api_key_alias' = \$(\d+)", cond)
+        alias_any = re.search(r"user_api_key_alias' = ANY\(\$(\d+)::text\[\]\)", cond)
         code = re.search(r"error_code' = \$(\d+)", cond)
         msg = re.search(r"error_message' LIKE \$(\d+)", cond)
         status = re.fullmatch(r"status = \$(\d+)", cond)
@@ -106,13 +108,29 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
             where["OR"] = where.get("OR", []) + [{"multi_team": True}]
         elif "status = 'success'" in cond:
             where["OR"] = where.get("OR", []) + [{"status": "success"}]
+        elif "status <> 'success'" in cond:
+            where["status"] = {"equals": "failure"}
         elif status:
             where["status"] = {"equals": params[int(status.group(1)) - 1]}
+        elif alias_any:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_alias"],
+                    "in": list(params[int(alias_any.group(1)) - 1]),
+                }
+            )
         elif alias:
             metadata_conds.append(
                 {
                     "path": ["user_api_key_alias"],
                     "string_contains": str(params[int(alias.group(1)) - 1]).strip("%"),
+                }
+            )
+        elif alias_eq:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_alias"],
+                    "equals": params[int(alias_eq.group(1)) - 1],
                 }
             )
         elif code:
@@ -132,7 +150,11 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         else:
             for sql_col, key in eq_cols.items():
                 eq = re.fullmatch(rf"{re.escape(sql_col)} = \$(\d+)", cond)
-                if eq:
+                any_eq = re.fullmatch(rf"{re.escape(sql_col)} = ANY\(\$(\d+)::text\[\]\)", cond)
+                if any_eq:
+                    where[key] = {"in": params[int(any_eq.group(1)) - 1]}
+                    break
+                elif eq:
                     where[key] = params[int(eq.group(1)) - 1]
                     break
 
@@ -404,6 +426,68 @@ async def test_assert_user_can_view_request_id_rejects_both_users_none():
     assert exc_info.value.status_code == 403
 
 
+def test_global_spend_logs_error_response_contains_no_traceback(client, monkeypatch):
+    """Regression: the /global/spend/logs error handler previously embedded
+    str(e) plus traceback.format_exc() in the client-facing ProxyException,
+    leaking DB error details, SQL fragments, and server paths."""
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+        user_id="admin_user",
+    )
+    try:
+        response = client.get(
+            "/global/spend/logs",
+            headers={"Authorization": "Bearer sk-test"},
+        )
+        assert response.status_code == 500
+        body = str(response.json())
+        assert "Traceback" not in body
+        assert "File \"" not in body
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/global/spend/reset", "/global/spend/refresh"],
+)
+def test_global_spend_endpoints_reject_non_admin(client, monkeypatch, route):
+    """Regression: /global/spend/reset and /global/spend/refresh documented as
+    admin/master-key only but previously enforced that only via route-level
+    checks. A non-admin must get 403 from the handler itself, before any DB
+    work, even if route permissions change."""
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.INTERNAL_USER,
+        user_id="user_1",
+    )
+    try:
+        response = client.post(route, headers={"Authorization": "Bearer sk-test"})
+        assert response.status_code == 403
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/global/spend/reset", "/global/spend/refresh"],
+)
+def test_global_spend_endpoints_allow_proxy_admin_no_db_side_effects(client, monkeypatch, route):
+    """Proxy admins pass the in-handler check; with no prisma client the
+    endpoints must surface their existing db-not-connected behavior rather
+    than the 403."""
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+        user_id="admin_user",
+    )
+    try:
+        response = client.post(route, headers={"Authorization": "Bearer sk-test"})
+        assert response.status_code != 403
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
 def test_ui_view_request_response_forbids_non_admin_without_db(client, monkeypatch):
     """
     Without prisma, non-admins cannot be authorized to read request/response
@@ -526,6 +610,7 @@ def reset_proxy_auth_globals(monkeypatch):
     monkeypatch.setattr(ps, "master_key", None)
     monkeypatch.setattr(ps, "user_custom_auth", None)
     monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     try:
         ps.user_api_key_cache.in_memory_cache.cache_dict.clear()
     except AttributeError:
@@ -567,34 +652,126 @@ async def test_ui_view_spend_logs_with_user_id(client, monkeypatch):
         make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_user),
     )
 
-    start_date, end_date = _default_date_range()
-
-    # Make the request with user_id filter
-    response = client.get(
-        "/spend/logs/ui",
-        params={
-            "user_id": "test_user_1",
-            "start_date": start_date,
-            "end_date": end_date,
-        },
-        headers={"Authorization": "Bearer sk-test"},
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin_user"
     )
 
-    # Assert response
-    assert response.status_code == 200
-    data = response.json()
+    try:
+        start_date, end_date = _default_date_range()
 
-    # Verify the response structure
-    assert "data" in data
-    assert "total" in data
-    assert "page" in data
-    assert "page_size" in data
-    assert "total_pages" in data
+        # Make the request with user_id filter
+        response = client.get(
+            "/spend/logs/ui",
+            params={
+                "user_id": "test_user_1",
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            headers={"Authorization": "Bearer sk-test"},
+        )
 
-    # Verify the filtered data
-    assert data["total"] == 1
-    assert len(data["data"]) == 1
-    assert data["data"][0]["user"] == "test_user_1"
+        # Assert response
+        assert response.status_code == 200
+        data = response.json()
+
+        # Verify the response structure
+        assert "data" in data
+        assert "total" in data
+        assert "page" in data
+        assert "page_size" in data
+        assert "total_pages" in data
+
+        # Verify the filtered data
+        assert data["total"] == 1
+        assert len(data["data"]) == 1
+        assert data["data"][0]["user"] == "test_user_1"
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+def test_clean_filter_list_returns_none_for_none():
+    assert spend_management_endpoints._clean_filter_list(None) is None
+
+
+def test_clean_filter_list_returns_none_for_empty_and_whitespace():
+    assert spend_management_endpoints._clean_filter_list([]) is None
+    assert spend_management_endpoints._clean_filter_list(["", "  "]) is None
+
+
+def test_clean_filter_list_strips_and_drops_empties():
+    assert spend_management_endpoints._clean_filter_list(["a", " b ", "c"]) == ("a", "b", "c")
+
+
+def test_clean_filter_list_keeps_commas_atomic():
+    assert spend_management_endpoints._clean_filter_list(["team-a-key,prod"]) == ("team-a-key,prod",)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_multi_value_model_filter(client, monkeypatch):
+    """A comma-joined model filter must match logs for either model (SQL ANY)."""
+    mock_spend_logs = [
+        {
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-3.5-turbo",
+        },
+        {
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.10,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-4",
+        },
+        {
+            "request_id": "req3",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.01,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "claude-3",
+        },
+    ]
+
+    def filter_by_models(where):
+        if "model" in where and isinstance(where["model"], dict) and "in" in where["model"]:
+            return [log for log in mock_spend_logs if log["model"] in where["model"]["in"]]
+        return mock_spend_logs
+
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.prisma_client",
+        make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_models),
+    )
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin_user"
+    )
+    try:
+        start_date, end_date = _default_date_range()
+        response = client.get(
+            "/spend/logs/ui",
+            params=[
+                ("model", "gpt-3.5-turbo"),
+                ("model", "gpt-4"),
+                ("start_date", start_date),
+                ("end_date", end_date),
+            ],
+            headers={"Authorization": "Bearer sk-test"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 2
+        returned_models = sorted(row["model"] for row in data["data"])
+        assert returned_models == ["gpt-3.5-turbo", "gpt-4"]
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
 
 
 # Mock spend logs with distinct values for sorting tests.
@@ -1480,19 +1657,25 @@ async def test_ui_view_spend_logs_date_range_filter(client, monkeypatch):
     start_date = (today - datetime.timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
     end_date = today.strftime("%Y-%m-%d %H:%M:%S")
 
-    response = client.get(
-        "/spend/logs/ui",
-        params={
-            "start_date": start_date,
-            "end_date": end_date,
-        },
-        headers={"Authorization": "Bearer sk-test"},
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin_user"
     )
+    try:
+        response = client.get(
+            "/spend/logs/ui",
+            params={
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            headers={"Authorization": "Bearer sk-test"},
+        )
 
-    assert response.status_code == 200
-    data = response.json()
-    assert data["total"] == 1
-    assert len(data["data"]) == 1
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert len(data["data"]) == 1
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
     assert data["data"][0]["id"] == "log2"
 
 
@@ -2863,7 +3046,7 @@ async def test_ui_view_spend_logs_with_error_code_and_key_alias(client):
                 if "metadata" in cond:
                     mf = cond["metadata"]
                     if mf.get("path") == ["user_api_key_alias"]:
-                        key_alias = mf.get("string_contains")
+                        key_alias = mf.get("string_contains") or mf.get("equals")
                     elif mf.get("path") == ["error_information", "error_code"]:
                         error_code = str(mf.get("equals", "")).strip('"')
             if key_alias == "test-key-1" and error_code == "500":
@@ -4627,13 +4810,19 @@ def test_ui_view_spend_logs_debug_log_contains_no_row_data(client, monkeypatch, 
     )
 
     start_date, end_date = _default_date_range()
-    with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
-        response = client.get(
-            "/spend/logs/ui",
-            params={"start_date": start_date, "end_date": end_date},
-            headers={"Authorization": "Bearer sk-test"},
-        )
-    assert response.status_code == 200
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin_user"
+    )
+    try:
+        with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
+            response = client.get(
+                "/spend/logs/ui",
+                params={"start_date": start_date, "end_date": end_date},
+                headers={"Authorization": "Bearer sk-test"},
+            )
+        assert response.status_code == 200
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
 
     spend_debug = [r for r in caplog.records if r.message.startswith("spend logs ui")]
     assert spend_debug, "expected the pagination debug line to be emitted"

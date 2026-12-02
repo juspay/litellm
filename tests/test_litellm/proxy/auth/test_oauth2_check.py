@@ -40,6 +40,30 @@ def _introspection_payload(**overrides) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_check_oauth2_token_debug_log_never_leaks_token_or_claims(_oauth_env, caplog):
+    """Regression: the debug log after introspection previously logged the
+    full caller-supplied bearer token and the complete introspection response.
+    It must log only a token fingerprint, the active flag, and response keys."""
+    import logging
+
+    from litellm._logging import verbose_proxy_logger
+
+    mock_client = MagicMock()
+    mock_client.post = AsyncMock(
+        return_value=_mock_http_response(_introspection_payload(sub="sensitive-sub-id"))
+    )
+
+    with patch("litellm.proxy.auth.oauth2_check.get_async_httpx_client", return_value=mock_client):
+        with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
+            await Oauth2Handler.check_oauth2_token(token="tok-secret-value-1")
+
+    logged = caplog.text
+    assert "tok-secret-value-1" not in logged
+    assert "sensitive-sub-id" not in logged
+    assert "team-1" not in logged
+
+
+@pytest.mark.asyncio
 async def test_check_oauth2_token_valid_role_round_trip(_oauth_env):
     mock_client = MagicMock()
     mock_client.post = AsyncMock(return_value=_mock_http_response(_introspection_payload()))

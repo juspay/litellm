@@ -10,6 +10,7 @@ Run checks for:
 """
 
 import asyncio
+import hashlib
 import math
 import os
 import re
@@ -2379,7 +2380,9 @@ class ExperimentalUIJWTToken:
         try:
             return UserAPIKeyAuth(**json.loads(decrypted_token))
         except Exception as e:
-            raise Exception(f"Invalid hash key. Hash key={hashed_token}. Decrypted token={decrypted_token}. Error: {e}")
+            fingerprint = hashlib.sha256(hashed_token.encode("utf-8", "ignore")).hexdigest()[:12]
+            verbose_proxy_logger.debug("Invalid UI hash key for token fingerprint=%s: %s", fingerprint, e)
+            raise Exception(f"Invalid hash key. fingerprint={fingerprint}")
 
 
 async def _fetch_key_object_from_db_with_reconnect(

@@ -606,8 +606,19 @@ class JudgeClient:
 
 
 async def _default_transport(url: str, headers: Mapping[str, str], body: str, timeout: float) -> HttpResult:
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(url, headers=dict(headers), content=body)
+    from litellm.litellm_core_utils.url_utils import SSRFError, validate_url
+
+    if not url.startswith("https://"):
+        raise ValueError(
+            f"LITELLM_ALERT_WEBHOOK_URL must be an https:// URL; got a non-https destination: {url.split('//', 1)[0]}"
+        )
+    try:
+        validated_url, original_host = validate_url(url)
+    except SSRFError as e:
+        raise ValueError(f"Alert webhook destination rejected by SSRF validation: {e}") from e
+    outbound_headers = {**dict(headers), "Host": original_host}
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        response = await client.post(validated_url, headers=outbound_headers, content=body)
         try:
             json_body = _MAPPING_ADAPTER.validate_json(response.content)
         except ValueError:

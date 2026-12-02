@@ -565,6 +565,32 @@ def test_get_api_key_from_custom_header_different_casing():
     )
 
 
+def test_get_api_key_from_custom_header_debug_log_never_leaks_header_values(caplog):
+    """Regression: the debug log for the custom-key header lookup previously
+    serialized the ENTIRE request header dict, including Authorization,
+    cookies, and other credentials. It must log only the configured header
+    name, whether it was present, and the list of header names."""
+    token = "sk-" + "1" * 8
+    secret_cookie = "session=super-secret-cookie-value"
+    auth_header = f"Bearer {token}"
+    verbose_proxy_logger.setLevel(logging.DEBUG)
+    request = MagicMock(spec=Request)
+    request.headers = {
+        "x-custom-api-key": f"Bearer {token}",
+        "authorization": auth_header,
+        "cookie": secret_cookie,
+    }
+    with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
+        get_api_key_from_custom_header(
+            request=request, custom_litellm_key_header_name="x-custom-api-key"
+        )
+    logged = caplog.text
+    assert token not in logged
+    assert secret_cookie not in logged
+    assert auth_header not in logged
+    assert "authorization" in logged
+
+
 from litellm.proxy._types import LitellmUserRoles
 
 

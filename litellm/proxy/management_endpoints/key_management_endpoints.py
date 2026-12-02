@@ -464,6 +464,27 @@ def common_key_access_checks(
 router = APIRouter()
 
 
+def _isoformat_expires(expires: Any) -> str | None:
+    if expires is None:
+        return None
+    if isinstance(expires, datetime):
+        return expires.isoformat()
+    if isinstance(expires, str):
+        return expires
+    return str(expires)
+
+
+def _alias_row_to_dict(row: dict[str, Any], include_status: bool) -> dict[str, Any]:
+    """Serialize a key-alias row. Key status (blocked/expires) is proxy-admin
+    only: a non-admin caller must not be able to enumerate which keys in teams
+    they are merely listed in are revoked or expiring."""
+    alias: dict[str, Any] = {"key_alias": row["key_alias"]}
+    if include_status:
+        alias["blocked"] = bool(row.get("blocked")) if row.get("blocked") is not None else False
+        alias["expires"] = _isoformat_expires(row.get("expires"))
+    return alias
+
+
 def handle_key_type(data: GenerateKeyRequest, data_json: dict) -> dict:
     """
     Handle the key type.
@@ -5393,12 +5414,15 @@ async def key_aliases(
 
     Returns:
         {
-            "aliases": List[str],
+            "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
             "total_count": int,
             "current_page": int,
             "total_pages": int,
             "size": int,
         }
+
+    "blocked" and "expires" are only included for proxy-admin callers; other
+    callers receive {"key_alias": str} entries.
     """
     try:
         from litellm.proxy.proxy_server import prisma_client
@@ -5448,14 +5472,16 @@ async def key_aliases(
         limit_idx = len(aliases_params) - 1
         offset_idx = len(aliases_params)
         aliases_sql = (
-            f"SELECT key_alias"
+            f"SELECT key_alias, blocked, expires"
             f' FROM "LiteLLM_VerificationToken"'
             f" WHERE {where_sql}"
             f" ORDER BY key_alias ASC"
             f" LIMIT ${limit_idx} OFFSET ${offset_idx}"
         )
         alias_rows = await prisma_client.db.query_raw(aliases_sql, *aliases_params)
-        aliases: List[str] = [row["key_alias"] for row in alias_rows if row.get("key_alias")]
+        aliases: list[dict[str, Any]] = [
+            _alias_row_to_dict(row, include_status=is_proxy_admin) for row in alias_rows if row.get("key_alias")
+        ]
 
         total_pages = -(-total_count // size) if total_count > 0 else 0
         verbose_proxy_logger.debug(

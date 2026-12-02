@@ -6582,12 +6582,15 @@ export interface paths {
          *
          *     Returns:
          *         {
-         *             "aliases": List[str],
+         *             "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
          *             "total_count": int,
          *             "current_page": int,
          *             "total_pages": int,
          *             "size": int,
          *         }
+         *
+         *     "blocked" and "expires" are only included for proxy-admin callers; other
+         *     callers receive {"key_alias": str} entries.
          */
         get: operations["key_aliases_key_aliases_get"];
         put?: never;
@@ -49978,9 +49981,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by api key */
-                api_key?: string | null;
+                api_key?: string[] | null;
                 /** @description Filter by team_id */
-                team_id?: string | null;
+                team_id?: string[] | null;
                 /** @description Filter by request_id */
                 request_id?: string | null;
                 /** @description Time from which to start viewing error stats */
@@ -49990,19 +49993,19 @@ export interface operations {
                 /** @description Filter by user_id */
                 user_id?: string | null;
                 /** @description Filter by end user */
-                end_user?: string | null;
+                end_user?: string[] | null;
                 /** @description Filter by status (e.g., success, failure) */
-                status_filter?: string | null;
+                status_filter?: string[] | null;
                 /** @description Filter by model */
-                model?: string | null;
+                model?: string[] | null;
                 /** @description Filter by model ID (litellm model deployment id) */
-                model_id?: string | null;
+                model_id?: string[] | null;
                 /** @description Filter by key alias */
-                key_alias?: string | null;
+                key_alias?: string[] | null;
                 /** @description Filter by error code */
-                error_code?: string | null;
+                error_code?: string[] | null;
                 /** @description Filter by error message (partial match) */
-                error_message?: string | null;
+                error_message?: string[] | null;
             };
             header?: never;
             path?: never;
@@ -50034,9 +50037,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by api key */
-                api_key?: string | null;
+                api_key?: string[] | null;
                 /** @description Filter by team_id */
-                team_id?: string | null;
+                team_id?: string[] | null;
                 /** @description Filter by request_id */
                 request_id?: string | null;
                 /** @description Time from which to start viewing failure logs */
@@ -50046,17 +50049,17 @@ export interface operations {
                 /** @description Filter by user_id */
                 user_id?: string | null;
                 /** @description Filter by end user */
-                end_user?: string | null;
+                end_user?: string[] | null;
                 /** @description Filter by model */
-                model?: string | null;
+                model?: string[] | null;
                 /** @description Filter by model ID (litellm model deployment id) */
-                model_id?: string | null;
+                model_id?: string[] | null;
                 /** @description Filter by key alias */
-                key_alias?: string | null;
+                key_alias?: string[] | null;
                 /** @description Filter by error code */
-                error_code?: string | null;
+                error_code?: string[] | null;
                 /** @description Filter by error message (partial match) */
-                error_message?: string | null;
+                error_message?: string[] | null;
                 /** @description Comma-separated list of error classes to filter by */
                 error_classes?: string | null;
                 /** @description Page number for pagination */
@@ -50130,13 +50133,13 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Get spend logs based on api key */
-                api_key?: string | null;
+                api_key?: string[] | null;
                 /** @description Get spend logs based on user_id */
                 user_id?: string | null;
                 /** @description request_id to get spend logs for specific request_id */
                 request_id?: string | null;
                 /** @description Filter spend logs by team_id */
-                team_id?: string | null;
+                team_id?: string[] | null;
                 /** @description Filter logs with spend greater than or equal to this value */
                 min_spend?: number | null;
                 /** @description Filter logs with spend less than or equal to this value */
@@ -50150,21 +50153,21 @@ export interface operations {
                 /** @description Number of items per page */
                 page_size?: number;
                 /** @description Filter logs by status (e.g., success, failure) */
-                status_filter?: string | null;
+                status_filter?: string[] | null;
                 /** @description Filter logs by model */
-                model?: string | null;
+                model?: string[] | null;
                 /** @description Filter logs by model ID (litellm model deployment id) */
-                model_id?: string | null;
+                model_id?: string[] | null;
                 /** @description Filter logs by model group */
                 model_group?: string | null;
                 /** @description Filter logs by key alias */
-                key_alias?: string | null;
+                key_alias?: string[] | null;
                 /** @description Filter logs by end user */
-                end_user?: string | null;
+                end_user?: string[] | null;
                 /** @description Filter logs by error code (e.g., '404', '500') */
-                error_code?: string | null;
+                error_code?: string[] | null;
                 /** @description Filter logs by error message (partial string match) */
-                error_message?: string | null;
+                error_message?: string[] | null;
                 /** @description Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms */
                 sort_by?: string;
                 /** @description Sort order: asc or desc */
@@ -50236,13 +50239,13 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Get spend logs based on api key */
-                api_key?: string | null;
+                api_key?: string[] | null;
                 /** @description Get spend logs based on user_id */
                 user_id?: string | null;
                 /** @description request_id to get spend logs for specific request_id */
                 request_id?: string | null;
                 /** @description Filter spend logs by team_id */
-                team_id?: string | null;
+                team_id?: string[] | null;
                 /** @description Filter logs with spend greater than or equal to this value */
                 min_spend?: number | null;
                 /** @description Filter logs with spend less than or equal to this value */
@@ -50256,21 +50259,21 @@ export interface operations {
                 /** @description Number of items per page */
                 page_size?: number;
                 /** @description Filter logs by status (e.g., success, failure) */
-                status_filter?: string | null;
+                status_filter?: string[] | null;
                 /** @description Filter logs by model */
-                model?: string | null;
+                model?: string[] | null;
                 /** @description Filter logs by model ID (litellm model deployment id) */
-                model_id?: string | null;
+                model_id?: string[] | null;
                 /** @description Filter logs by model group */
                 model_group?: string | null;
                 /** @description Filter logs by key alias */
-                key_alias?: string | null;
+                key_alias?: string[] | null;
                 /** @description Filter logs by end user */
-                end_user?: string | null;
+                end_user?: string[] | null;
                 /** @description Filter logs by error code (e.g., '404', '500') */
-                error_code?: string | null;
+                error_code?: string[] | null;
                 /** @description Filter logs by error message (partial string match) */
-                error_message?: string | null;
+                error_message?: string[] | null;
                 /** @description Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms */
                 sort_by?: string;
                 /** @description Sort order: asc or desc */

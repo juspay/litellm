@@ -551,6 +551,7 @@ class LiteLLMRoutes(enum.Enum):
     # NOTE: ROUTES ONLY FOR MASTER KEY - only the Master Key should be able to Reset Spend
     master_key_only_routes = [
         "/global/spend/reset",
+        "/global/spend/refresh",
         "/memory-usage-in-mem-cache",
         "/memory-usage-in-mem-cache-items",
     ]

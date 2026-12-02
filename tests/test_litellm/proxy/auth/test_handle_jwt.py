@@ -4122,6 +4122,49 @@ async def test_multi_issuer_jwt_same_kid_does_not_cross_issuer_keys(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_multi_issuer_jwt_validation_not_steered_by_unverified_iss(monkeypatch):
+    """A token signed by a configured issuer's key but claiming a foreign iss
+    must be rejected: every configured issuer runs its FULL validation
+    (signature + iss + audience), so a forged iss cannot relax which
+    constraints apply. Pre-fix, the unverified iss selected the validation
+    path; now all issuer configs are tried and the iss claim itself must
+    match whichever issuer validates the signature."""
+    monkeypatch.setenv("JWT_AUDIENCE", "audience-one")
+    monkeypatch.delenv("JWT_PUBLIC_KEY_URL", raising=False)
+
+    issuer_one = "https://issuer-one.example.com"
+    issuer_one_jwks_url = f"{issuer_one}/keys"
+    kid = "issuer-one-kid"
+
+    issuer_one_private_key, issuer_one_jwk = _get_rsa_key_and_jwk(kid=kid)
+
+    jwt_handler = _get_jwt_handler_with_issuer_keys(
+        issuers=[
+            {
+                "issuer": issuer_one,
+                "jwks_url": issuer_one_jwks_url,
+                "audience": "audience-one",
+                "user_id_jwt_field": "email",
+            }
+        ],
+        keys_by_url={issuer_one_jwks_url: [issuer_one_jwk]},
+    )
+
+    token = _encode_rsa_jwt(
+        private_key=issuer_one_private_key,
+        issuer="https://attacker-controlled-iss.example.com",
+        audience="audience-one",
+        kid=kid,
+        extra_claims={"email": "user@example.com"},
+    )
+
+    with pytest.raises(Exception) as exc:
+        await jwt_handler.auth_jwt(token=token)
+
+    assert "Missing JWT Public Key URL from environment." in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_multi_issuer_jwt_missing_mapped_claim_leaves_user_id_unset(
     monkeypatch,
 ):
