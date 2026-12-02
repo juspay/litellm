@@ -205,6 +205,25 @@ def test_get_key_object_from_ui_hash_key_valid(valid_sso_user_defined_values, mo
     assert key_object.max_budget == litellm.max_ui_session_budget
 
 
+def test_get_key_object_from_ui_hash_key_error_never_leaks_token_or_claims(monkeypatch):
+    """A decryptable-but-malformed session token must raise an error that
+    contains neither the submitted token nor the decrypted claims: the claims
+    carry session identity, role, and budgets, and the token is itself a
+    valid credential."""
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_bearer_token
+
+    malformed = encrypt_bearer_token(
+        json.dumps({"user_role": "banana", "budget": "x"}), prefix=LITELLM_SESSION_TOKEN_PREFIX
+    )
+    with pytest.raises(Exception) as exc_info:
+        ExperimentalUIJWTToken.get_key_object_from_ui_hash_key(malformed)
+    message = str(exc_info.value)
+    assert malformed not in message
+    assert "banana" not in message
+    assert "budget" not in message
+    assert "fingerprint=" in message
+
+
 @pytest.mark.parametrize("encryption_algorithm", ["xsalsa20-poly1305", "aes-256-gcm"])
 def test_get_key_object_from_ui_hash_key_accepts_only_minted_session_tokens(
     valid_sso_user_defined_values, monkeypatch, encryption_algorithm

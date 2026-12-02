@@ -464,7 +464,7 @@ def common_key_access_checks(
 router = APIRouter()
 
 
-def _isoformat_expires(expires: Any) -> Optional[str]:
+def _isoformat_expires(expires: Any) -> str | None:
     if expires is None:
         return None
     if isinstance(expires, datetime):
@@ -474,11 +474,11 @@ def _isoformat_expires(expires: Any) -> Optional[str]:
     return str(expires)
 
 
-def _alias_row_to_dict(row: Dict[str, Any], include_status: bool) -> Dict[str, Any]:
+def _alias_row_to_dict(row: dict[str, Any], include_status: bool) -> dict[str, Any]:
     """Serialize a key-alias row. Key status (blocked/expires) is proxy-admin
     only: a non-admin caller must not be able to enumerate which keys in teams
     they are merely listed in are revoked or expiring."""
-    alias: Dict[str, Any] = {"key_alias": row["key_alias"]}
+    alias: dict[str, Any] = {"key_alias": row["key_alias"]}
     if include_status:
         alias["blocked"] = bool(row.get("blocked")) if row.get("blocked") is not None else False
         alias["expires"] = _isoformat_expires(row.get("expires"))
@@ -5479,7 +5479,7 @@ async def key_aliases(
             f" LIMIT ${limit_idx} OFFSET ${offset_idx}"
         )
         alias_rows = await prisma_client.db.query_raw(aliases_sql, *aliases_params)
-        aliases: List[Dict[str, Any]] = [
+        aliases: list[dict[str, Any]] = [
             _alias_row_to_dict(row, include_status=is_proxy_admin) for row in alias_rows if row.get("key_alias")
         ]
 

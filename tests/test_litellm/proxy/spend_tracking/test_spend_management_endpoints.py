@@ -426,6 +426,68 @@ async def test_assert_user_can_view_request_id_rejects_both_users_none():
     assert exc_info.value.status_code == 403
 
 
+def test_global_spend_logs_error_response_contains_no_traceback(client, monkeypatch):
+    """Regression: the /global/spend/logs error handler previously embedded
+    str(e) plus traceback.format_exc() in the client-facing ProxyException,
+    leaking DB error details, SQL fragments, and server paths."""
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+        user_id="admin_user",
+    )
+    try:
+        response = client.get(
+            "/global/spend/logs",
+            headers={"Authorization": "Bearer sk-test"},
+        )
+        assert response.status_code == 500
+        body = str(response.json())
+        assert "Traceback" not in body
+        assert "File \"" not in body
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/global/spend/reset", "/global/spend/refresh"],
+)
+def test_global_spend_endpoints_reject_non_admin(client, monkeypatch, route):
+    """Regression: /global/spend/reset and /global/spend/refresh documented as
+    admin/master-key only but previously enforced that only via route-level
+    checks. A non-admin must get 403 from the handler itself, before any DB
+    work, even if route permissions change."""
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.INTERNAL_USER,
+        user_id="user_1",
+    )
+    try:
+        response = client.post(route, headers={"Authorization": "Bearer sk-test"})
+        assert response.status_code == 403
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/global/spend/reset", "/global/spend/refresh"],
+)
+def test_global_spend_endpoints_allow_proxy_admin_no_db_side_effects(client, monkeypatch, route):
+    """Proxy admins pass the in-handler check; with no prisma client the
+    endpoints must surface their existing db-not-connected behavior rather
+    than the 403."""
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+        user_id="admin_user",
+    )
+    try:
+        response = client.post(route, headers={"Authorization": "Bearer sk-test"})
+        assert response.status_code != 403
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
 def test_ui_view_request_response_forbids_non_admin_without_db(client, monkeypatch):
     """
     Without prisma, non-admins cannot be authorized to read request/response
@@ -548,6 +610,7 @@ def reset_proxy_auth_globals(monkeypatch):
     monkeypatch.setattr(ps, "master_key", None)
     monkeypatch.setattr(ps, "user_custom_auth", None)
     monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
     try:
         ps.user_api_key_cache.in_memory_cache.cache_dict.clear()
     except AttributeError:

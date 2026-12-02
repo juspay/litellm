@@ -1027,7 +1027,7 @@ class JWTHandler:
         if issuer_configs:
             claims = self.get_unverified_claims(token=token) or {}
             unverified_iss = claims.get("iss")
-            matched_issuer_error: Optional[Exception] = None
+            matched_issuer_error: Exception | None = None
             for issuer_config in issuer_configs:
                 try:
                     return await self._auth_jwt_with_issuer(

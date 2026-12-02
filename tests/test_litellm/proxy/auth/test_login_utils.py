@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from litellm.constants import LITELLM_PROXY_ADMIN_NAME
+from litellm.proxy.utils import hash_password
 from litellm.proxy._types import (
     LiteLLM_UserTable,
     LitellmUserRoles,
@@ -218,7 +219,7 @@ async def test_authenticate_user_wrong_password():
     user_email = "test@example.com"
     correct_password = "correct-password"
     wrong_password = "wrong-password"
-    hashed_password = hashlib.sha256(correct_password.encode()).hexdigest()
+    hashed_password = hash_password(correct_password)
 
     mock_user = LiteLLM_UserTable(
         user_id="test-user-123",
@@ -260,7 +261,7 @@ async def test_authenticate_user_email_case_insensitive_login():
     stored_email = "testemail@test.com"
     login_email_mixed_case = "testEmail@test.com"
     correct_password = "correct-password"
-    hashed_password = hashlib.sha256(correct_password.encode()).hexdigest()
+    hashed_password = hash_password(correct_password)
 
     # `LiteLLM_UserTable` does not define a `password` field, but `authenticate_user()`
     # expects `user_row.password` to exist (invite-link login). Use a simple object.
@@ -516,7 +517,7 @@ async def test_authenticate_user_database_login_with_non_ascii_password():
     master_key = "sk-1234"
     user_email = "test@example.com"
     password_with_special_char = "correct£password"
-    hashed_password = hashlib.sha256(password_with_special_char.encode()).hexdigest()
+    hashed_password = hash_password(password_with_special_char)
 
     mock_user = MagicMock()
     mock_user.user_id = "test-user-123"

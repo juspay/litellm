@@ -21,6 +21,19 @@ class MockRedisCache:
         self.async_get_cache = AsyncMock()
         self.async_delete_cache = AsyncMock()
 
+    def async_register_script(self, script: str):
+        async def run_script(keys, args):
+            lock_key = keys[0]
+            expected = args[0]
+            current = await self.async_get_cache(lock_key)
+            if isinstance(current, bytes):
+                current = current.decode("utf-8")
+            if current == expected:
+                return await self.async_delete_cache(lock_key)
+            return 0
+
+        return run_script
+
 
 @pytest.fixture
 def mock_redis():
@@ -119,19 +132,15 @@ async def test_release_lock_success(pod_lock_manager, mock_redis):
     """
     Test that the release lock works when the current pod holds the lock
     """
-    # Mock get_cache to return this pod's ID
-    mock_redis.async_get_cache.return_value = pod_lock_manager.pod_id
-    # Mock successful deletion
+    mock_redis.async_get_cache.return_value = json.dumps(pod_lock_manager.pod_id)
     mock_redis.async_delete_cache.return_value = 1
 
     await pod_lock_manager.release_lock(
         cronjob_id="test_job",
     )
 
-    # Verify get_cache was called
     lock_key = pod_lock_manager.get_redis_lock_key(cronjob_id="test_job")
     mock_redis.async_get_cache.assert_called_once_with(lock_key)
-    # Verify delete_cache was called
     mock_redis.async_delete_cache.assert_called_once_with(lock_key)
 
 
@@ -140,17 +149,14 @@ async def test_release_lock_different_pod(pod_lock_manager, mock_redis):
     """
     Test that the release lock doesn't delete when a different pod holds the lock
     """
-    # Mock get_cache to return a different pod's ID
-    mock_redis.async_get_cache.return_value = "different_pod_id"
+    mock_redis.async_get_cache.return_value = json.dumps("different_pod_id")
 
     await pod_lock_manager.release_lock(
         cronjob_id="test_job",
     )
 
-    # Verify get_cache was called
     lock_key = pod_lock_manager.get_redis_lock_key(cronjob_id="test_job")
     mock_redis.async_get_cache.assert_called_once_with(lock_key)
-    # Verify delete_cache was NOT called
     mock_redis.async_delete_cache.assert_not_called()
 
 
@@ -159,17 +165,14 @@ async def test_release_lock_no_lock(pod_lock_manager, mock_redis):
     """
     Test release lock behavior when no lock exists
     """
-    # Mock get_cache to return None (no lock)
     mock_redis.async_get_cache.return_value = None
 
     await pod_lock_manager.release_lock(
         cronjob_id="test_job",
     )
 
-    # Verify get_cache was called
     lock_key = pod_lock_manager.get_redis_lock_key(cronjob_id="test_job")
     mock_redis.async_get_cache.assert_called_once_with(lock_key)
-    # Verify delete_cache was NOT called
     mock_redis.async_delete_cache.assert_not_called()
 
 
@@ -236,7 +239,7 @@ async def test_bytes_handling(pod_lock_manager, mock_redis):
     assert result == True
 
     # Reset for release test
-    mock_redis.async_get_cache.return_value = pod_lock_manager.pod_id.encode("utf-8")
+    mock_redis.async_get_cache.return_value = json.dumps(pod_lock_manager.pod_id).encode("utf-8")
     mock_redis.async_delete_cache.return_value = 1
 
     await pod_lock_manager.release_lock(
@@ -437,12 +440,14 @@ async def test_release_lock_preserves_lock_held_by_other_pod():
 
 
 @pytest.mark.asyncio
-async def test_release_lock_falls_back_to_get_del_when_lua_execution_fails(
+async def test_release_lock_refuses_non_atomic_release_when_lua_fails(
     pod_lock_manager, mock_redis
 ):
     """
-    Test that release_lock falls back to GET+DEL when Lua script execution
-    raises (e.g. Redis restart cleared loaded scripts).
+    Test that release_lock refuses to release when Lua script execution
+    raises (e.g. Redis restart cleared loaded scripts). A GET+DEL fallback
+    could delete a lock another pod legitimately reacquired between the two
+    calls; the lock must instead be left to expire via TTL.
     """
     script_callable = AsyncMock(side_effect=Exception("NOSCRIPT"))
     mock_redis.async_register_script = MagicMock(return_value=script_callable)
@@ -451,9 +456,22 @@ async def test_release_lock_falls_back_to_get_del_when_lua_execution_fails(
 
     await pod_lock_manager.release_lock(cronjob_id="test_job")
 
-    # Lua failed — should have fallen back to GET+DEL
-    lock_key = pod_lock_manager.get_redis_lock_key(cronjob_id="test_job")
-    mock_redis.async_get_cache.assert_called_once_with(lock_key)
-    mock_redis.async_delete_cache.assert_called_once_with(lock_key)
-    # Cached script handle should be reset so next call re-registers
+    mock_redis.async_get_cache.assert_not_called()
+    mock_redis.async_delete_cache.assert_not_called()
     assert pod_lock_manager._release_lock_script is None
+
+
+@pytest.mark.asyncio
+async def test_release_lock_refuses_non_atomic_release_when_scripting_unavailable(
+    pod_lock_manager, mock_redis
+):
+    """
+    Test that release_lock refuses to release when the cache implementation
+    does not support Lua script registration at all.
+    """
+    mock_redis.async_register_script = None
+
+    await pod_lock_manager.release_lock(cronjob_id="test_job")
+
+    mock_redis.async_get_cache.assert_not_called()
+    mock_redis.async_delete_cache.assert_not_called()

@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Any,
     Dict,
     List,
@@ -66,7 +67,7 @@ _SORT_COLUMN_TO_ORDER_BY_EXPR: dict[str, str] = {
 }
 
 
-def _clean_filter_list(values: Optional[List[str]]) -> Optional[tuple[str, ...]]:
+def _clean_filter_list(values: list[str] | None) -> Optional[tuple[str, ...]]:
     if values is None:
         return None
     cleaned = tuple(v.strip() for v in values if v and v.strip())
@@ -87,8 +88,8 @@ _COUNT_LIST_EQUALITY_KEYS = frozenset(
 )
 
 
-def _where_conditions_for_count(where: Dict[str, Any]) -> Dict[str, Any]:
-    normalized: Dict[str, Any] = {}
+def _where_conditions_for_count(where: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
     for key, val in where.items():
         if key in _COUNT_LIST_EQUALITY_KEYS and isinstance(val, list) and len(val) > 1:
             normalized[key] = {"in": list(val)}
@@ -99,7 +100,7 @@ def _where_conditions_for_count(where: Dict[str, Any]) -> Dict[str, Any]:
 
 def _multi_value_equality_clause(
     column: str,
-    values: Optional[List[str]],
+    values: list[str] | None,
     params: list,
     param_index: int,
 ) -> tuple[Optional[str], int]:
@@ -1762,10 +1763,12 @@ async def calculate_spend(request: SpendCalculateRequest):
 )
 async def ui_view_spend_logs(
     request: Request,
-    api_key: List[str] | None = fastapi.Query(
-        default=None,
-        description="Get spend logs based on api key",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Get spend logs based on api key",
+        ),
+    ] = None,
     user_id: str | None = fastapi.Query(
         default=None,
         description="Get spend logs based on user_id",
@@ -1774,10 +1777,12 @@ async def ui_view_spend_logs(
         default=None,
         description="request_id to get spend logs for specific request_id",
     ),
-    team_id: List[str] | None = fastapi.Query(
-        default=None,
-        description="Filter spend logs by team_id",
-    ),
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter spend logs by team_id",
+        ),
+    ] = None,
     min_spend: float | None = fastapi.Query(
         default=None,
         description="Filter logs with spend greater than or equal to this value",
@@ -1797,23 +1802,25 @@ async def ui_view_spend_logs(
     page: int = fastapi.Query(default=1, description="Page number for pagination", ge=1),
     page_size: int = fastapi.Query(default=50, description="Number of items per page", ge=1, le=100),
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
-    status_filter: List[str] | None = fastapi.Query(
-        default=None, description="Filter logs by status (e.g., success, failure)"
-    ),
-    model: List[str] | None = fastapi.Query(default=None, description="Filter logs by model"),
-    model_id: List[str] | None = fastapi.Query(
-        default=None,
-        description="Filter logs by model ID (litellm model deployment id)",
-    ),
+    status_filter: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by status (e.g., success, failure)")
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter logs by model")] = None,
+    model_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter logs by model ID (litellm model deployment id)",
+        ),
+    ] = None,
     model_group: str | None = fastapi.Query(default=None, description="Filter logs by model group"),
-    key_alias: List[str] | None = fastapi.Query(default=None, description="Filter logs by key alias"),
-    end_user: List[str] | None = fastapi.Query(default=None, description="Filter logs by end user"),
-    error_code: List[str] | None = fastapi.Query(
-        default=None, description="Filter logs by error code (e.g., '404', '500')"
-    ),
-    error_message: List[str] | None = fastapi.Query(
-        default=None, description="Filter logs by error message (partial string match)"
-    ),
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter logs by key alias")] = None,
+    end_user: Annotated[list[str] | None, fastapi.Query(description="Filter logs by end user")] = None,
+    error_code: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by error code (e.g., '404', '500')")
+    ] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter logs by error message (partial string match)")
+    ] = None,
     sort_by: str = fastapi.Query(
         default="startTime",
         description="Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms",
@@ -1969,7 +1976,7 @@ async def ui_view_spend_logs(
             if max_spend is not None:
                 where_conditions["spend"]["lte"] = max_spend
         is_admin_view = _is_admin_view_safe(user_api_key_dict=user_api_key_dict)
-        permitted_team_ids: List[str] | None = None
+        permitted_team_ids: list[str] | None = None
         if not is_admin_view:
             if team_id_values is not None:
                 for tid in team_id_values:
@@ -2385,14 +2392,18 @@ async def ui_view_request_response_for_request_id(
     },
 )
 async def ui_view_error_stats(
-    api_key: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by api key",
-    ),
-    team_id: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by team_id",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by api key",
+        ),
+    ] = None,
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by team_id",
+        ),
+    ] = None,
     request_id: Optional[str] = fastapi.Query(
         default=None,
         description="Filter by request_id",
@@ -2409,22 +2420,24 @@ async def ui_view_error_stats(
         default=None,
         description="Filter by user_id",
     ),
-    end_user: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by end user",
-    ),
-    status_filter: Optional[List[str]] = fastapi.Query(
-        default=None, description="Filter by status (e.g., success, failure)"
-    ),
-    model: Optional[List[str]] = fastapi.Query(default=None, description="Filter by model"),
-    model_id: Optional[List[str]] = fastapi.Query(
-        default=None, description="Filter by model ID (litellm model deployment id)"
-    ),
-    key_alias: Optional[List[str]] = fastapi.Query(default=None, description="Filter by key alias"),
-    error_code: Optional[List[str]] = fastapi.Query(default=None, description="Filter by error code"),
-    error_message: Optional[List[str]] = fastapi.Query(
-        default=None, description="Filter by error message (partial match)"
-    ),
+    end_user: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by end user",
+        ),
+    ] = None,
+    status_filter: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by status (e.g., success, failure)")
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter by model")] = None,
+    model_id: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by model ID (litellm model deployment id)")
+    ] = None,
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter by key alias")] = None,
+    error_code: Annotated[list[str] | None, fastapi.Query(description="Filter by error code")] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by error message (partial match)")
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -2709,14 +2722,18 @@ async def ui_view_error_stats(
     },
 )
 async def ui_view_failure_logs_analytics_paginated(
-    api_key: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by api key",
-    ),
-    team_id: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by team_id",
-    ),
+    api_key: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by api key",
+        ),
+    ] = None,
+    team_id: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by team_id",
+        ),
+    ] = None,
     request_id: Optional[str] = fastapi.Query(
         default=None,
         description="Filter by request_id",
@@ -2733,19 +2750,21 @@ async def ui_view_failure_logs_analytics_paginated(
         default=None,
         description="Filter by user_id",
     ),
-    end_user: Optional[List[str]] = fastapi.Query(
-        default=None,
-        description="Filter by end user",
-    ),
-    model: Optional[List[str]] = fastapi.Query(default=None, description="Filter by model"),
-    model_id: Optional[List[str]] = fastapi.Query(
-        default=None, description="Filter by model ID (litellm model deployment id)"
-    ),
-    key_alias: Optional[List[str]] = fastapi.Query(default=None, description="Filter by key alias"),
-    error_code: Optional[List[str]] = fastapi.Query(default=None, description="Filter by error code"),
-    error_message: Optional[List[str]] = fastapi.Query(
-        default=None, description="Filter by error message (partial match)"
-    ),
+    end_user: Annotated[
+        list[str] | None,
+        fastapi.Query(
+            description="Filter by end user",
+        ),
+    ] = None,
+    model: Annotated[list[str] | None, fastapi.Query(description="Filter by model")] = None,
+    model_id: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by model ID (litellm model deployment id)")
+    ] = None,
+    key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter by key alias")] = None,
+    error_code: Annotated[list[str] | None, fastapi.Query(description="Filter by error code")] = None,
+    error_message: Annotated[
+        list[str] | None, fastapi.Query(description="Filter by error message (partial match)")
+    ] = None,
     error_classes: Optional[str] = fastapi.Query(
         default=None,
         description="Comma-separated list of error classes to filter by",
@@ -3253,7 +3272,9 @@ async def view_spend_logs(
     tags=["Budget & Spend Tracking"],
     dependencies=[Depends(user_api_key_auth)],
 )
-async def global_spend_reset():
+async def global_spend_reset(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
@@ -3264,7 +3285,14 @@ async def global_spend_reset():
     3. LiteLLM_TeamTable spend will be set = 0
 
     """
+    from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
     from litellm.proxy.proxy_server import prisma_client
+
+    if not is_proxy_admin(user_api_key_dict):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to reset global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -3289,13 +3317,22 @@ async def global_spend_reset():
     dependencies=[Depends(user_api_key_auth)],
     include_in_schema=False,
 )
-async def global_spend_refresh():
+async def global_spend_refresh(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
     Globally refresh spend MonthlyGlobalSpend view
     """
+    from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
     from litellm.proxy.proxy_server import prisma_client
+
+    if not is_proxy_admin(user_api_key_dict):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to refresh global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -3420,8 +3457,6 @@ async def global_spend_logs(
 
     More efficient implementation of /spend/logs, by creating a view over the spend logs table.
     """
-    import traceback
-
     from litellm.integrations.prometheus_helpers.prometheus_api import (
         get_daily_spend_from_prometheus,
         is_prometheus_connected,
@@ -3466,12 +3501,10 @@ async def global_spend_logs(
                 return response
 
     except Exception as e:
-        error_trace = traceback.format_exc()
-        error_str = str(e) + "\n" + error_trace
-        verbose_proxy_logger.error(f"/global/spend/logs Error: {error_str}")
+        verbose_proxy_logger.exception("/global/spend/logs Error")
         if isinstance(e, HTTPException):
             raise ProxyException(
-                message=getattr(e, "detail", f"/global/spend/logs Error({error_str})"),
+                message=str(getattr(e, "detail", "/global/spend/logs Error")),
                 type="internal_error",
                 param=getattr(e, "param", "None"),
                 code=getattr(e, "status_code", status.HTTP_500_INTERNAL_SERVER_ERROR),
@@ -3479,7 +3512,7 @@ async def global_spend_logs(
         elif isinstance(e, ProxyException):
             raise e
         raise ProxyException(
-            message="/global/spend/logs Error" + error_str,
+            message="/global/spend/logs Error",
             type="internal_error",
             param=getattr(e, "param", "None"),
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -3972,7 +4005,7 @@ async def ui_get_spend_by_tags(
     # tags_str is a list of strings csv of tags
     # tags_str = tag1,tag2,tag3
     # convert to list if it's not None
-    tags_list: List[str] | None = None
+    tags_list: list[str] | None = None
     if tags_str is not None and len(tags_str) > 0:
         tags_list = tags_str.split(",")
 
@@ -4286,7 +4319,7 @@ def _build_status_filter_condition(status_filter: str | None) -> Dict[str, Any]:
         return {"status": {"equals": status_filter}}
 
 
-def _build_status_filter_condition_list(statuses: Optional[List[str]]) -> Dict[str, Any]:
+def _build_status_filter_condition_list(statuses: list[str] | None) -> Dict[str, Any]:
     if statuses is None:
         return {}
     values = _clean_filter_list(statuses)

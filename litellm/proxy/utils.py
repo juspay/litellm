@@ -5204,8 +5204,18 @@ def verify_password(password: str, stored: str) -> bool:
             return secrets.compare_digest(dk, dk2)
         except Exception:
             return False
-    # SHA256 fallback (not vulnerable to pass-the-hash: checks sha256(input) == stored)
     if len(stored) == 64 and all(c in "0123456789abcdef" for c in stored):
+        if os.getenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "false").lower() != "true":
+            verbose_proxy_logger.error(
+                "User row has an unsalted SHA-256 password hash and LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS is not "
+                "set to true; rejecting the login. Migrate the user by resetting their password, or set the env "
+                "var to accept unsalted hashes during a bounded migration window."
+            )
+            return False
+        verbose_proxy_logger.warning(
+            "Verifying a legacy unsalted SHA-256 password hash; it rehashes to scrypt on success. Set a "
+            "deadline for migrating remaining legacy hashes and unset LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS."
+        )
         return secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest().encode(), stored.encode())
     return False
 
