@@ -29,6 +29,7 @@ import logging
 import os
 import random
 import socket
+import ssl
 import threading
 import time
 import urllib.parse
@@ -152,6 +153,7 @@ class StickyLeastBusyWeightedLoggingHandler(CustomLogger):
         self._observed_load_sync_lease_ttl = 15
         self._observed_load_is_leader = False
         self._backend_info_label_values: Set[Tuple[str, str, str, str, str, str]] = set()
+        self._ssl_context: ssl.SSLContext | None = None
 
         # Streaming dedup: track which litellm_call_ids we've already incremented.
         # log_pre_api_call fires for every SSE chunk in streaming - only increment once.
@@ -1072,6 +1074,53 @@ class StickyLeastBusyWeightedLoggingHandler(CustomLogger):
             f"metrics_url={metrics_url}, error={error}"
         )
 
+    def _get_ssl_context(self) -> ssl.SSLContext:
+        if self._ssl_context is not None:
+            return self._ssl_context
+
+        ssl_cert_file = os.environ.get("SSL_CERT_FILE") or ""
+        ssl_certificate = os.environ.get("SSL_CERTIFICATE") or ""
+
+        if not ssl_cert_file and not ssl_certificate:
+            self._ssl_context = ssl.create_default_context()
+            return self._ssl_context
+
+        try:
+            ctx = self._build_mtls_ssl_context(ssl_cert_file, ssl_certificate)
+        except (OSError, ssl.SSLError, ValueError) as e:
+            verbose_router_logger.error(
+                f"[StickyLeastBusyWeighted OBSERVED-LOAD] action=ssl_context_fallback "
+                f"reason=ssl_context_init_failed, error={e}"
+            )
+            self._ssl_context = ssl.create_default_context()
+            return self._ssl_context
+        self._ssl_context = ctx
+        return self._ssl_context
+
+    @staticmethod
+    def _build_mtls_ssl_context(ssl_cert_file: str, ssl_certificate: str) -> ssl.SSLContext:
+        if ssl_cert_file and os.path.exists(ssl_cert_file):
+            ctx = ssl.create_default_context(cafile=ssl_cert_file)
+        else:
+            if ssl_cert_file:
+                verbose_router_logger.error(
+                    f"[StickyLeastBusyWeighted OBSERVED-LOAD] action=ssl_context_fallback "
+                    f"reason=ssl_cert_file_missing, ssl_cert_file={ssl_cert_file}"
+                )
+            ctx = ssl.create_default_context()
+
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+
+        if ssl_certificate and os.path.exists(ssl_certificate):
+            ctx.load_cert_chain(certfile=ssl_certificate)
+        elif ssl_certificate:
+            verbose_router_logger.error(
+                f"[StickyLeastBusyWeighted OBSERVED-LOAD] action=ssl_context_fallback "
+                f"reason=ssl_certificate_missing, ssl_certificate={ssl_certificate}"
+            )
+        return ctx
+
     def _sync_observed_load_for_backend(self, load_key: str, api_base: str) -> None:
         start_time = time.time()
         metrics_url = self._metrics_url_from_api_base(api_base)
@@ -1083,7 +1132,11 @@ class StickyLeastBusyWeightedLoggingHandler(CustomLogger):
 
         try:
             request = urllib.request.Request(metrics_url, headers={"User-Agent": "litellm-sticky-weighted"})
-            with urllib.request.urlopen(request, timeout=self.observed_load_timeout) as response:
+            with urllib.request.urlopen(
+                request,
+                timeout=self.observed_load_timeout,
+                context=self._get_ssl_context(),
+            ) as response:
                 metrics_text = response.read().decode("utf-8", errors="replace")
         except Exception as exc:
             self._observed_load_sync_events.labels("failed_fetch", "unknown").inc()
