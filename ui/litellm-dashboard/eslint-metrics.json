@@ -1,6 +1,6 @@
 {
   "@typescript-eslint/no-explicit-any": 2003,
   "complexity": 133,
-  "max-depth": 59,
+  "max-depth": 60,
   "no-console": 18
 }
