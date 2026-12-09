@@ -8,6 +8,8 @@ The unweighted ring/selection behavior is covered by test_sticky_least_busy.py.
 """
 
 import asyncio
+import ssl
+import urllib.request
 
 import pytest
 
@@ -52,9 +54,7 @@ def _metric_sample_value(metric, expected_labels: dict) -> float:
         for family in metric.collect()
         for sample in family.samples
         if not sample.name.endswith("_created")
-        and all(
-            sample.labels.get(key) == value for key, value in expected_labels.items()
-        )
+        and all(sample.labels.get(key) == value for key, value in expected_labels.items())
     ]
     assert len(values) == 1
     return values[0]
@@ -111,9 +111,7 @@ class FakeRedisCache:
 
 class TestWeightedHashRing:
     def test_vnodes_scale_with_weight(self):
-        handler = StickyLeastBusyWeightedLoggingHandler(
-            router_cache=DualCache(), virtual_nodes=150
-        )
+        handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache(), virtual_nodes=150)
         assert handler._vnodes_for_weight(1.0) == 150
         assert handler._vnodes_for_weight(2.0) == 300
         assert handler._vnodes_for_weight(1.7) == 255  # integer-space, deterministic
@@ -141,9 +139,7 @@ class TestWeightedHashRing:
             counts[handler._get_deployment_for_key(MG, f"key-{i}")] += 1
         b_share = counts["b"] / 4000
         expected = 1.7 / 2.7  # ~0.63
-        assert abs(b_share - expected) < 0.06, (
-            f"b got {b_share:.2%}, expected ~{expected:.2%}"
-        )
+        assert abs(b_share - expected) < 0.06, f"b got {b_share:.2%}, expected ~{expected:.2%}"
 
     def test_weight_change_rebuilds_ring(self):
         """Changing a weight (same id set) must invalidate the cached ring."""
@@ -175,9 +171,7 @@ class TestWeightedHashRing:
         changed = sum(1 for k in keys if before[k] != after[k])
         assert changed < 400, f"Too many keys remapped on weight bump: {changed}/1000"
         moved_to = [after[k] for k in keys if before[k] != after[k]]
-        assert all(dst == "dep-1" for dst in moved_to), (
-            "weight increase should only pull keys toward the heavier node"
-        )
+        assert all(dst == "dep-1" for dst in moved_to), "weight increase should only pull keys toward the heavier node"
 
     def test_list_input_is_equal_weight(self):
         """Passing a list of ids is shorthand for equal weight 1.0."""
@@ -233,9 +227,7 @@ class TestCapacityNormalizedSelection:
         ]
         handler._build_hash_ring(MG, {"sticky": 1.0, "least": 1.0})
         sticky_key = next(
-            k
-            for k in (f"k-{i}" for i in range(2000))
-            if handler._get_deployment_for_key(MG, k) == "sticky"
+            k for k in (f"k-{i}" for i in range(2000)) if handler._get_deployment_for_key(MG, k) == "sticky"
         )
 
         result = handler._select_deployment(
@@ -250,9 +242,7 @@ class TestCapacityNormalizedSelection:
     def test_heavy_node_tolerates_higher_raw_load(self):
         """A high-weight node stays sticky at a raw load that would overload an
         equal-weight node, because the load check is capacity-normalized."""
-        handler = StickyLeastBusyWeightedLoggingHandler(
-            router_cache=DualCache(), imbalance_threshold=1.5
-        )
+        handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache(), imbalance_threshold=1.5)
         weights = {"dep-0": 1.0, "dep-1": 1.0, "dep-heavy": 4.0}
         deployments = [
             _make_weighted_deployment("dep-0", 1.0),
@@ -262,9 +252,7 @@ class TestCapacityNormalizedSelection:
         # Find a sticky key that maps to the heavy node under these weights
         handler._build_hash_ring(MG, weights)
         sticky_key = next(
-            k
-            for k in (f"k-{i}" for i in range(2000))
-            if handler._get_deployment_for_key(MG, k) == "dep-heavy"
+            k for k in (f"k-{i}" for i in range(2000)) if handler._get_deployment_for_key(MG, k) == "dep-heavy"
         )
 
         # raw loads: heavy=6, others=2. normalized: heavy=6/4=1.5, others=2.
@@ -528,9 +516,7 @@ sglang:num_queue_reqs{rank="1"} 2
 
         handler._sync_observed_load_backends_from_model_list([deployment])
 
-        assert handler._observed_load_backends == {
-            active_load_key: deployment["litellm_params"]["api_base"]
-        }
+        assert handler._observed_load_backends == {active_load_key: deployment["litellm_params"]["api_base"]}
         assert "backend:removed" not in handler._observed_load_backend_last_seen
         assert handler._observed_load_model_list_load_keys == {active_load_key}
         assert "backend:removed" not in handler._observed_load_last_error_log
@@ -548,9 +534,7 @@ sglang:num_queue_reqs{rank="1"} 2
         backends = handler._get_observed_load_backends_for_sync()
 
         assert backends == [(load_key, deployment["litellm_params"]["api_base"])]
-        assert handler._observed_load_backends == {
-            load_key: deployment["litellm_params"]["api_base"]
-        }
+        assert handler._observed_load_backends == {load_key: deployment["litellm_params"]["api_base"]}
 
     def test_request_discovered_backend_is_pruned_when_last_seen_is_stale(self):
         handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache())
@@ -583,9 +567,7 @@ sglang:num_queue_reqs{rank="1"} 2
             removed_source,
         )
 
-        assert handler._observed_load_backends == {
-            active_load_key: active_deployment["litellm_params"]["api_base"]
-        }
+        assert handler._observed_load_backends == {active_load_key: active_deployment["litellm_params"]["api_base"]}
         assert removed_load_key not in handler._observed_load_backend_last_seen
 
     def test_empty_initial_model_list_does_not_block_request_registration(self):
@@ -598,9 +580,7 @@ sglang:num_queue_reqs{rank="1"} 2
         handler._register_observed_load_backend(deployment, load_key, load_key_source)
 
         assert handler._observed_load_model_list_synced is False
-        assert handler._observed_load_backends == {
-            load_key: deployment["litellm_params"]["api_base"]
-        }
+        assert handler._observed_load_backends == {load_key: deployment["litellm_params"]["api_base"]}
 
     def test_empty_model_list_prunes_after_authoritative_sync(self):
         handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache())
@@ -652,13 +632,134 @@ sglang:num_queue_reqs{rank="1"} 2
         assert redis_client.value == "other-owner"
 
 
+class TestMetricsScrapeSslContext:
+    @pytest.fixture
+    def cert_dir(self, tmp_path):
+        import subprocess
+
+        key = tmp_path / "client.key"
+        cert = tmp_path / "client.pem"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                str(key),
+                "-out",
+                str(cert),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=litellm-test-client",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        combined = tmp_path / "client-combined.pem"
+        combined.write_bytes(cert.read_bytes() + key.read_bytes())
+        trust_bundle = tmp_path / "trust-bundle.pem"
+        trust_bundle.write_bytes(cert.read_bytes())
+        return {"cert": str(combined), "cafile": str(trust_bundle)}
+
+    def _new_handler(self):
+        return StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache())
+
+    def test_mtls_context_uses_ca_bundle_client_cert_and_skips_hostname_check(self, monkeypatch, cert_dir):
+        monkeypatch.setenv("SSL_CERT_FILE", cert_dir["cafile"])
+        monkeypatch.setenv("SSL_CERTIFICATE", cert_dir["cert"])
+        handler = self._new_handler()
+
+        ctx = handler._get_ssl_context()
+
+        assert ctx is handler._ssl_context
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is False
+        ca_subjects = [c.get("subject") for c in ctx.get_ca_certs()]
+        assert any(
+            any(attr[0] == "commonName" and attr[1] == "litellm-test-client" for rdn in subject for attr in rdn)
+            for subject in ca_subjects
+        )
+
+    def test_mtls_context_loads_client_certificate(self, monkeypatch, cert_dir):
+        monkeypatch.setenv("SSL_CERT_FILE", cert_dir["cafile"])
+        monkeypatch.setenv("SSL_CERTIFICATE", cert_dir["cert"])
+        handler = self._new_handler()
+
+        ctx = handler._get_ssl_context()
+
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is False
+
+    def test_context_is_cached_across_calls(self, monkeypatch, cert_dir):
+        monkeypatch.setenv("SSL_CERT_FILE", cert_dir["cafile"])
+        monkeypatch.setenv("SSL_CERTIFICATE", cert_dir["cert"])
+        handler = self._new_handler()
+
+        first = handler._get_ssl_context()
+
+        assert first is handler._get_ssl_context()
+
+    def test_unset_env_vars_fall_back_to_default_context(self, monkeypatch):
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERTIFICATE", raising=False)
+        handler = self._new_handler()
+
+        ctx = handler._get_ssl_context()
+
+        assert ctx is handler._ssl_context
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+
+    def test_missing_cert_file_logs_error_and_falls_back_to_default_ca(self, monkeypatch, tmp_path, caplog):
+        monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "does-not-exist.pem"))
+        monkeypatch.setenv("SSL_CERTIFICATE", str(tmp_path / "also-missing.pem"))
+        handler = self._new_handler()
+
+        with caplog.at_level("ERROR", logger="LiteLLM Router"):
+            ctx = handler._get_ssl_context()
+
+        assert ctx is handler._ssl_context
+        assert ctx.check_hostname is False
+        assert any("ssl_cert_file_missing" in rec.message for rec in caplog.records)
+        assert any("ssl_certificate_missing" in rec.message for rec in caplog.records)
+
+    def test_scrape_passes_ssl_context_to_urlopen(self, monkeypatch, cert_dir):
+        monkeypatch.setenv("SSL_CERT_FILE", cert_dir["cafile"])
+        monkeypatch.setenv("SSL_CERTIFICATE", cert_dir["cert"])
+        handler = self._new_handler()
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'vllm:num_requests_running{model_name="m"} 1\n'
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured["context"] = context
+            captured["url"] = request.full_url
+            return FakeResponse()
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        handler._sync_observed_load_for_backend("load-key", "https://10.0.0.1:8000/v1")
+
+        assert captured["url"] == "https://10.0.0.1:8000/metrics"
+        assert captured["context"] is handler._get_ssl_context()
+
+
 class TestPrometheusMetrics:
     def test_backend_info_metric_exposes_sanitized_load_key_mapping(self):
         handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache())
         deployment = _make_deployment("backend-info-deployment")
-        deployment["litellm_params"]["api_base"] = (
-            "http://user:secret@backend-info-node:8000/v1?api_key=secret"
-        )
+        deployment["litellm_params"]["api_base"] = "http://user:secret@backend-info-node:8000/v1?api_key=secret"
         load_key, load_key_source = handler._get_load_key_for_deployment(deployment)
 
         handler._get_request_counts(MG, [deployment])
@@ -679,9 +780,7 @@ class TestPrometheusMetrics:
         )
 
     def test_selection_metrics_reuse_calculated_loads(self):
-        handler = StickyLeastBusyWeightedLoggingHandler(
-            router_cache=DualCache(), imbalance_threshold=1.5
-        )
+        handler = StickyLeastBusyWeightedLoggingHandler(router_cache=DualCache(), imbalance_threshold=1.5)
         deployments = [
             _make_weighted_deployment("metrics-small", 1.0),
             _make_weighted_deployment("metrics-large", 2.0),
@@ -694,12 +793,7 @@ class TestPrometheusMetrics:
             None,
         )
 
-        assert (
-            _metric_sample_value(
-                handler._healthy_deployments_count, {"model_group": MG}
-            )
-            == 2
-        )
+        assert _metric_sample_value(handler._healthy_deployments_count, {"model_group": MG}) == 2
         assert (
             _metric_sample_value(
                 handler._deployment_healthy,
@@ -729,9 +823,7 @@ class TestPrometheusMetrics:
             == 4
         )
         assert _metric_sample_value(handler._reference_load, {"model_group": MG}) == 5.5
-        assert (
-            _metric_sample_value(handler._threshold_load, {"model_group": MG}) == 8.25
-        )
+        assert _metric_sample_value(handler._threshold_load, {"model_group": MG}) == 8.25
 
         handler._select_deployment(
             MG,
@@ -740,12 +832,7 @@ class TestPrometheusMetrics:
             None,
         )
 
-        assert (
-            _metric_sample_value(
-                handler._healthy_deployments_count, {"model_group": MG}
-            )
-            == 1
-        )
+        assert _metric_sample_value(handler._healthy_deployments_count, {"model_group": MG}) == 1
         assert (
             _metric_sample_value(
                 handler._deployment_healthy,
@@ -797,7 +884,11 @@ class TestNonBlockingIncrement:
             seen.append(new_value)
 
         result = handler._non_blocking_cache_delta(
-            cache_key, 1, handler.cache_ttl, "test", action="increment",
+            cache_key,
+            1,
+            handler.cache_ttl,
+            "test",
+            action="increment",
             on_result=on_result,
         )
 
@@ -833,9 +924,7 @@ class TestNonBlockingIncrement:
             loop = asyncio.get_running_loop()
             started = loop.time()
 
-            result = handler._non_blocking_cache_delta(
-                cache_key, 1, handler.cache_ttl, "test", action="increment"
-            )
+            result = handler._non_blocking_cache_delta(cache_key, 1, handler.cache_ttl, "test", action="increment")
             elapsed = loop.time() - started
 
             # Returned immediately (None on the loop path) — did NOT block.
@@ -875,7 +964,11 @@ class TestNonBlockingIncrement:
                 seen.append(new_value)
 
             result = handler._non_blocking_cache_delta(
-                cache_key, 1, handler.cache_ttl, "test", action="increment",
+                cache_key,
+                1,
+                handler.cache_ttl,
+                "test",
+                action="increment",
                 on_result=on_result,
             )
             assert result is None  # loop path returns None, not an in-memory value
@@ -912,7 +1005,11 @@ class TestNonBlockingIncrement:
                 seen.append(new_value)
 
             handler._non_blocking_cache_delta(
-                cache_key, 1, handler.cache_ttl, "test", action="increment",
+                cache_key,
+                1,
+                handler.cache_ttl,
+                "test",
+                action="increment",
                 on_result=on_result,
             )
             await asyncio.sleep(0.1)
@@ -940,9 +1037,7 @@ class TestNonBlockingIncrement:
         cache_key = handler._get_request_count_cache_key(MG, dep_id)
 
         async def main():
-            result = handler._non_blocking_cache_delta(
-                cache_key, -1, handler.cache_ttl, "test", action="decrement"
-            )
+            result = handler._non_blocking_cache_delta(cache_key, -1, handler.cache_ttl, "test", action="decrement")
             assert result is None  # loop path returns None
             assert cache.increment_calls == []  # sync path NOT taken
             await asyncio.sleep(0.1)
