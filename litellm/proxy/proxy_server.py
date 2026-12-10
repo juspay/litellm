@@ -1291,8 +1291,17 @@ def get_openapi_schema():
         routes=app.routes,
     )
 
-    # Find all WebSocket routes
+    # Find all WebSocket routes. fastapi >= 0.137 wraps include_router() routes in
+    # _IncludedRouter objects, so websockets on an included router are no longer
+    # top-level app.routes entries; collect them from the original routers too.
     websocket_routes = [route for route in app.routes if isinstance(route, APIWebSocketRoute)]
+    for included_router in app.routes:
+        if type(included_router).__name__ == "_IncludedRouter":
+            websocket_routes.extend(
+                route
+                for route in getattr(included_router.original_router, "routes", [])
+                if isinstance(route, APIWebSocketRoute) and route not in websocket_routes
+            )
 
     # Add a synthetic GET stub for each so they render in Swagger UI,
     # without clobbering existing HTTP operations on the same path.

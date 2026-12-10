@@ -4729,6 +4729,82 @@ async def test_rate_limit_hits_allows_own_key(monkeypatch):
     assert result["total"] == 0
 
 
+MPR_HITS_QUERY_MARKER = "error_rate_limit_type' = 'concurrent_requests'"
+
+
+async def _run_rate_limit_hits_with_rows(monkeypatch, spend_rows):
+    """Call concurrent_request_rate_limit_hits with mocked SpendLogs rows and
+    return (result, first SQL query string sent to query_raw)."""
+    from litellm.proxy.spend_tracking.spend_management_endpoints import (
+        concurrent_request_rate_limit_hits,
+    )
+
+    prisma = _make_token_row_db([_token_row(user_id="user_1")])
+
+    async def fake_query_raw(sql, *params):
+        if "COUNT(*)" in sql:
+            return [{"total": len(spend_rows)}] if spend_rows else []
+        return spend_rows
+
+    monkeypatch.setattr(_sme, "_get_read_prisma_client", lambda: prisma)
+    prisma.db.query_raw = AsyncMock(side_effect=fake_query_raw)
+
+    result = await concurrent_request_rate_limit_hits(
+        start_date="2026-05-20 06:00:00",
+        end_date="2026-05-20 07:00:00",
+        api_key="sk-...gQxg",
+        key_alias=None,
+        user_api_key_dict=_viewer_auth(user_id="user_1"),
+        page=1,
+        page_size=10,
+    )
+    first_sql = prisma.db.query_raw.call_args_list[0][0][0]
+    return result, first_sql
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_hits_matches_standardized_mpr_rows(monkeypatch):
+    """MPR 429 rows written after the ProxyRateLimitError standardization carry
+    error_class='ProxyRateLimitError' and the structured
+    error_rate_limit_type='concurrent_requests' field; they must be returned."""
+    row = {
+        "timestamp": "2026-05-20T06:30:00+00:00",
+        "request_id": "req-mpr-1",
+        "model": "gpt-4",
+        "error_message": "Rate limit exceeded for api_key: hashed-token.",
+    }
+    result, first_sql = await _run_rate_limit_hits_with_rows(monkeypatch, [row])
+
+    assert result["total"] == 1
+    assert result["data"][0]["request_id"] == "req-mpr-1"
+    assert MPR_HITS_QUERY_MARKER in first_sql
+    assert "'ProxyRateLimitError'" not in first_sql
+    assert "error_class' = 'HTTPException'" in first_sql
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_hits_still_matches_legacy_http_exception_rows(monkeypatch):
+    """Pre-standardization rows (error_class='HTTPException' + 'Limit type:
+    max_parallel_requests' in the message) must keep matching via the
+    back-compat branch of the query."""
+    result, first_sql = await _run_rate_limit_hits_with_rows(monkeypatch, [])
+
+    assert "LIKE '%Limit type: max_parallel_requests%'" in first_sql
+    assert result["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_hits_query_excludes_vendor_429s(monkeypatch):
+    """A vendor 429 (no error_rate_limit_type, message without the MPR marker)
+    must not match: the concurrent_requests clause and the back-compat branch
+    are both required to be present and ANDed with error_code='429'."""
+    result, first_sql = await _run_rate_limit_hits_with_rows(monkeypatch, [])
+
+    assert "error_code' = '429'" in first_sql
+    assert "status = 'failure'" in first_sql
+    assert result["total"] == 0
+
+
 @pytest.mark.asyncio
 async def test_operation_counts_denies_other_users_alias(monkeypatch):
     from litellm.proxy.spend_tracking.spend_management_endpoints import (
