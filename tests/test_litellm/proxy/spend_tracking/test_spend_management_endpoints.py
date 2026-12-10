@@ -97,6 +97,8 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         alias = re.search(r"user_api_key_alias' LIKE \$(\d+)", cond)
         alias_eq = re.search(r"user_api_key_alias' = \$(\d+)", cond)
         alias_any = re.search(r"user_api_key_alias' = ANY\(\$(\d+)::text\[\]\)", cond)
+        email_eq = re.search(r"user_api_key_user_email' = \$(\d+)", cond)
+        email_any = re.search(r"user_api_key_user_email' = ANY\(\$(\d+)::text\[\]\)", cond)
         code = re.search(r"error_code' = \$(\d+)", cond)
         msg = re.search(r"error_message' LIKE \$(\d+)", cond)
         status = re.fullmatch(r"status = \$(\d+)", cond)
@@ -131,6 +133,20 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
                 {
                     "path": ["user_api_key_alias"],
                     "equals": params[int(alias_eq.group(1)) - 1],
+                }
+            )
+        elif email_any:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_user_email"],
+                    "in": list(params[int(email_any.group(1)) - 1]),
+                }
+            )
+        elif email_eq:
+            metadata_conds.append(
+                {
+                    "path": ["user_api_key_user_email"],
+                    "equals": params[int(email_eq.group(1)) - 1],
                 }
             )
         elif code:
@@ -1967,6 +1983,73 @@ async def test_ui_view_spend_logs_with_model_group(client, monkeypatch):
         assert data["total"] == 1
         assert len(data["data"]) == 1
         assert data["data"][0]["model_group"] == "gpt-4"
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_with_user_email(client, monkeypatch):
+    """The user_email query param filters spend logs by metadata.user_api_key_user_email."""
+    mock_spend_logs = [
+        {
+            "id": "log1",
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-3.5-turbo",
+            "metadata": {"user_api_key_user_email": "alice@example.com"},
+            "status": "success",
+        },
+        {
+            "id": "log2",
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_2",
+            "team_id": "team1",
+            "spend": 0.10,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-4-0613",
+            "metadata": {"user_api_key_user_email": "bob@example.com"},
+            "status": "success",
+        },
+    ]
+
+    def filter_by_user_email(where):
+        metadata = where.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("path") == ["user_api_key_user_email"]:
+            emails = metadata["in"] if "in" in metadata else [metadata.get("equals")]
+            return [log for log in mock_spend_logs if log["metadata"]["user_api_key_user_email"] in emails]
+        return mock_spend_logs
+
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.prisma_client",
+        make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_user_email),
+    )
+
+    start_date, end_date = _default_date_range()
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN
+    )
+    try:
+        response = client.get(
+            "/spend/logs/ui",
+            params={
+                "user_email": ["bob@example.com", "carol@example.com"],
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            headers={"Authorization": "Bearer sk-test"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert len(data["data"]) == 1
+        assert data["data"][0]["metadata"]["user_api_key_user_email"] == "bob@example.com"
     finally:
         app.dependency_overrides.pop(ps.user_api_key_auth, None)
 

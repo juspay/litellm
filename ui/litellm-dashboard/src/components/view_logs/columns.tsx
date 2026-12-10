@@ -349,14 +349,14 @@ export const createColumns = (sortProps?: LogsSortProps): ColumnDef<LogEntry>[] 
     header: sortProps
       ? () => (
           <SortableHeader
-            label="Served Model"
+            label="Served Model Name"
             field="model"
             sortBy={sortProps.sortBy}
             sortOrder={sortProps.sortOrder}
             onSortChange={sortProps.onSortChange}
           />
         )
-      : "Served Model",
+      : "Served Model Name",
     accessorKey: "model",
     size: 200,
     cell: (info: any) => {
@@ -384,7 +384,7 @@ export const createColumns = (sortProps?: LogsSortProps): ColumnDef<LogEntry>[] 
     },
   },
   {
-    header: "Requested Model",
+    header: "Public Model Name",
     accessorKey: "model_group",
     size: 180,
     cell: (info: any) => {

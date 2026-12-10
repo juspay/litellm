@@ -1817,6 +1817,10 @@ async def ui_view_spend_logs(
         fastapi.Query(description="Filter logs by model group (the model name the client requested)"),
     ] = None,
     key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter logs by key alias")] = None,
+    user_email: Annotated[
+        list[str] | None,
+        fastapi.Query(description="Filter logs by internal user email (metadata.user_api_key_user_email)"),
+    ] = None,
     end_user: Annotated[list[str] | None, fastapi.Query(description="Filter logs by end user")] = None,
     error_code: Annotated[
         list[str] | None, fastapi.Query(description="Filter logs by error code (e.g., '404', '500')")
@@ -1939,6 +1943,7 @@ async def ui_view_spend_logs(
 
         metadata_filters = []
         key_alias_values = _clean_filter_list(key_alias)
+        user_email_values = _clean_filter_list(user_email)
         error_code_values = _clean_filter_list(error_code)
         error_message_values = _clean_filter_list(error_message)
         if key_alias_values is not None:
@@ -1946,6 +1951,13 @@ async def ui_view_spend_logs(
                 {
                     "path": ["user_api_key_alias"],
                     "in": list(key_alias_values),
+                }
+            )
+        if user_email_values is not None:
+            metadata_filters.append(
+                {
+                    "path": ["user_api_key_user_email"],
+                    "in": list(user_email_values),
                 }
             )
         if error_code_values is not None:
@@ -2101,6 +2113,15 @@ async def ui_view_spend_logs(
             else:
                 sql_conditions.append(f"metadata->>'user_api_key_alias' = ANY(${p}::text[])")
                 sql_params.append(list(key_alias_values))
+                p += 1
+        if user_email_values is not None:
+            if len(user_email_values) == 1:
+                sql_conditions.append(f"metadata->>'user_api_key_user_email' = ${p}")
+                sql_params.append(user_email_values[0])
+                p += 1
+            else:
+                sql_conditions.append(f"metadata->>'user_api_key_user_email' = ANY(${p}::text[])")
+                sql_params.append(list(user_email_values))
                 p += 1
         if error_code_values is not None:
             if len(error_code_values) == 1:

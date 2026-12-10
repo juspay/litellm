@@ -2,6 +2,7 @@ import FilterTeamDropdown from "../common_components/FilterTeamDropdown";
 import { PaginatedKeyAliasSelect } from "../KeyAliasSelect/PaginatedKeyAliasSelect/PaginatedKeyAliasSelect";
 import { PaginatedModelSelect } from "../ModelSelect/PaginatedModelSelect/PaginatedModelSelect";
 import { PaginatedServedModelSelect } from "../ModelSelect/PaginatedServedModelSelect/PaginatedServedModelSelect";
+import { PaginatedUserEmailSelect } from "../UserSelect/PaginatedUserEmailSelect/PaginatedUserEmailSelect";
 import { FilterOption } from "../molecules/filter";
 import { ERROR_CODE_OPTIONS } from "./constants";
 
@@ -62,6 +63,11 @@ export function getLogFilterOptions(accessToken: string): FilterOption[] {
       name: "Served Model Name",
       label: "Served Model Name",
       customComponent: PaginatedServedModelSelect,
+    },
+    {
+      name: "User Email",
+      label: "User Email",
+      customComponent: PaginatedUserEmailSelect,
     },
   ];
 }
