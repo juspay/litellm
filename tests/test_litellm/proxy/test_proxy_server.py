@@ -1494,6 +1494,44 @@ async def test_apply_search_filter_matches_team_public_model_name():
 
 
 @pytest.mark.asyncio
+async def test_apply_search_filter_matches_api_base():
+    """
+    Regression test: the /v2/model/info search must also match
+    litellm_params.api_base so a deployment can be found by its endpoint.
+    """
+    from litellm.proxy.proxy_server import _apply_search_filter_to_models
+
+    models = [
+        {
+            "model_name": "bedrock-anthropic",
+            "litellm_params": {"model": "anthropic.claude", "api_base": "https://bedrock.prod.internal"},
+            "model_info": {"id": "model-bedrock", "db_model": False},
+        },
+        {
+            "model_name": "openai-gpt",
+            "litellm_params": {"model": "gpt-4o", "api_base": "https://api.openai.com"},
+            "model_info": {"id": "model-openai", "db_model": False},
+        },
+    ]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="bedrock.prod",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="API.OPENAI",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-openai"]
+
+
+@pytest.mark.asyncio
 async def test_apply_search_filter_scopes_byok_to_caller_teams():
     """
     Regression test: `/v2/model/info?search=...` must not leak BYOK rows

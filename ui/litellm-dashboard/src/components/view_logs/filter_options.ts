@@ -56,7 +56,7 @@ export function getLogFilterOptions(accessToken: string): FilterOption[] {
     },
     {
       name: "Model",
-      label: "Model",
+      label: "Public Model Name",
       customComponent: PaginatedModelSelect,
     },
     {
