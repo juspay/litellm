@@ -247,3 +247,24 @@ class TestWebSocketStubInjection:
             and route.path in {"/v1/responses", "/responses", "/openai/v1/responses"}
         }
         assert post_paths == {"/v1/responses", "/responses", "/openai/v1/responses"}
+
+
+class TestWebSocketStubCollection:
+    """The stub collector must find websocket routes nested in _IncludedRouter
+    objects (fastapi >= 0.137), not just top-level app.routes entries."""
+
+    def test_included_router_websockets_get_stubs(self):
+        """The /responses websockets live on an included router, so their stubs
+        must still appear in the generated schema."""
+        from litellm.proxy.proxy_server import get_openapi_schema
+
+        schema = get_openapi_schema()
+        for path in ("/responses", "/v1/responses"):
+            get_op = schema["paths"].get(path, {}).get("get", {})
+            assert get_op.get("tags") == ["WebSocket"], (
+                f"{path} must carry the WebSocket stub from the included router"
+            )
+            # The real POST on the same path must survive alongside the stub.
+            assert "post" in schema["paths"].get(path, {}), (
+                f"{path} POST operation must be preserved next to the WebSocket stub"
+            )

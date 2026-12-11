@@ -292,7 +292,7 @@ describe("PaginatedModelSelect", () => {
     expect(mockFetchNextPage).not.toHaveBeenCalled();
   });
 
-  it("renders the api_base in the option when litellm_params.api_base is set", async () => {
+  it("renders the api_base and served model name in the option when litellm_params carries them", async () => {
     mockUseInfiniteModelInfo.mockReturnValue({
       ...defaultHookReturn,
       data: {
@@ -302,7 +302,7 @@ describe("PaginatedModelSelect", () => {
               {
                 model_name: "GPT-4",
                 model_info: { id: "model-1" },
-                litellm_params: { api_base: "https://api.openai.com" },
+                litellm_params: { api_base: "https://api.openai.com", model: "openai/gpt-4o" },
               },
             ],
             total_count: 1,
@@ -319,6 +319,47 @@ describe("PaginatedModelSelect", () => {
 
     await waitFor(() => {
       expect(screen.getByText("API base: https://api.openai.com")).toBeInTheDocument();
+      expect(screen.getByText("Served Model Name: openai/gpt-4o")).toBeInTheDocument();
+    });
+  });
+
+  it("shows team_public_model_name as the option label when set", async () => {
+    mockUseInfiniteModelInfo.mockReturnValue({
+      ...defaultHookReturn,
+      data: {
+        pages: [
+          {
+            data: [
+              {
+                model_name: "model_name_team-123_abc",
+                model_info: { id: "model-1", team_public_model_name: "team-gpt-4" },
+              },
+            ],
+            total_count: 1,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+      },
+    } as any);
+
+    renderWithProviders(<PaginatedModelSelect onChange={mockOnChange} />);
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByText("team-gpt-4 (model-1)")).toBeInTheDocument();
+    });
+    expect(screen.queryByTitle("model_name_team-123_abc (model-1)")).not.toBeInTheDocument();
+  });
+
+  it("falls back to model_name for the label when team_public_model_name is absent", async () => {
+    renderWithProviders(<PaginatedModelSelect onChange={mockOnChange} />);
+
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByTitle("GPT-4 (model-1)")).toBeInTheDocument();
     });
   });
 

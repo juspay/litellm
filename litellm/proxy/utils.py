@@ -5205,19 +5205,41 @@ def verify_password(password: str, stored: str) -> bool:
         except Exception:
             return False
     if len(stored) == 64 and all(c in "0123456789abcdef" for c in stored):
-        if os.getenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "false").lower() != "true":
+        if not _legacy_sha256_window_open():
             verbose_proxy_logger.error(
-                "User row has an unsalted SHA-256 password hash and LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS is not "
-                "set to true; rejecting the login. Migrate the user by resetting their password, or set the env "
-                "var to accept unsalted hashes during a bounded migration window."
+                "User row has an unsalted SHA-256 password hash and the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS "
+                "migration window is not open; rejecting the login. Migrate the user by resetting their password, "
+                "or set the env var to 'true' or an ISO date (e.g. '2027-03-01') to accept unsalted hashes during "
+                "a bounded migration window."
             )
             return False
         verbose_proxy_logger.warning(
-            "Verifying a legacy unsalted SHA-256 password hash; it rehashes to scrypt on success. Set a "
-            "deadline for migrating remaining legacy hashes and unset LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS."
+            "Verifying a legacy unsalted SHA-256 password hash; it rehashes to scrypt on success. The migration "
+            "window closes on the date in LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS; reset remaining users' "
+            "passwords and unset the env var before then."
         )
         return secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest().encode(), stored.encode())
     return False
+
+
+def _legacy_sha256_window_open() -> bool:
+    """Whether the legacy unsalted SHA-256 verification fallback is enabled.
+
+    Accepts ``true`` (open-ended) or an ISO date (``YYYY-MM-DD``): the window
+    is open through the end of that UTC day and hard-fails afterwards, so the
+    weak algorithm cannot stay reachable indefinitely. Anything else (unset,
+    ``false``, garbage) means closed.
+    """
+    import datetime as _datetime
+
+    value = os.getenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "false").strip()
+    if value.lower() == "true":
+        return True
+    try:
+        deadline = _datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return _datetime.datetime.now(_datetime.timezone.utc).date() <= deadline
 
 
 async def migrate_passwords_to_scrypt_async(prisma_client) -> str:

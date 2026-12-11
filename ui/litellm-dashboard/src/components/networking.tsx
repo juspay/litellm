@@ -1984,6 +1984,8 @@ interface UiSpendLogsParams {
   model?: string | string[];
   /** Filter by model ID (litellm model deployment id) */
   model_id?: string | string[];
+  /** Filter by model group (the model name the client requested) */
+  model_group?: string | string[];
   key_alias?: string | string[];
   error_code?: string | string[];
   error_message?: string | string[];

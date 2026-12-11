@@ -73,3 +73,20 @@ class TestVerifyPasswordFallbacks:
 
     def test_scrypt_invalid_base64_rejected(self):
         assert verify_password("test", "scrypt:not-valid-base64!!!") is False
+
+
+class TestLegacySha256Deadline:
+    def test_deadline_in_future_accepts(self, monkeypatch):
+        stored = hashlib.sha256("oldpass".encode()).hexdigest()
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "2999-01-01")
+        assert verify_password("oldpass", stored) is True
+
+    def test_deadline_in_past_rejects(self, monkeypatch):
+        stored = hashlib.sha256("oldpass".encode()).hexdigest()
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "2001-01-01")
+        assert verify_password("oldpass", stored) is False
+
+    def test_garbage_value_means_closed(self, monkeypatch):
+        stored = hashlib.sha256("oldpass".encode()).hexdigest()
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "yes-please")
+        assert verify_password("oldpass", stored) is False

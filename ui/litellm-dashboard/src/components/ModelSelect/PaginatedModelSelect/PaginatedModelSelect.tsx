@@ -48,27 +48,32 @@ export const PaginatedModelSelect = ({
       modelName: string;
       modelId: string;
       apiBase?: string;
+      servedModelName?: string;
     }[] = [];
 
     for (const page of data.pages) {
       for (const model of page.data) {
         const modelId = model.model_info?.id ?? "";
         const modelName = model.model_name ?? "";
+        const publicModelName = model.model_info?.team_public_model_name || modelName;
         const litellmParams = (model.litellm_params ?? {}) as Record<string, unknown>;
         const apiBase =
           typeof litellmParams.api_base === "string" && litellmParams.api_base
             ? litellmParams.api_base
             : undefined;
+        const servedModelName =
+          typeof litellmParams.model === "string" && litellmParams.model ? litellmParams.model : undefined;
 
         if (!modelId || seen.has(modelId)) continue;
         seen.add(modelId);
 
         result.push({
-          label: modelName ? `${modelName} (${modelId})` : modelId,
+          label: publicModelName ? `${publicModelName} (${modelId})` : modelId,
           value: modelId,
           modelName,
           modelId,
           apiBase,
+          servedModelName,
         });
       }
     }
@@ -77,17 +82,22 @@ export const PaginatedModelSelect = ({
   }, [data]);
 
   const optionRender = (option: {
-    data: { modelName: string; modelId: string; apiBase?: string };
+    data: { label: string; modelId: string; apiBase?: string; servedModelName?: string };
   }) => {
-    const { modelName, modelId, apiBase } = option.data;
+    const { label, modelId, apiBase, servedModelName } = option.data;
 
     return (
       <Space direction="vertical">
-        {modelName ? (
+        {label ? (
           <Space direction="horizontal">
-            <Text strong>Model name:</Text>
-            <Text ellipsis>{modelName}</Text>
+            <Text strong>Public Model Name:</Text>
+            <Text ellipsis>{label}</Text>
           </Space>
+        ) : null}
+        {servedModelName ? (
+          <Text ellipsis type="secondary">
+            Served Model Name: {servedModelName}
+          </Text>
         ) : null}
         <Text ellipsis type="secondary">
           Model ID: {modelId}

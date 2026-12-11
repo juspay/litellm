@@ -221,6 +221,12 @@ describe("useLogFilterLogic", () => {
       { filterKey: "User ID", paramName: "user_id", value: "user-123", expected: "user-123" },
       { filterKey: "Status", paramName: "status_filter", value: "error", expected: ["error"] },
       { filterKey: "Model", paramName: "model_id", value: "gpt-4", expected: ["gpt-4"] },
+      {
+        filterKey: "Served Model Name",
+        paramName: "model",
+        value: "anthropic.claude-3-5-sonnet",
+        expected: ["anthropic.claude-3-5-sonnet"],
+      },
       { filterKey: "Error Code", paramName: "error_code", value: "429", expected: ["429"] },
       {
         filterKey: "Error Message",
