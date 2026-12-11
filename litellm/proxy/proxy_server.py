@@ -11389,20 +11389,28 @@ async def _apply_search_filter_to_models(
     def _is_byok_outside_caller_teams(model_info_dict: Dict[str, Any]) -> bool:
         return _byok_row_outside_caller_teams(model_info_dict, allowed_team_ids)
 
+    # api_base is infra topology (internal endpoint URLs, private IPs) and is
+    # stripped from non-admin model/info responses; only full proxy admins may
+    # use it as a search key so non-admins can't probe deployment endpoints
+    # through the search oracle. The served model name stays matchable for
+    # everyone because deployments are discoverable by model anyway.
+    caller_gets_infra = user_api_key_dict is not None and _caller_gets_infra_metadata(user_api_key_dict)
+
     def _model_matches_search(m: Dict[str, Any]) -> bool:
         # Team BYOK models persist an internal `model_name`
         # (e.g. `model_name_{team_id}_{uuid}`) and expose the user-facing
         # name via `model_info.team_public_model_name`. Match both so the
-        # name shown in the UI is searchable. `litellm_params.api_base` and
-        # `litellm_params.model` (the served model) are also matched so a
-        # deployment can be found by its endpoint or underlying model.
+        # name shown in the UI is searchable. `litellm_params.model` (the
+        # served model) is also matched so a deployment can be found by its
+        # underlying model.
         if search_lower in (m.get("model_name") or "").lower():
             return True
         team_public_model_name = (m.get("model_info") or {}).get("team_public_model_name") or ""
         if search_lower in team_public_model_name.lower():
             return True
         litellm_params = m.get("litellm_params") or {}
-        for field in ("api_base", "model"):
+        search_fields = ("model", "api_base") if caller_gets_infra else ("model",)
+        for field in search_fields:
             value = litellm_params.get(field) or ""
             if isinstance(value, str) and search_lower in value.lower():
                 return True

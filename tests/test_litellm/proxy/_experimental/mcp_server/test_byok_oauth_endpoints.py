@@ -23,6 +23,8 @@ from fastapi.testclient import TestClient
 
 from litellm.proxy._experimental.mcp_server.byok_oauth_endpoints import (
     _byok_auth_codes,
+    _decrypt_byok_api_key,
+    _encrypt_byok_api_key,
     _verify_pkce,
     router,
 )
@@ -220,7 +222,7 @@ def test_authorize_post_creates_code_and_redirects(client):
     code = qs["code"][0]
     assert code in _byok_auth_codes
     entry = _byok_auth_codes[code]
-    assert entry["api_key"] == "sk-supersecretkey"
+    assert _decrypt_byok_api_key(entry["api_key"]) == "sk-supersecretkey"
     assert entry["server_id"] == "server-xyz"
     assert entry["user_id"] == "user-123"
     assert entry["code_challenge"] == challenge
@@ -258,7 +260,7 @@ def _insert_code(
 ) -> str:
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": api_key,
+        "api_key": _encrypt_byok_api_key(api_key),
         "server_id": server_id,
         "user_id": user_id,
         "code_challenge": challenge,
@@ -694,7 +696,7 @@ async def test_token_endpoint_rejects_missing_user_id_in_code_record():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -829,7 +831,7 @@ async def test_token_endpoint_rejects_redirect_uri_mismatch():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -883,7 +885,7 @@ async def test_token_endpoint_accepts_spec_compliant_client_id():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -925,7 +927,7 @@ async def test_token_endpoint_rejects_client_id_mismatch():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -999,7 +1001,7 @@ async def test_token_endpoint_missing_master_key_preserves_code_and_db():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -1087,7 +1089,7 @@ async def test_token_endpoint_accepts_oauth21_client_omitting_redirect_uri():
     challenge = _make_challenge(verifier)
     code = str(uuid.uuid4())
     _byok_auth_codes[code] = {
-        "api_key": "k",
+        "api_key": _encrypt_byok_api_key("k"),
         "server_id": "sid",
         "code_challenge": challenge,
         "redirect_uri": "http://127.0.0.1:3000/cb",
@@ -1717,3 +1719,44 @@ def test_parse_trusted_redirect_origins_drops_bare_path_entries(monkeypatch):
     )
     # The two malformed entries drop out; only the real host survives.
     assert _parse_trusted_redirect_origins() == ["app.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_authorize_get_hides_server_metadata_without_session():
+    """Regression (echo-scan 113720): the unauthenticated authorize GET must
+    not echo configured MCP server metadata (name/description/help URL) to
+    anonymous callers; only a valid UI session unlocks it."""
+    from litellm.proxy._experimental.mcp_server.byok_oauth_endpoints import (
+        byok_authorize_get,
+    )
+
+    class FakeRegistryManager:
+        def get_registry(self):
+            srv = MagicMock()
+            srv.server_name = "Secret Internal Server"
+            srv.name = "sis"
+            srv.byok_description = ["secret capability"]
+            srv.byok_api_key_help_url = "https://internal.example.com/help"
+            return {"server-xyz": srv}
+
+    mock_request = MagicMock()
+    mock_request.cookies = {}
+
+    with patch(
+        "litellm.proxy._experimental.mcp_server.mcp_server_manager.global_mcp_server_manager",
+        FakeRegistryManager(),
+    ):
+        response = await byok_authorize_get(
+            request=mock_request,
+            client_id="cid",
+            redirect_uri="http://127.0.0.1:3000/cb",
+            response_type="code",
+            code_challenge="challenge",
+            code_challenge_method="S256",
+            state="",
+            server_id="server-xyz",
+        )
+
+    assert "Secret Internal Server" not in response.body.decode()
+    assert "internal.example.com" not in response.body.decode()
+    assert "MCP Server" in response.body.decode()
