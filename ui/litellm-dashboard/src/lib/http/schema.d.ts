@@ -50200,8 +50200,6 @@ export interface operations {
                 model_group?: string[] | null;
                 /** @description Filter logs by key alias */
                 key_alias?: string[] | null;
-                /** @description Filter logs by internal user email (metadata.user_api_key_user_email) */
-                user_email?: string[] | null;
                 /** @description Filter logs by end user */
                 end_user?: string[] | null;
                 /** @description Filter logs by error code (e.g., '404', '500') */
@@ -50308,8 +50306,6 @@ export interface operations {
                 model_group?: string[] | null;
                 /** @description Filter logs by key alias */
                 key_alias?: string[] | null;
-                /** @description Filter logs by internal user email (metadata.user_api_key_user_email) */
-                user_email?: string[] | null;
                 /** @description Filter logs by end user */
                 end_user?: string[] | null;
                 /** @description Filter logs by error code (e.g., '404', '500') */

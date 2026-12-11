@@ -292,7 +292,7 @@ describe("PaginatedModelSelect", () => {
     expect(mockFetchNextPage).not.toHaveBeenCalled();
   });
 
-  it("renders the api_base in the option when litellm_params.api_base is set", async () => {
+  it("renders the api_base and served model name in the option when litellm_params carries them", async () => {
     mockUseInfiniteModelInfo.mockReturnValue({
       ...defaultHookReturn,
       data: {
@@ -302,7 +302,7 @@ describe("PaginatedModelSelect", () => {
               {
                 model_name: "GPT-4",
                 model_info: { id: "model-1" },
-                litellm_params: { api_base: "https://api.openai.com" },
+                litellm_params: { api_base: "https://api.openai.com", model: "openai/gpt-4o" },
               },
             ],
             total_count: 1,
@@ -319,6 +319,7 @@ describe("PaginatedModelSelect", () => {
 
     await waitFor(() => {
       expect(screen.getByText("API base: https://api.openai.com")).toBeInTheDocument();
+      expect(screen.getByText("openai/gpt-4o")).toBeInTheDocument();
     });
   });
 

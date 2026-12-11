@@ -48,6 +48,7 @@ export const PaginatedModelSelect = ({
       modelName: string;
       modelId: string;
       apiBase?: string;
+      servedModelName?: string;
     }[] = [];
 
     for (const page of data.pages) {
@@ -60,6 +61,8 @@ export const PaginatedModelSelect = ({
           typeof litellmParams.api_base === "string" && litellmParams.api_base
             ? litellmParams.api_base
             : undefined;
+        const servedModelName =
+          typeof litellmParams.model === "string" && litellmParams.model ? litellmParams.model : undefined;
 
         if (!modelId || seen.has(modelId)) continue;
         seen.add(modelId);
@@ -70,6 +73,7 @@ export const PaginatedModelSelect = ({
           modelName,
           modelId,
           apiBase,
+          servedModelName,
         });
       }
     }
@@ -78,9 +82,9 @@ export const PaginatedModelSelect = ({
   }, [data]);
 
   const optionRender = (option: {
-    data: { label: string; modelId: string; apiBase?: string };
+    data: { label: string; modelId: string; apiBase?: string; servedModelName?: string };
   }) => {
-    const { label, modelId, apiBase } = option.data;
+    const { label, modelId, apiBase, servedModelName } = option.data;
 
     return (
       <Space direction="vertical">
@@ -88,6 +92,12 @@ export const PaginatedModelSelect = ({
           <Space direction="horizontal">
             <Text strong>Public Model Name:</Text>
             <Text ellipsis>{label}</Text>
+          </Space>
+        ) : null}
+        {servedModelName ? (
+          <Space direction="horizontal">
+            <Text strong>Served Model Name:</Text>
+            <Text ellipsis>{servedModelName}</Text>
           </Space>
         ) : null}
         <Text ellipsis type="secondary">

@@ -227,7 +227,6 @@ describe("useLogFilterLogic", () => {
         value: "anthropic.claude-3-5-sonnet",
         expected: ["anthropic.claude-3-5-sonnet"],
       },
-      { filterKey: "User Email", paramName: "user_email", value: "a@example.com", expected: ["a@example.com"] },
       { filterKey: "Error Code", paramName: "error_code", value: "429", expected: ["429"] },
       {
         filterKey: "Error Message",

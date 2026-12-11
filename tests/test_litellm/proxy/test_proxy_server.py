@@ -1494,10 +1494,11 @@ async def test_apply_search_filter_matches_team_public_model_name():
 
 
 @pytest.mark.asyncio
-async def test_apply_search_filter_matches_api_base():
+async def test_apply_search_filter_matches_api_base_and_served_model():
     """
     Regression test: the /v2/model/info search must also match
-    litellm_params.api_base so a deployment can be found by its endpoint.
+    litellm_params.api_base and litellm_params.model (the served model) so
+    a deployment can be found by its endpoint or underlying model.
     """
     from litellm.proxy.proxy_server import _apply_search_filter_to_models
 
@@ -1529,6 +1530,14 @@ async def test_apply_search_filter_matches_api_base():
         proxy_config=MagicMock(),
     )
     assert [m["model_info"]["id"] for m in filtered] == ["model-openai"]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="anthropic.claude",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
 
 
 @pytest.mark.asyncio

@@ -11393,15 +11393,20 @@ async def _apply_search_filter_to_models(
         # Team BYOK models persist an internal `model_name`
         # (e.g. `model_name_{team_id}_{uuid}`) and expose the user-facing
         # name via `model_info.team_public_model_name`. Match both so the
-        # name shown in the UI is searchable. `litellm_params.api_base`
-        # is also matched so a deployment can be found by its endpoint.
+        # name shown in the UI is searchable. `litellm_params.api_base` and
+        # `litellm_params.model` (the served model) are also matched so a
+        # deployment can be found by its endpoint or underlying model.
         if search_lower in (m.get("model_name") or "").lower():
             return True
         team_public_model_name = (m.get("model_info") or {}).get("team_public_model_name") or ""
         if search_lower in team_public_model_name.lower():
             return True
-        api_base = (m.get("litellm_params") or {}).get("api_base") or ""
-        return isinstance(api_base, str) and search_lower in api_base.lower()
+        litellm_params = m.get("litellm_params") or {}
+        for field in ("api_base", "model"):
+            value = litellm_params.get(field) or ""
+            if isinstance(value, str) and search_lower in value.lower():
+                return True
+        return False
 
     # Filter models in router by search term, dropping BYOK rows that
     # belong to teams the caller is not a member of so search can't leak

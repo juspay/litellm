@@ -1987,7 +1987,6 @@ interface UiSpendLogsParams {
   /** Filter by model group (the model name the client requested) */
   model_group?: string | string[];
   key_alias?: string | string[];
-  user_email?: string | string[];
   error_code?: string | string[];
   error_message?: string | string[];
   sort_by?: string;
