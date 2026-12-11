@@ -44,10 +44,14 @@ export const PaginatedServedModelSelect = ({
 
     for (const page of data.pages) {
       for (const model of page.data) {
-        const modelName = model.model_name ?? "";
-        if (!modelName || seen.has(modelName)) continue;
-        seen.add(modelName);
-        result.push({ label: modelName, value: modelName });
+        const litellmParams = (model.litellm_params ?? {}) as Record<string, unknown>;
+        const servedModel =
+          typeof litellmParams.model === "string" && litellmParams.model
+            ? litellmParams.model
+            : model.model_name ?? "";
+        if (!servedModel || seen.has(servedModel)) continue;
+        seen.add(servedModel);
+        result.push({ label: servedModel, value: servedModel });
       }
     }
 

@@ -176,7 +176,7 @@ export function useLogFilterLogic({
           user_id: asString(effectiveFilters[FILTER_KEYS.USER_ID]) || (filterByCurrentUser ? userID ?? undefined : undefined),
           status_filter: asArray(effectiveFilters[FILTER_KEYS.STATUS]),
           model_id: asArray(effectiveFilters[FILTER_KEYS.MODEL]),
-          model_group: asArray(effectiveFilters[FILTER_KEYS.SERVED_MODEL]),
+          model: asArray(effectiveFilters[FILTER_KEYS.SERVED_MODEL]),
           key_alias: asArray(effectiveFilters[FILTER_KEYS.KEY_ALIAS]),
           user_email: asArray(effectiveFilters[FILTER_KEYS.USER_EMAIL]),
           error_code: asArray(effectiveFilters[FILTER_KEYS.ERROR_CODE]),

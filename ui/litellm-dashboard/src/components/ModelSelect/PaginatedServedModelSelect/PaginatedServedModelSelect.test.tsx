@@ -25,7 +25,9 @@ import { useInfiniteModelInfo } from "@/app/(dashboard)/hooks/models/useModels";
 
 const mockUseInfiniteModelInfo = vi.mocked(useInfiniteModelInfo);
 
-const makePages = (models: { model_name: string; model_info?: { id: string } | null }[]) => ({
+const makePages = (
+  models: { model_name: string; litellm_params?: { model?: string }; model_info?: { id: string } | null }[],
+) => ({
   pages: [
     {
       data: models,
@@ -38,6 +40,12 @@ const makePages = (models: { model_name: string; model_info?: { id: string } | n
 });
 
 type HookReturn = ReturnType<typeof useInfiniteModelInfo>;
+
+const mockFallbackPages = () => {
+  mockUseInfiniteModelInfo.mockReturnValue(
+    makeHookReturn(makePages([{ model_name: "fallback-name", model_info: { id: "model-9" } }])),
+  );
+};
 
 const makeHookReturn = (data: ReturnType<typeof makePages>): HookReturn =>
   ({
@@ -53,9 +61,9 @@ describe("PaginatedServedModelSelect", () => {
 
   const defaultHookReturn = makeHookReturn(
     makePages([
-      { model_name: "gpt-4", model_info: { id: "model-1" } },
-      { model_name: "gpt-4", model_info: { id: "model-2" } },
-      { model_name: "claude-3", model_info: { id: "model-3" } },
+      { model_name: "gpt-4-public", litellm_params: { model: "gpt-4-0613" }, model_info: { id: "model-1" } },
+      { model_name: "gpt-4-public", litellm_params: { model: "gpt-4-0613" }, model_info: { id: "model-2" } },
+      { model_name: "claude-3-public", litellm_params: { model: "anthropic.claude-3" }, model_info: { id: "model-3" } },
     ]),
   );
 
@@ -71,36 +79,49 @@ describe("PaginatedServedModelSelect", () => {
     expect(screen.getByText("Select a served model name")).toBeInTheDocument();
   });
 
-  it("should deduplicate deployments that share the same model_name", async () => {
+  it("should list litellm_params.model values, not public model names", async () => {
     renderWithProviders(<PaginatedServedModelSelect onChange={mockOnChange} />);
 
     await userEvent.click(screen.getByRole("combobox"));
 
     await waitFor(() => {
-      expect(screen.getAllByTitle("gpt-4").length).toBe(1);
-      expect(screen.getByTitle("claude-3")).toBeInTheDocument();
+      expect(screen.getAllByTitle("gpt-4-0613").length).toBe(1);
+      expect(screen.getByTitle("anthropic.claude-3")).toBeInTheDocument();
     });
+    expect(screen.queryByTitle("gpt-4-public")).not.toBeInTheDocument();
   });
 
-  it("should call onChange with model_name (not deployment id) on select", async () => {
+  it("should call onChange with the served model name (not deployment id or public name) on select", async () => {
     const user = userEvent.setup({ delay: null });
     renderWithProviders(<PaginatedServedModelSelect onChange={mockOnChange} />);
 
     await user.click(screen.getByRole("combobox"));
-    const option = await screen.findByTitle("claude-3");
+    const option = await screen.findByTitle("anthropic.claude-3");
     await user.click(option);
 
     await waitFor(() => {
-      expect(mockOnChange).toHaveBeenCalledWith(["claude-3"]);
+      expect(mockOnChange).toHaveBeenCalledWith(["anthropic.claude-3"]);
     });
   });
 
-  it("should skip models without a model_name", async () => {
+  it("should fall back to model_name when litellm_params.model is absent", async () => {
+    mockFallbackPages();
+    renderWithProviders(<PaginatedServedModelSelect onChange={mockOnChange} />);
+
+    await userEvent.click(screen.getByRole("combobox"));
+
+    await waitFor(() => {
+      expect(screen.getByTitle("fallback-name")).toBeInTheDocument();
+    });
+  });
+
+  it("should skip models without a served model or model_name", async () => {
     mockUseInfiniteModelInfo.mockReturnValue({
       ...defaultHookReturn,
       data: makePages([
-        { model_name: "gpt-4", model_info: { id: "model-1" } },
-        { model_name: "", model_info: { id: "model-2" } },
+        { model_name: "gpt-4-public", litellm_params: { model: "gpt-4-0613" }, model_info: { id: "model-1" } },
+        { model_name: "", litellm_params: {}, model_info: { id: "model-2" } },
+        { model_name: "", model_info: { id: "model-3" } },
       ]),
     });
 
@@ -109,7 +130,7 @@ describe("PaginatedServedModelSelect", () => {
     await userEvent.click(screen.getByRole("combobox"));
 
     await waitFor(() => {
-      expect(screen.getByTitle("gpt-4")).toBeInTheDocument();
+      expect(screen.getByTitle("gpt-4-0613")).toBeInTheDocument();
       expect(screen.queryByTitle("")).not.toBeInTheDocument();
     });
   });
