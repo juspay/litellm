@@ -319,7 +319,7 @@ describe("PaginatedModelSelect", () => {
 
     await waitFor(() => {
       expect(screen.getByText("API base: https://api.openai.com")).toBeInTheDocument();
-      expect(screen.getByText("openai/gpt-4o")).toBeInTheDocument();
+      expect(screen.getByText("Served Model Name: openai/gpt-4o")).toBeInTheDocument();
     });
   });
 

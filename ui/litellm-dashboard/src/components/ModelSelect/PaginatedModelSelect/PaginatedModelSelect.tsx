@@ -95,10 +95,9 @@ export const PaginatedModelSelect = ({
           </Space>
         ) : null}
         {servedModelName ? (
-          <Space direction="horizontal">
-            <Text strong>Served Model Name:</Text>
-            <Text ellipsis>{servedModelName}</Text>
-          </Space>
+          <Text ellipsis type="secondary">
+            Served Model Name: {servedModelName}
+          </Text>
         ) : null}
         <Text ellipsis type="secondary">
           Model ID: {modelId}
