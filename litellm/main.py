@@ -7850,6 +7850,18 @@ def speech(
 
         headers = headers or litellm.headers
 
+        speech_languages = model_info.get("tts_languages") if isinstance(model_info, dict) else None
+        speech_language = kwargs.get("lang")
+        if isinstance(speech_languages, dict) and isinstance(speech_language, str):
+            language = speech_language.strip().lower()
+            if language not in speech_languages:
+                raise litellm.BadRequestError(
+                    message=f"Unsupported speech language: {language}",
+                    model=model,
+                    llm_provider=custom_llm_provider,
+                )
+            optional_params["extra_body"] = {"lang": language}
+
         response = openai_chat_completions.audio_speech(
             model=model,
             input=input,

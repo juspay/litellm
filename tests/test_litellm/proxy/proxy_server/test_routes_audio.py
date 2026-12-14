@@ -202,9 +202,9 @@ def test_audio_transcription_error(client, auth_as, patched_transcription_error,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("disconnect", [False, True])
+@pytest.mark.parametrize(("disconnect", "language_enabled"), [(False, True), (True, False)])
 async def test_speech_relays_first_pcm_before_second_and_closes_provider(
-    app, auth_as, patched_speech, monkeypatch, disconnect: bool
+    app, auth_as, patched_speech, monkeypatch, disconnect: bool, language_enabled: bool
 ):
     release_second = asyncio.Event()
     first_received = asyncio.Event()
@@ -220,7 +220,11 @@ async def test_speech_relays_first_pcm_before_second_and_closes_provider(
             closed.set()
 
     def provider(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content)["response_format"] == "pcm"
+        body = json.loads(request.content)
+        assert body["response_format"] == "pcm"
+        assert body["speed"] == 1.1
+        assert body.get("lang") == ("gu" if language_enabled else None)
+        assert "extra_body" not in body
         return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=DelayedPCM())
 
     async with AsyncOpenAI(
@@ -229,7 +233,8 @@ async def test_speech_relays_first_pcm_before_second_and_closes_provider(
 
         async def route_request(*, data, route_type, **kwargs):
             assert route_type == "aspeech"
-            return litellm.aspeech(**data, client=sdk, api_key="test")
+            model_info = {"tts_languages": {"gu": {"default_voice": "Vaidehi"}}} if language_enabled else {}
+            return litellm.aspeech(**data, client=sdk, api_key="test", model_info=model_info)
 
         monkeypatch.setattr(proxy_server, "route_request", route_request)
         scope = {
@@ -244,7 +249,15 @@ async def test_speech_relays_first_pcm_before_second_and_closes_provider(
             "server": ("test", 80),
         }
         request_body = json.dumps(
-            {"model": "openai/tts-1", "input": "hi", "voice": "alloy", "stream": True, "response_format": "pcm"}
+            {
+                "model": "openai/tts-1",
+                "input": "hi",
+                "voice": "alloy",
+                "stream": True,
+                "response_format": "pcm",
+                "lang": " GU ",
+                "speed": 1.1,
+            }
         ).encode()
         incoming = asyncio.Queue()
         await incoming.put({"type": "http.request", "body": request_body})
