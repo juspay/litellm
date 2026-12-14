@@ -9,11 +9,17 @@ Pins (PR2):
 
 from __future__ import annotations
 
+import asyncio
 import io
+import json
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
+from starlette.types import Message
 
+import litellm
 from litellm.proxy import proxy_server
 
 
@@ -193,3 +199,91 @@ def test_audio_transcription_error(client, auth_as, patched_transcription_error,
         response = client.post(path, files=files, data=data)
     assert response.status_code == 500
     assert len(response.content) > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("disconnect", "language_enabled"), [(False, True), (True, False)])
+async def test_speech_relays_first_pcm_before_second_and_closes_provider(
+    app, auth_as, patched_speech, monkeypatch, disconnect: bool, language_enabled: bool
+):
+    release_second = asyncio.Event()
+    first_received = asyncio.Event()
+    closed = asyncio.Event()
+
+    class DelayedPCM(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"first"
+            await release_second.wait()
+            yield b"second"
+
+        async def aclose(self):
+            closed.set()
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["response_format"] == "pcm"
+        assert body["speed"] == 1.1
+        assert body.get("lang") == ("gu" if language_enabled else None)
+        assert "extra_body" not in body
+        return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=DelayedPCM())
+
+    async with AsyncOpenAI(
+        api_key="test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    ) as sdk:
+
+        async def route_request(*, data, route_type, **kwargs):
+            assert route_type == "aspeech"
+            model_info = {"tts_languages": {"gu": {"default_voice": "Vaidehi"}}} if language_enabled else {}
+            return litellm.aspeech(**data, client=sdk, api_key="test", model_info=model_info)
+
+        monkeypatch.setattr(proxy_server, "route_request", route_request)
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/audio/speech",
+            "root_path": "",
+            "scheme": "http",
+            "http_version": "1.1",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "server": ("test", 80),
+        }
+        request_body = json.dumps(
+            {
+                "model": "openai/tts-1",
+                "input": "hi",
+                "voice": "alloy",
+                "stream": True,
+                "response_format": "pcm",
+                "lang": " GU ",
+                "speed": 1.1,
+            }
+        ).encode()
+        incoming = asyncio.Queue()
+        await incoming.put({"type": "http.request", "body": request_body})
+        chunks = []
+
+        async def send(message: Message):
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                assert dict(message["headers"])[b"content-type"] == b"audio/pcm"
+            elif message.get("body"):
+                chunks.append(message["body"])
+                first_received.set()
+
+        with auth_as():
+            task = asyncio.create_task(app(scope, incoming.get, send))
+            try:
+                await asyncio.wait_for(first_received.wait(), timeout=5)
+                assert chunks == [b"first"]
+                if disconnect:
+                    await incoming.put({"type": "http.disconnect"})
+                else:
+                    release_second.set()
+                await asyncio.wait_for(task, timeout=5)
+                assert chunks == ([b"first"] if disconnect else [b"first", b"second"])
+                assert closed.is_set()
+            finally:
+                release_second.set()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

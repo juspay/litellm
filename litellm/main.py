@@ -5277,9 +5277,7 @@ def completion(  # type: ignore
             rpm=kwargs.get("rpm"),
             use_xai_oauth=kwargs.get("use_xai_oauth", False),
             aws_bedrock_project_id=kwargs.get("aws_bedrock_project_id"),
-            is_centralized_redis_cache_incremented=kwargs.get(
-                "is_centralized_redis_cache_incremented"
-            ),
+            is_centralized_redis_cache_incremented=kwargs.get("is_centralized_redis_cache_incremented"),
         )
         cast(LiteLLMLoggingObj, logging).update_environment_variables(
             model=model,
@@ -7852,6 +7850,18 @@ def speech(
 
         headers = headers or litellm.headers
 
+        speech_languages = model_info.get("tts_languages") if isinstance(model_info, dict) else None
+        speech_language = kwargs.get("lang")
+        if isinstance(speech_languages, dict) and isinstance(speech_language, str):
+            language = speech_language.strip().lower()
+            if language not in speech_languages:
+                raise litellm.BadRequestError(
+                    message=f"Unsupported speech language: {language}",
+                    model=model,
+                    llm_provider=custom_llm_provider,
+                )
+            optional_params["extra_body"] = {"lang": language}
+
         response = openai_chat_completions.audio_speech(
             model=model,
             input=input,
@@ -7864,6 +7874,7 @@ def speech(
             max_retries=max_retries,
             timeout=timeout,
             client=client,  # pass AsyncOpenAI, OpenAI client
+            stream_audio=kwargs.get("_stream_speech_audio") is True,
             aspeech=aspeech,
             shared_session=shared_session,
         )
@@ -8636,7 +8647,9 @@ def stream_chunk_builder(
         processor.apply_provider_assembled_streaming_metadata(response, chunks, logging_obj)
         return response
     except Exception as e:
-        verbose_logger.exception("litellm.main.py::stream_chunk_builder() - Exception occurred - {}".format(truncate_error_str(e)))
+        verbose_logger.exception(
+            "litellm.main.py::stream_chunk_builder() - Exception occurred - {}".format(truncate_error_str(e))
+        )
         raise litellm.APIError(
             status_code=500,
             message="Error building chunks for logging/streaming usage calculation",
@@ -8726,7 +8739,9 @@ async def acount_tokens(
                 if result is not None and not result.error:
                     return result
     except Exception as e:
-        verbose_logger.debug(f"Provider token counting failed for model={model}, falling back to local: {truncate_error_str(e)}")
+        verbose_logger.debug(
+            f"Provider token counting failed for model={model}, falling back to local: {truncate_error_str(e)}"
+        )
 
     # Fallback to local tiktoken-based token counting
     fallback_messages = messages or []
