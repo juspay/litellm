@@ -622,6 +622,7 @@ from fastapi.routing import APIRouter
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.security.api_key import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Receive, Scope, Send
 
 from litellm.types.agents import AgentConfig
 
@@ -9240,6 +9241,19 @@ async def moderations(
             )
 
 
+class _LiveAudioResponse(StreamingResponse):
+    def __init__(self, audio: HttpxBinaryResponseContent, media_type: str, headers: dict[str, str]) -> None:
+        self.audio = audio
+        super().__init__(audio.response.aiter_bytes(), media_type=media_type, headers=headers)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.audio.aclose()
+
+
 async def _audio_speech_chunk_generator(
     _response: HttpxBinaryResponseContent,
 ) -> AsyncGenerator[bytes, None]:
@@ -9274,6 +9288,7 @@ async def audio_speech(
     """
     global proxy_logging_obj
     data: Dict = {}
+    live_audio: HttpxBinaryResponseContent | None = None
     try:
         # Use orjson to parse JSON data, orjson speeds up requests significantly
         body = await request.body()
@@ -9300,6 +9315,8 @@ async def audio_speech(
             user_api_key_dict=user_api_key_dict, data=data, call_type="aspeech"
         )
 
+        stream_audio = data.pop("stream", False) is True
+        data["_stream_speech_audio"] = stream_audio
         ## ROUTE TO CORRECT ENDPOINT ##
         llm_call = await route_request(
             data=data,
@@ -9308,6 +9325,13 @@ async def audio_speech(
             user_model=user_model,
         )
         response = await llm_call
+
+        if (
+            stream_audio
+            and isinstance(response, HttpxBinaryResponseContent)
+            and not response.response.is_stream_consumed
+        ):
+            live_audio = response
 
         ### ALERTING ###
         asyncio.create_task(
@@ -9346,6 +9370,13 @@ async def audio_speech(
         if callback_headers:
             custom_headers.update(callback_headers)
 
+        if live_audio is not None:
+            return _LiveAudioResponse(
+                live_audio,
+                live_audio.response.headers.get("content-type", "application/octet-stream"),
+                custom_headers,
+            )
+
         # Determine media type based on model type
         media_type = "audio/mpeg"  # Default for OpenAI TTS
         request_model = data.get("model", "")
@@ -9362,7 +9393,12 @@ async def audio_speech(
             headers=custom_headers,  # type: ignore
         )
 
-    except Exception as e:
+    except BaseException as e:
+        if live_audio is not None:
+            with anyio.CancelScope(shield=True):
+                await live_audio.aclose()
+        if not isinstance(e, Exception):
+            raise
         await proxy_logging_obj.post_call_failure_hook(
             user_api_key_dict=user_api_key_dict,
             original_exception=e,

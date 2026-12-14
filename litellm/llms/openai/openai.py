@@ -1503,6 +1503,7 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
         aspeech: Optional[bool] = None,
         client=None,
         shared_session: Optional["ClientSession"] = None,
+        stream_audio: bool = False,
     ) -> HttpxBinaryResponseContent:
         if aspeech is not None and aspeech is True:
             return self.async_audio_speech(
@@ -1518,6 +1519,7 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
                 timeout=timeout,
                 client=client,
                 shared_session=shared_session,
+                stream_audio=stream_audio,
             )  # type: ignore
 
         openai_client = self._get_openai_client(
@@ -1552,6 +1554,7 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
         timeout: Union[float, httpx.Timeout],
         client=None,
         shared_session: Optional["ClientSession"] = None,
+        stream_audio: bool = False,
     ) -> HttpxBinaryResponseContent:
         openai_client = cast(
             AsyncOpenAI,
@@ -1565,6 +1568,13 @@ class OpenAIChatCompletion(BaseLLM, BaseOpenAILLM):
                 shared_session=shared_session,
             ),
         )
+
+        if stream_audio:
+            context = openai_client.audio.speech.with_streaming_response.create(
+                model=model, voice=voice, input=input, **optional_params
+            )
+            streamed_response = await context.__aenter__()
+            return HttpxBinaryResponseContent(response=streamed_response.http_response)
 
         response = await openai_client.audio.speech.create(
             model=model,
