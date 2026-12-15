@@ -6784,7 +6784,7 @@ class TestPKCEStateCookieBinding:
         """``get_generic_sso_redirect_response`` must set
         ``litellm_oauth_state`` on the redirect response when PKCE is on so
         the callback can verify it later.  The cookie must carry HttpOnly,
-        SameSite=Lax, and (because no http request was supplied to the
+        SameSite=strict, and (because no http request was supplied to the
         helper) the production-safe ``Secure`` default."""
         from fastapi.responses import RedirectResponse
 
@@ -6823,7 +6823,7 @@ class TestPKCEStateCookieBinding:
         ), f"litellm_oauth_state cookie not set; got: {cookie_headers}"
         assert "test-state-xyz" in cookie_str
         assert "HttpOnly" in cookie_str
-        assert "SameSite=lax" in cookie_str
+        assert "SameSite=strict" in cookie_str
         # No incoming Request supplied → ``Secure`` defaults to True so a
         # network observer on plain HTTP cannot read the state value.
         assert "Secure" in cookie_str

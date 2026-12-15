@@ -2896,12 +2896,16 @@ class SSOAuthenticationHandler:
                     # letting a network observer read and replay the
                     # state value and bypass this protection.
                     secure_flag = request is None or request.url.scheme == "https"
+                    # ``strict`` (not ``lax``): the state cookie is the only
+                    # browser-binding artifact on the PKCE path, so a
+                    # same-site subpage navigation (lax sends the cookie on
+                    # top-level GETs) must not carry it into the callback.
                     redirect_response.set_cookie(
                         key="litellm_oauth_state",
                         value=state_value,
                         max_age=600,
                         httponly=True,
-                        samesite="lax",
+                        samesite="strict",
                         secure=secure_flag,
                     )
             return redirect_response

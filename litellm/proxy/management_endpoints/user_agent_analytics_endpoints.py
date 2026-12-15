@@ -26,6 +26,7 @@ from litellm.repositories.verification_token_repository import (
 )
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy._types import LitellmUserRoles
 
 
 def _internal_error(log_message: str, exc: Exception) -> HTTPException:
@@ -34,6 +35,53 @@ def _internal_error(log_message: str, exc: Exception) -> HTTPException:
     connection details, SQL fragments) must not reach API callers."""
     verbose_proxy_logger.exception(log_message, exc)
     return HTTPException(status_code=500, detail="Internal server error")
+
+
+async def _assert_caller_can_view_analytics(
+    user_api_key_dict: UserAPIKeyAuth,
+    team_id: Optional[str],
+) -> None:
+    """Enforce at the handler that these proxy-wide analytics are admin-only.
+
+    The route gates (route allowlists, key ``allowed_routes``) can be
+    configured to let non-admin keys reach these paths, so the handlers must
+    not rely on them. Admins see everything; a non-admin naming a team must
+    be able to view that team (same rule as spend logs); a non-admin without
+    a team gets nothing — the results are cross-tenant aggregates.
+    """
+    user_role = getattr(user_api_key_dict, "user_role", None)
+    if user_role in (
+        LitellmUserRoles.PROXY_ADMIN,
+        LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
+    ):
+        return
+
+    if team_id is not None:
+        from litellm.proxy.spend_tracking.spend_management_endpoints import (
+            _can_team_member_view_log,
+        )
+        from litellm.proxy.proxy_server import prisma_client
+
+        if prisma_client is None:
+            raise HTTPException(
+                status_code=500,
+                detail={"error": CommonProxyErrors.db_not_connected_error.value},
+            )
+        if not await _can_team_member_view_log(
+            prisma_client=prisma_client,
+            user_api_key_dict=user_api_key_dict,
+            team_id=team_id,
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "Not authorized to view analytics for this team"},
+            )
+        return
+
+    raise HTTPException(
+        status_code=403,
+        detail={"error": "User not authorized to view proxy-wide analytics"},
+    )
 
 
 # Constants for analytics periods
@@ -140,6 +188,10 @@ async def get_distinct_user_agent_tags(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=None,
+    )
     try:
         sql_query = f"""
         SELECT
@@ -220,6 +272,10 @@ async def get_daily_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         # Calculate date range
         from datetime import timezone
@@ -351,6 +407,10 @@ async def get_weekly_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         # Calculate end_date as UTC today + 1 day
         from datetime import timezone
@@ -489,6 +549,10 @@ async def get_monthly_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         # Calculate end_date as UTC today + 1 day
         from datetime import timezone
@@ -619,6 +683,10 @@ async def get_tag_summary(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         # Validate date format
         datetime.strptime(start_date, "%Y-%m-%d")
@@ -734,6 +802,10 @@ async def get_per_user_analytics(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=None,
+    )
     try:
         # Calculate end_date as UTC today + 1 day
         from datetime import timezone
@@ -887,6 +959,10 @@ async def get_user_leaderboard(
             detail="Database not connected",
         )
 
+        await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=None,
+    )
     try:
         # Calculate date range
         if end_date:
@@ -1052,6 +1128,10 @@ async def get_user_daily_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         from datetime import timezone
 
@@ -1144,6 +1224,10 @@ async def get_user_weekly_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         from datetime import timezone
 
@@ -1240,6 +1324,10 @@ async def get_user_monthly_active_users(
             detail={"error": CommonProxyErrors.db_not_connected_error.value},
         )
 
+    await _assert_caller_can_view_analytics(
+        user_api_key_dict=user_api_key_dict,
+        team_id=team_id,
+    )
     try:
         from datetime import timezone
 

@@ -1494,6 +1494,59 @@ async def test_apply_search_filter_matches_team_public_model_name():
 
 
 @pytest.mark.asyncio
+async def test_apply_search_filter_matches_api_base_and_served_model():
+    """
+    Regression test: the /v2/model/info search must also match
+    litellm_params.api_base and litellm_params.model (the served model) so
+    a deployment can be found by its endpoint or underlying model. api_base
+    matching is admin-only (see test_apply_search_filter_gates_api_base_on_admin).
+    """
+    from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+    from litellm.proxy.proxy_server import _apply_search_filter_to_models
+
+    admin = UserAPIKeyAuth(user_id="u1", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+    models = [
+        {
+            "model_name": "bedrock-anthropic",
+            "litellm_params": {"model": "anthropic.claude", "api_base": "https://bedrock.prod.internal"},
+            "model_info": {"id": "model-bedrock", "db_model": False},
+        },
+        {
+            "model_name": "openai-gpt",
+            "litellm_params": {"model": "gpt-4o", "api_base": "https://api.openai.com"},
+            "model_info": {"id": "model-openai", "db_model": False},
+        },
+    ]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="bedrock.prod",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+        user_api_key_dict=admin,
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="API.OPENAI",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+        user_api_key_dict=admin,
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-openai"]
+
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="anthropic.claude",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
+
+
+@pytest.mark.asyncio
 async def test_apply_search_filter_scopes_byok_to_caller_teams():
     """
     Regression test: `/v2/model/info?search=...` must not leak BYOK rows
@@ -9278,3 +9331,55 @@ class TestTokenPepperStartupCheck:
         with caplog.at_level(logging.WARNING, logger="LiteLLM Proxy"):
             ProxyStartupEvent._check_token_pepper_configured()
         assert any("LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_apply_search_filter_gates_api_base_on_admin():
+    """
+    Regression test (echo-scan 113718): a non-admin caller must not be able
+    to probe litellm_params.api_base through the /v2/model/info search
+    oracle; the served model name stays matchable for everyone.
+    """
+    from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+    from litellm.proxy.proxy_server import _apply_search_filter_to_models
+
+    models = [
+        {
+            "model_name": "bedrock-anthropic",
+            "litellm_params": {"model": "anthropic.claude", "api_base": "https://bedrock.prod.internal"},
+            "model_info": {"id": "model-bedrock", "db_model": False},
+        },
+    ]
+
+    internal_user = UserAPIKeyAuth(user_id="u1", user_role=LitellmUserRoles.INTERNAL_USER)
+    admin = UserAPIKeyAuth(user_id="u2", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+    # Non-admin cannot find a deployment by its api_base.
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="bedrock.prod",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+        user_api_key_dict=internal_user,
+    )
+    assert filtered == []
+
+    # Admin can.
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="bedrock.prod",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+        user_api_key_dict=admin,
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
+
+    # Served model name stays searchable for non-admins.
+    filtered, _ = await _apply_search_filter_to_models(
+        all_models=models,
+        search="anthropic.claude",
+        prisma_client=None,
+        proxy_config=MagicMock(),
+        user_api_key_dict=internal_user,
+    )
+    assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]

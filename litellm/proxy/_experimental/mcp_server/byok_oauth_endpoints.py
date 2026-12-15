@@ -18,7 +18,7 @@ import hashlib
 import html as _html_module
 import time
 import uuid
-from typing import Dict, Optional, cast
+from typing import Any, Dict, Optional, cast
 from urllib.parse import urlencode
 
 import jwt
@@ -37,13 +37,88 @@ from litellm.proxy._experimental.mcp_server.oauth_utils import (
 from litellm.proxy._types import UserAPIKeyAuth
 
 # ---------------------------------------------------------------------------
-# In-memory store for pending authorization codes.
-# Each entry: {code: {api_key, server_id, code_challenge, redirect_uri, user_id, expires_at}}
+# Pending authorization codes.
+# Stored in the proxy's shared dual cache (Redis when configured) so the
+# /token exchange works across workers/replicas, with the plaintext provider
+# API key never stored: only a master-key-encrypted copy is persisted. The
+# in-memory dict remains as the single-process fallback when no cache is
+# wired (local dev); entries carry the same encrypted api_key shape.
+# Each entry: {code: {api_key (encrypted), server_id, code_challenge,
+#                     redirect_uri, client_id, user_id, expires_at}}
 # ---------------------------------------------------------------------------
 _byok_auth_codes: Dict[str, dict] = {}
 
 # Authorization codes expire after 5 minutes.
 _AUTH_CODE_TTL_SECONDS = 300
+
+
+def _byok_code_cache() -> Optional[Any]:
+    """The shared dual cache for pending BYOK authorization codes, or None."""
+    try:
+        from litellm.proxy.proxy_server import user_api_key_cache
+
+        return user_api_key_cache
+    except Exception:
+        return None
+
+
+def _encrypt_byok_api_key(api_key: str) -> str:
+    """Encrypt the provider API key at-rest (salt-key AES-GCM) before storage."""
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
+
+    return encrypt_value_helper(api_key, context="byok_oauth:api_key")
+
+
+def _decrypt_byok_api_key(encrypted: str) -> str:
+    """Decrypt a stored provider API key. Returns "" when undecryptable."""
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_value_helper
+
+    decrypted = decrypt_value_helper(
+        encrypted,
+        key="byok_auth_code.api_key",
+        exception_type="debug",
+        return_original_value=False,
+        context="byok_oauth:api_key",
+    )
+    return decrypted if isinstance(decrypted, str) else ""
+
+
+async def _store_byok_auth_code(auth_code: str, record: dict) -> None:
+    """Persist a pending authorization code with a server-enforced TTL."""
+    _byok_auth_codes[auth_code] = record
+    cache = _byok_code_cache()
+    if cache is None:
+        return
+    await cache.async_set_cache(
+        key=f"byok_auth_code:{auth_code}",
+        value=record,
+        ttl=_AUTH_CODE_TTL_SECONDS,
+        local_only=False,
+    )
+
+
+async def _load_byok_auth_code(auth_code: str) -> Optional[dict]:
+    """Fetch a pending authorization code from the shared cache, falling
+    back to (and refreshing from) the local dict. Expired entries are
+    treated as absent."""
+    record = _byok_auth_codes.get(auth_code)
+    if record is None:
+        cache = _byok_code_cache()
+        if cache is not None:
+            record = await cache.async_get_cache(key=f"byok_auth_code:{auth_code}")
+            if isinstance(record, dict):
+                _byok_auth_codes[auth_code] = record
+    if record is None or time.time() > record.get("expires_at", 0):
+        return None
+    return record
+
+
+async def _delete_byok_auth_code(auth_code: str) -> None:
+    """Remove a pending authorization code from every tier."""
+    _byok_auth_codes.pop(auth_code, None)
+    cache = _byok_code_cache()
+    if cache is not None:
+        await cache.async_delete_cache(key=f"byok_auth_code:{auth_code}")
 # Hard cap to prevent memory exhaustion from incomplete OAuth flows.
 _AUTH_CODES_MAX_SIZE = 1000
 
@@ -659,11 +734,15 @@ async def byok_authorize_get(
     if not code_challenge:
         raise HTTPException(status_code=400, detail="code_challenge is required")
 
-    # Resolve server metadata (name, description items, help URL).
+    # Resolve server metadata (name, description items, help URL). Only for
+    # callers presenting a valid UI session: this GET is intentionally
+    # unauthenticated so MCP clients can reach the form, but echoing
+    # configured server names/descriptions/help URLs to anonymous callers
+    # would enumerate the MCP server registry.
     server_name = "MCP Server"
     access_items: list = []
     help_url = ""
-    if server_id:
+    if server_id and _user_id_from_session_cookie(request) is not None:
         try:
             from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
                 global_mcp_server_manager,
@@ -734,18 +813,23 @@ async def byok_authorize_post(
         raise HTTPException(status_code=401, detail="login_required")
 
     auth_code = str(uuid.uuid4())
-    _byok_auth_codes[auth_code] = {
-        "api_key": api_key,
-        "server_id": server_id,
-        "code_challenge": code_challenge,
-        "redirect_uri": redirect_uri,
-        # RFC 6749 §4.1.3 defense-in-depth: if the authorization request
-        # declared a client_id, the token request must submit the same
-        # value. Stored even though we don't pre-register clients.
-        "client_id": client_id,
-        "user_id": user_id,
-        "expires_at": time.time() + _AUTH_CODE_TTL_SECONDS,
-    }
+    await _store_byok_auth_code(
+        auth_code,
+        {
+            # The provider API key is encrypted under the master key so the
+            # shared cache (Redis) never holds plaintext key material.
+            "api_key": _encrypt_byok_api_key(api_key),
+            "server_id": server_id,
+            "code_challenge": code_challenge,
+            "redirect_uri": redirect_uri,
+            # RFC 6749 §4.1.3 defense-in-depth: if the authorization request
+            # declared a client_id, the token request must submit the same
+            # value. Stored even though we don't pre-register clients.
+            "client_id": client_id,
+            "user_id": user_id,
+            "expires_at": time.time() + _AUTH_CODE_TTL_SECONDS,
+        },
+    )
 
     params = urlencode({"code": auth_code, "state": state})
     separator = "&" if "?" in redirect_uri else "?"
@@ -781,12 +865,8 @@ async def byok_token(
     if grant_type != "authorization_code":
         return _oauth_token_error("unsupported_grant_type")
 
-    record = _byok_auth_codes.get(code)
+    record = await _load_byok_auth_code(code)
     if record is None:
-        return _oauth_token_error("invalid_grant")
-
-    if time.time() > record["expires_at"]:
-        del _byok_auth_codes[code]
         return _oauth_token_error("invalid_grant")
 
     # PKCE verification
@@ -810,7 +890,10 @@ async def byok_token(
         return _oauth_token_error("invalid_grant")
 
     server_id: str = record["server_id"]
-    api_key_value: str = record["api_key"]
+    api_key_value: str = _decrypt_byok_api_key(record["api_key"])
+    if not api_key_value:
+        await _delete_byok_auth_code(code)
+        return _oauth_token_error("invalid_grant")
     # user_id is stamped by the authenticated /authorize POST. No client_id
     # fallback — that fallback was the credential-hijack primitive. The
     # token-endpoint client_id is informational per RFC 6749 and is not
@@ -828,7 +911,7 @@ async def byok_token(
         return _oauth_token_error("server_error", status=500)
 
     # Consume the code (one-time use)
-    del _byok_auth_codes[code]
+    await _delete_byok_auth_code(code)
 
     # Persist the BYOK credential
     if prisma_client is not None:

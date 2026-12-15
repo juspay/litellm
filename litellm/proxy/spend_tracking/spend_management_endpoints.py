@@ -1812,7 +1812,10 @@ async def ui_view_spend_logs(
             description="Filter logs by model ID (litellm model deployment id)",
         ),
     ] = None,
-    model_group: str | None = fastapi.Query(default=None, description="Filter logs by model group"),
+    model_group: Annotated[
+        list[str] | None,
+        fastapi.Query(description="Filter logs by model group (the model name the client requested)"),
+    ] = None,
     key_alias: Annotated[list[str] | None, fastapi.Query(description="Filter logs by key alias")] = None,
     end_user: Annotated[list[str] | None, fastapi.Query(description="Filter logs by end user")] = None,
     error_code: Annotated[
@@ -1930,8 +1933,9 @@ async def ui_view_spend_logs(
         if model_id_values is not None:
             where_conditions["model_id"] = list(model_id_values)
 
-        if model_group is not None:
-            where_conditions["model_group"] = [model_group]
+        model_group_values = _clean_filter_list(model_group)
+        if model_group_values is not None:
+            where_conditions["model_group"] = list(model_group_values)
 
         metadata_filters = []
         key_alias_values = _clean_filter_list(key_alias)
@@ -4898,8 +4902,13 @@ async def concurrent_request_rate_limit_hits(
           AND "startTime" <= $2::timestamptz
           AND api_key IN ({token_placeholders})
           AND (metadata::jsonb)->'error_information'->>'error_code' = '429'
-          AND (metadata::jsonb)->'error_information'->>'error_class' = 'HTTPException'
-          AND (metadata::jsonb)->'error_information'->>'error_message' LIKE '%Limit type: max_parallel_requests%'
+          AND (
+            (metadata::jsonb)->'error_information'->>'error_rate_limit_type' = 'concurrent_requests'
+            OR (
+              (metadata::jsonb)->'error_information'->>'error_class' = 'HTTPException'
+              AND (metadata::jsonb)->'error_information'->>'error_message' LIKE '%Limit type: max_parallel_requests%'
+            )
+          )
         """
         base_params: List[Any] = [start_dt.isoformat(), end_dt.isoformat(), *tokens]
 

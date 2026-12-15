@@ -699,12 +699,22 @@ class JWTHandler:
             elif isinstance(keys, list) and (keys[0].get("kid", None) == kid or kid is None):
                 public_key = keys[0]
         elif len(keys) > 1:
+            # The kid is attacker-controlled (from the unverified JWT header).
+            # With multiple keys it must be present and must match a key that
+            # carries a kid: silently defaulting to the first key would let a
+            # token without a kid be verified against whatever key happens to
+            # be first in the JWKS response.
+            if kid is None:
+                raise NoMatchingJWTPublicKeyError(
+                    "JWT header carries no kid and the JWKS response has multiple keys; "
+                    "cannot select a verification key"
+                )
             for key in keys:
                 if isinstance(key, dict):
                     key_kid = key.get("kid", None)
                 else:
                     key_kid = None
-                if kid is not None and isinstance(key, dict) and key_kid is not None and key_kid == kid:
+                if key_kid is not None and key_kid == kid:
                     public_key = key
 
         return public_key
@@ -750,8 +760,15 @@ class JWTHandler:
         verbose_proxy_logger.debug(f"Calling OIDC UserInfo endpoint: {self.litellm_jwtauth.oidc_userinfo_endpoint}")
 
         try:
-            # Call the UserInfo endpoint with the access token
-            response = await self.http_handler.get(
+            # Call the UserInfo endpoint with the access token. The endpoint
+            # comes from proxy config (writable via config-management), so it
+            # gets the same SSRF destination checks as every other
+            # config-influenced outbound fetch; the caller's bearer token must
+            # never be forwardable to an arbitrary host.
+            from litellm.litellm_core_utils.url_utils import async_safe_get
+
+            response = await async_safe_get(
+                client=self.http_handler,
                 url=self.litellm_jwtauth.oidc_userinfo_endpoint,
                 headers={
                     "Authorization": f"Bearer {token}",
@@ -834,29 +851,6 @@ class JWTHandler:
             "issuer": issuer,
             "options": options or None,
         }
-
-    def _get_configured_issuer(self, token: str) -> Optional[JWTIssuerConfig]:
-        litellm_jwtauth = getattr(self, "litellm_jwtauth", None)
-        if litellm_jwtauth is None:
-            return None
-
-        issuer_configs = litellm_jwtauth.issuers
-        if not issuer_configs:
-            return None
-
-        claims = self.get_unverified_claims(token=token)
-        if claims is None:
-            return None
-
-        issuer = claims.get("iss")
-        if not isinstance(issuer, str) or not issuer:
-            return None
-
-        for issuer_config in issuer_configs:
-            if issuer_config.issuer == issuer:
-                return issuer_config
-
-        return None
 
     def _get_jwks_url_for_issuer(self, issuer_config: JWTIssuerConfig) -> str:
         if issuer_config.jwks_url:
@@ -1057,14 +1051,6 @@ class JWTHandler:
                 )
                 return {k: v for k, v in payload.items() if k not in self.LITELLM_INTERNAL_CLAIMS}
             raise Exception("Invalid JWT Submitted")
-
-        issuer_config = self._get_configured_issuer(token=token)
-        if issuer_config is not None:
-            return await self._auth_jwt_with_issuer(
-                token=token,
-                issuer_config=issuer_config,
-                kid=kid,
-            )
 
         decode_kwargs = self._build_decode_kwargs()
 
