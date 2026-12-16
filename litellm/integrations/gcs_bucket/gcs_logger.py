@@ -1,0 +1,347 @@
+"""Request and response archive for the proxy.
+
+Writes one JSON object per request into a success bucket or a failure bucket.
+Object names are hive partitioned by date so BigQuery can load them as
+newline-delimited JSON with a `date` partition column.
+"""
+
+import json
+import os
+import time
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from typing import Final
+
+from typing_extensions import ReadOnly, TypedDict
+
+import litellm
+from litellm._logging import verbose_logger
+from litellm._uuid import uuid
+from litellm.integrations.custom_logger import CustomLogger
+from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
+from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, attribute_or_none, length_of
+
+_EMPTY: Final[Mapping[str, object]] = {}
+
+
+class UserBlock(TypedDict):
+    email: ReadOnly[object]
+    user_id: ReadOnly[object]
+    team_alias: ReadOnly[object]
+    department: ReadOnly[object]
+
+
+class TimingBlock(TypedDict):
+    start_time: ReadOnly[str]
+    end_time: ReadOnly[str]
+    duration_seconds: ReadOnly[float | None]
+    llm_api_duration_ms: ReadOnly[object]
+
+
+class RequestBlock(TypedDict):
+    messages_count: ReadOnly[int]
+    first_message: ReadOnly[str | None]
+    max_tokens: ReadOnly[object]
+    route: ReadOnly[object]
+
+
+class ErrorBlock(TypedDict):
+    type: ReadOnly[str]
+    message: ReadOnly[str]
+    exception: ReadOnly[str]
+    traceback: ReadOnly[str]
+
+
+class SuccessPayload(TypedDict):
+    correlation_id: ReadOnly[str]
+    timestamp: ReadOnly[float]
+    timestamp_iso: ReadOnly[str]
+    litellm_session_id: ReadOnly[str | None]
+    type: ReadOnly[str]
+    user: ReadOnly[UserBlock]
+    model: ReadOnly[Mapping[str, object]]
+    conversation: ReadOnly[Mapping[str, object]]
+    response: ReadOnly[Mapping[str, object]]
+    usage: ReadOnly[Mapping[str, object]]
+    cost: ReadOnly[object]
+    timing: ReadOnly[TimingBlock]
+    headers: ReadOnly[object]
+
+
+class ErrorPayload(TypedDict):
+    correlation_id: ReadOnly[str]
+    timestamp: ReadOnly[float]
+    timestamp_iso: ReadOnly[str]
+    litellm_session_id: ReadOnly[str | None]
+    type: ReadOnly[str]
+    user: ReadOnly[UserBlock]
+    model: ReadOnly[Mapping[str, object]]
+    request: ReadOnly[RequestBlock]
+    error: ReadOnly[ErrorBlock]
+    timing: ReadOnly[TimingBlock]
+
+
+def _duration_seconds(start_time: object, end_time: object) -> float | None:
+    if isinstance(start_time, datetime) and isinstance(end_time, datetime):
+        return (end_time - start_time).total_seconds()
+    if isinstance(start_time, (int, float)) and isinstance(end_time, (int, float)):
+        return float(end_time) - float(start_time)
+    return None
+
+
+def _session_id(
+    kwargs: Mapping[str, object],
+    litellm_params: Mapping[str, object],
+    metadata: Mapping[str, object],
+) -> str | None:
+    candidates: Final = (
+        litellm_params.get("litellm_session_id"),
+        metadata.get("session_id"),
+        kwargs.get("litellm_session_id"),
+    )
+    return next((str(candidate) for candidate in candidates if candidate), None)
+
+
+def _department(metadata: Mapping[str, object], default: str | None) -> object:
+    user_metadata: Final = as_str_mapping(metadata.get("user_api_key_metadata"))
+    if user_metadata is None:
+        return default
+    return user_metadata.get("department", default)
+
+
+def _user_block(metadata: Mapping[str, object], default_department: str | None) -> UserBlock:
+    return {
+        "email": metadata.get("user_api_key_user_email"),
+        "user_id": metadata.get("user_api_key_user_id"),
+        "team_alias": metadata.get("user_api_key_team_alias"),
+        "department": _department(metadata, default_department),
+    }
+
+
+def _timing_block(start_time: object, end_time: object, metadata: Mapping[str, object]) -> TimingBlock:
+    return {
+        "start_time": str(start_time),
+        "end_time": str(end_time),
+        "duration_seconds": _duration_seconds(start_time, end_time),
+        "llm_api_duration_ms": metadata.get("llm_api_duration_ms"),
+    }
+
+
+def _usage_block(response_obj: object) -> Mapping[str, object]:
+    usage: Final = attribute_or_none(response_obj, "usage")
+    if usage is None:
+        return _EMPTY
+    return {
+        "prompt_tokens": attribute_or_none(usage, "prompt_tokens"),
+        "completion_tokens": attribute_or_none(usage, "completion_tokens"),
+        "total_tokens": attribute_or_none(usage, "total_tokens"),
+    }
+
+
+def _following_choice(response_obj: object) -> object | None:
+    return next(iter(as_object_list(attribute_or_none(response_obj, "choices")) or ()), None)
+
+
+def _response_block(response_obj: object) -> Mapping[str, object]:
+    choice: Final = _following_choice(response_obj)
+    if choice is None:
+        return _EMPTY
+    message: Final = attribute_or_none(choice, "message")
+    return {
+        "finish_reason": attribute_or_none(choice, "finish_reason"),
+        "content": attribute_or_none(message, "content"),
+        "tool_calls": attribute_or_none(message, "tool_calls"),
+        "function_call": attribute_or_none(message, "function_call"),
+        "reasoning_content": attribute_or_none(message, "reasoning_content"),
+    }
+
+
+def _cost_of(response_obj: object) -> object:
+    try:
+        return litellm.completion_cost(completion_response=response_obj)
+    except Exception as e:  # noqa: BLE001  # pricing raises provider-specific errors, none may break the log
+        verbose_logger.debug("GCS logger could not price the response: %s", e)
+        return 0
+
+
+def _request_messages(kwargs: Mapping[str, object]) -> object:
+    return kwargs.get("input") or kwargs.get("messages") or ()
+
+
+def _conversation_block(kwargs: Mapping[str, object]) -> Mapping[str, object]:
+    return {
+        "messages": _request_messages(kwargs),
+        "temperature": kwargs.get("temperature"),
+        "max_tokens": kwargs.get("max_tokens"),
+        "top_p": kwargs.get("top_p"),
+        "frequency_penalty": kwargs.get("frequency_penalty"),
+        "presence_penalty": kwargs.get("presence_penalty"),
+        "tools": kwargs.get("tools"),
+        "tool_choice": kwargs.get("tool_choice"),
+    }
+
+
+def _first_message_excerpt(request: Mapping[str, object]) -> str | None:
+    first: Final = next(iter(as_object_list(_request_messages(request)) or ()), None)
+    message: Final = as_str_mapping(first)
+    content: Final = message.get("content") if message is not None else None
+    return content[:100] if isinstance(content, str) else None
+
+
+def _correlation_id(response_obj: object) -> str:
+    return str(attribute_or_none(response_obj, "id") or uuid.uuid4())
+
+
+def upload_object_name(log_type: str, correlation_id: str, now: datetime) -> str:
+    return f"{log_type}/date={now.strftime('%Y-%m-%d')}/{now.strftime('%H-%M-%S')}_{correlation_id}.json"
+
+
+def success_payload(
+    kwargs: Mapping[str, object],
+    response_obj: object,
+    start_time: object,
+    end_time: object,
+    now: datetime,
+) -> SuccessPayload:
+    litellm_params: Final = as_str_mapping(kwargs.get("litellm_params")) or _EMPTY
+    metadata: Final = (
+        as_str_mapping(litellm_params.get("metadata"))
+        or as_str_mapping(litellm_params.get("litellm_metadata"))
+        or _EMPTY
+    )
+    return {
+        "correlation_id": _correlation_id(response_obj),
+        "timestamp": time.time(),
+        "timestamp_iso": now.isoformat(),
+        "litellm_session_id": _session_id(kwargs, litellm_params, metadata),
+        "type": "SUCCESS",
+        "user": _user_block(metadata, default_department="unknown"),
+        "model": {
+            "requested": kwargs.get("model"),
+            "used": attribute_or_none(response_obj, "model"),
+            "deployment": metadata.get("deployment"),
+            "model_group": metadata.get("model_group"),
+            "mode": (as_str_mapping(metadata.get("model_info")) or _EMPTY).get("mode"),
+        },
+        "conversation": _conversation_block(kwargs),
+        "response": _response_block(response_obj),
+        "usage": _usage_block(response_obj),
+        "cost": _cost_of(response_obj),
+        "timing": _timing_block(start_time, end_time, metadata),
+        "headers": metadata.get("headers"),
+    }
+
+
+def error_payload(
+    kwargs: Mapping[str, object],
+    response_obj: object,
+    start_time: object,
+    end_time: object,
+    now: datetime,
+) -> ErrorPayload:
+    litellm_params: Final = as_str_mapping(kwargs.get("litellm_params")) or _EMPTY
+    metadata: Final = (
+        as_str_mapping(litellm_params.get("metadata"))
+        or as_str_mapping(litellm_params.get("litellm_metadata"))
+        or _EMPTY
+    )
+    return {
+        "correlation_id": _correlation_id(response_obj),
+        "timestamp": time.time(),
+        "timestamp_iso": now.isoformat(),
+        "litellm_session_id": _session_id(kwargs, litellm_params, metadata),
+        "type": "ERROR",
+        "user": _user_block(metadata, default_department=None),
+        "model": {
+            "requested": kwargs.get("model"),
+            "deployment": metadata.get("deployment"),
+            "model_group": metadata.get("model_group"),
+            "api_base": litellm_params.get("api_base"),
+            "provider": litellm_params.get("custom_llm_provider"),
+        },
+        "request": {
+            "messages_count": length_of(as_object_list(_request_messages(kwargs)) or ()),
+            "first_message": _first_message_excerpt(kwargs),
+            "max_tokens": kwargs.get("max_tokens"),
+            "route": metadata.get("user_api_key_request_route"),
+        },
+        "error": {
+            "type": type(response_obj).__name__,
+            "message": str(response_obj),
+            "exception": str(kwargs.get("exception", "")),
+            "traceback": str(kwargs.get("traceback_exception", "")),
+        },
+        "timing": _timing_block(start_time, end_time, metadata),
+    }
+
+
+class ProductionGCSLogger(CustomLogger):
+    def __init__(self) -> None:
+        super().__init__()
+        self.success_bucket_name = os.getenv("GCS_SUCCESS_BUCKET_NAME")
+        self.error_bucket_name = os.getenv("GCS_ERROR_BUCKET_NAME")
+        self.service_account_path = os.getenv("GCS_PATH_SERVICE_ACCOUNT")
+        self.gcs_base = GCSBucketBase(bucket_name=self.success_bucket_name)
+        if not self.success_bucket_name or not self.error_bucket_name:
+            verbose_logger.warning("GCS bucket names are not set, GCS logging is disabled")
+            return
+        verbose_logger.info("GCS logging enabled for %s and %s", self.success_bucket_name, self.error_bucket_name)
+
+    async def _upload(self, payload: Mapping[str, object], bucket_name: str, log_type: str, now: datetime) -> None:
+        headers: Final = await self.gcs_base.construct_request_headers(
+            service_account_json=self.service_account_path,
+            vertex_instance=None,
+        )
+        await self.gcs_base._log_json_data_on_gcs(  # pyright: ignore[reportPrivateUsage]  # GCSBucketBase exposes no single-object upload
+            headers=headers,
+            bucket_name=bucket_name,
+            object_name=upload_object_name(
+                log_type=log_type,
+                correlation_id=str(payload.get("correlation_id") or uuid.uuid4()),
+                now=now,
+            ),
+            logging_payload=json.dumps(payload, default=str),
+        )
+
+    async def async_log_success_event(
+        self,
+        kwargs: Mapping[str, object],
+        response_obj: object,
+        start_time: object,
+        end_time: object,
+    ) -> None:
+        if not self.success_bucket_name:
+            return
+        now: Final = datetime.now(timezone.utc)
+        try:
+            await self._upload(
+                payload=success_payload(kwargs, response_obj, start_time, end_time, now),
+                bucket_name=self.success_bucket_name,
+                log_type="success",
+                now=now,
+            )
+        except Exception as e:  # noqa: BLE001  # a logging callback must never fail the request it observes
+            verbose_logger.exception("GCS success log upload failed: %s", e)
+
+    async def async_log_failure_event(
+        self,
+        kwargs: Mapping[str, object],
+        response_obj: object,
+        start_time: object,
+        end_time: object,
+    ) -> None:
+        if not self.error_bucket_name:
+            return
+        now: Final = datetime.now(timezone.utc)
+        try:
+            await self._upload(
+                payload=error_payload(kwargs, response_obj, start_time, end_time, now),
+                bucket_name=self.error_bucket_name,
+                log_type="failure",
+                now=now,
+            )
+        except Exception as e:  # noqa: BLE001  # a logging callback must never fail the request it observes
+            verbose_logger.exception("GCS error log upload failed: %s", e)
+
+
+logger_instance: Final = ProductionGCSLogger()
