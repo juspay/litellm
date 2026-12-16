@@ -128,6 +128,23 @@ def _price_fields(row: Mapping[str, object]) -> Mapping[str, object]:
     return {field: value for field, value in row.items() if "cost" in field}
 
 
+def test_hosted_vllm_alias_rows_resolve_and_are_granted_with_their_provider(prices: dict) -> None:
+    """An alias is only usable if get_model_info finds it and a `hosted_vllm/*` grant lists it, so each row the
+    provider column claims is in both places and serves the prices it declares."""
+    rows: Final = {key: value for key, value in prices.items() if value.get("litellm_provider") == "hosted_vllm"}
+    assert rows, "no hosted_vllm rows in the cost map"
+
+    granted: Final = litellm.models_by_provider["hosted_vllm"]
+    assert set(rows) <= set(granted), sorted(set(rows) - set(granted))
+
+    for key, row in rows.items():
+        info = litellm.get_model_info(key, custom_llm_provider="hosted_vllm")
+        assert (info["max_input_tokens"], info["output_cost_per_token"]) == (
+            row["max_input_tokens"],
+            row["output_cost_per_token"],
+        ), key
+
+
 def test_bedrock_mantle_route_rows_price_like_their_bedrock_mantle_provider_rows(prices: dict) -> None:
     assert _mantle_route_rows_priced_apart_from_their_provider_row(prices) == ()
 

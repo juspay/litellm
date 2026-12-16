@@ -679,6 +679,7 @@ jina_ai_models: Set[str] = set()
 voyage_models: Set[str] = set()
 infinity_models: Set[str] = set()
 heroku_models: Set[str] = set()
+hosted_vllm_models: Set[str] = set()
 databricks_models: Set[str] = set()
 cloudflare_models: Set[str] = set()
 codestral_models: Set[str] = set()
@@ -894,6 +895,7 @@ def _provider_model_sets() -> Mapping[str, set[str]]:  # mutable-ok: live provid
             "elevenlabs": elevenlabs_models,
             "gradium": gradium_models,
             "heroku": heroku_models,
+            "hosted_vllm": hosted_vllm_models,
             "dashscope": dashscope_models,
             "qwencloud": qwencloud_models,
             "qwen_ai_platform": qwen_ai_platform_models,
@@ -1258,6 +1260,7 @@ def _build_models_by_provider() -> dict[str, Collection[str]]:
         "anthropic": anthropic_models,
         "replicate": replicate_models,
         "huggingface": huggingface_models,
+        "hosted_vllm": hosted_vllm_models,
         "together_ai": together_ai_models,
         "baseten": baseten_models,
         "openrouter": openrouter_models,
