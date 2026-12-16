@@ -2185,6 +2185,28 @@ async def test_client_anthropic_headers_never_reach_databricks_chat_completions(
     assert "anthropic-version" not in received[0].headers
 
 
+@pytest.mark.usefixtures("local_beta_headers_config")
+def test_prompt_caching_scope_beta_is_dropped_before_it_reaches_a_provider() -> None:
+    from litellm.litellm_core_utils.get_provider_specific_headers import ProviderSpecificHeaderUtils
+    from litellm.proxy.litellm_pre_call_utils import add_provider_specific_headers_to_request
+
+    data: Final[dict] = {"model": "anthropic/claude-sonnet-4-6"}  # mutable-ok: the function under test writes into it
+    add_provider_specific_headers_to_request(
+        data=data,
+        headers={
+            "anthropic-beta": "web-search-2025-03-05,prompt-caching-scope-2026-01-05",
+            "anthropic-version": "2023-06-01",
+        },
+    )
+
+    forwarded: Final = data["provider_specific_header"]
+    for provider in ("anthropic", "vertex_ai", "bedrock"):
+        headers = ProviderSpecificHeaderUtils.get_provider_specific_headers(
+            provider_specific_header=forwarded, custom_llm_provider=provider
+        )
+        assert headers.get("anthropic-beta") == "web-search-2025-03-05", (provider, headers)
+
+
 def test_provider_specific_header_multi_provider():
     """Test that provider_specific_header supports multiple providers for Anthropic headers."""
     from litellm.proxy.litellm_pre_call_utils import (

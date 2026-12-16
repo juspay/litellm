@@ -18,6 +18,7 @@ from litellm.anthropic_beta_headers_manager import (
     get_unsupported_headers,
     has_beta_headers_config,
     is_beta_header_supported_by_bundled_config,
+    is_blocked_anthropic_beta_header,
 )
 from litellm.constants import ANTHROPIC_BILLING_METADATA_PREFIX
 from litellm.exceptions import AuthenticationError, UnsupportedParamsError
@@ -106,6 +107,14 @@ DROP_UNFITTING_REASONING_EFFORT_WARNING: Final = (
 
 def messages_carry_output_config(messages: Sequence[object]) -> bool:
     return any(isinstance(message, Mapping) and "output_config" in message for message in messages)
+
+
+def _forwardable_betas(value: str) -> tuple[str, ...]:
+    return tuple(
+        piece
+        for piece in (raw.strip() for raw in value.split(","))
+        if piece and not is_blocked_anthropic_beta_header(piece)
+    )
 
 
 _messages_carry_output_config = messages_carry_output_config
@@ -950,11 +959,10 @@ class AnthropicMessagesConfig(BaseAnthropicMessagesConfig):
         )
 
         existing_beta: Final = tuple(
-            piece.strip()
+            piece
             for key, value in headers.items()
             if key.lower() == "anthropic-beta"
-            for piece in value.split(",")
-            if piece.strip()
+            for piece in _forwardable_betas(value)
         )
         beta_values.update(existing_beta)
 
@@ -1013,8 +1021,6 @@ class AnthropicMessagesConfig(BaseAnthropicMessagesConfig):
             else all_beta_values
         )
 
-        if not all_beta_values:
-            return headers
         merged: Final = {key: value for key, value in headers.items() if key.lower() != "anthropic-beta"}
         if forwarded_beta_values:
             merged["anthropic-beta"] = ",".join(sorted(forwarded_beta_values))

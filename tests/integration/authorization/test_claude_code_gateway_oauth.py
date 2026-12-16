@@ -35,7 +35,7 @@ _USER_EMAIL: Final = "gateway-sso-user@example.com"
 _BACKEND: Final = "claude-sonnet-4-6"
 _API_KEY: Final = "synthetic-anthropic-key"
 _EXPECTED_BETA: Final = ",".join(
-    sorted(set((*cc.CLI_BETA.split(","), "context-management-2025-06-27", "prompt-caching-scope-2026-01-05")))
+    sorted(beta for beta in cc.CLI_BETA.split(",") if not beta.startswith("prompt-caching-scope-"))
 )
 _JSON_OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 _MESSAGE: Final = TypeAdapter(Message)

@@ -640,16 +640,16 @@ async def test_vertex_ai_anthropic_prompt_caching_does_not_add_beta_header(
     assert "anthropic_beta" not in json.loads(request.content)
 
 
-def test_vertex_ai_partner_models_anthropic_forwards_prompt_caching_scope_beta_header(
+def test_vertex_ai_partner_models_anthropic_drops_the_prompt_caching_scope_beta_header(
     local_beta_headers_config: None,
 ) -> None:
-    """A live Vertex rawPredict probe on 2026-10-28 accepted prompt-caching-scope-2026-01-05, so it goes upstream
-    while a beta missing from the vertex_ai column is still dropped."""
+    """Claude Code sends prompt-caching-scope-* to every upstream, and this fork drops it before the
+    provider allowlist runs, so Vertex gets the betas it accepts and nothing it refuses."""
     headers: Final = update_headers_with_filtered_beta(
         {"anthropic-beta": "other-feature,prompt-caching-scope-2026-01-05,web-search-2025-03-05"}, "vertex_ai"
     )
 
-    assert headers == {"anthropic-beta": "prompt-caching-scope-2026-01-05,web-search-2025-03-05"}
+    assert headers == {"anthropic-beta": "web-search-2025-03-05"}
 
 
 def test_vertex_ai_anthropic_output_config_effort_only_forwarded():

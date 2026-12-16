@@ -53,6 +53,13 @@ BetaPlacement: TypeAlias = Literal["header", "body"]
 _HEADER_ONLY_COLUMN_SUFFIX: Final = "_header_only"
 _HeadersT = TypeVar("_HeadersT", bound=MutableMapping[str, str])
 
+# Claude Code sends this beta to every upstream it is pointed at, and the ones that do not serve it reject the call
+BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES: Final = ("prompt-caching-scope-",)
+
+
+def is_blocked_anthropic_beta_header(header: str) -> bool:
+    return header.startswith(BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES)
+
 
 class GetAnthropicBetaHeadersConfig:
     """
@@ -324,6 +331,10 @@ def filter_and_transform_beta_headers(
 
     for header in beta_headers:
         header = header.strip()
+
+        if is_blocked_anthropic_beta_header(header):
+            verbose_logger.debug("Dropping blocked beta header '%s' for provider '%s'", header, provider)
+            continue
 
         # Check if header is in the mapping
         if header not in provider_mapping:

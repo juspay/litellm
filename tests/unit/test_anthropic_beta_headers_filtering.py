@@ -20,6 +20,7 @@ from anthropic.types.anthropic_beta_param import AnthropicBetaParam
 import litellm
 from litellm import anthropic_beta_headers_manager
 from litellm.anthropic_beta_headers_manager import (
+    BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES,
     GetAnthropicBetaHeadersConfig,
     filter_and_transform_beta_headers,
     get_beta_headers_config,
@@ -27,6 +28,8 @@ from litellm.anthropic_beta_headers_manager import (
     update_headers_with_filtered_beta,
     update_request_with_filtered_beta,
 )
+
+BLOCKED_BETA_PREFIXES: Final = BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES
 
 
 def _literal_strings(annotation: object) -> frozenset[str]:
@@ -65,10 +68,12 @@ class TestAnthropicBetaHeadersFiltering:
         return {**self.config.get(provider, {}), **self.config.get(f"{provider}_header_only", {})}
 
     def get_supported_headers(self, provider: str) -> List[str]:
-        """Get headers with non-null values for a provider."""
+        """Get headers with non-null values for a provider, minus the ones no provider may receive."""
         provider_config = self.get_header_column(provider)
         return [
-            header for header, value in provider_config.items() if value is not None
+            header
+            for header, value in provider_config.items()
+            if value is not None and not header.startswith(BLOCKED_BETA_PREFIXES)
         ]
 
     def get_unsupported_headers(self, provider: str) -> List[str]:
@@ -428,7 +433,6 @@ class TestAnthropicBetaHeadersFiltering:
         [
             "compact-2026-09-04",
             "inline-tools-2026-09-15",
-            "prompt-caching-scope-2026-01-05",
             "redact-thinking-2026-02-12",
         ],
     )
@@ -443,6 +447,19 @@ class TestAnthropicBetaHeadersFiltering:
 
         assert set(headers["anthropic-beta"].split(",")) == {beta, "context-1m-2025-08-07"}
         assert body["anthropic_beta"] == ["context-1m-2025-08-07"]
+
+    def test_prompt_caching_scope_beta_never_reaches_a_provider(self) -> None:
+        blocked: Final = "prompt-caching-scope-2026-01-05"
+
+        for provider in ("anthropic", "azure_ai", "vertex_ai", "bedrock", "bedrock_converse", "databricks"):
+            headers, body = update_request_with_filtered_beta(
+                headers={"anthropic-beta": f"{blocked},web-search-2025-03-05"},
+                request_data={"anthropic_beta": [blocked, "web-search-2025-03-05"]},
+                provider=provider,
+            )
+
+            assert blocked not in headers.get("anthropic-beta", "").split(","), provider
+            assert blocked not in body.get("anthropic_beta", []), provider
 
     def test_header_only_betas_stay_out_of_the_provider_columns_older_proxies_read(self) -> None:
         """Proxies released before header-only columns existed fetch this map from main, read only the

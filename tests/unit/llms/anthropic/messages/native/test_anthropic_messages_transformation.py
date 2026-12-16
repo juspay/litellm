@@ -999,3 +999,27 @@ def test_an_anthropic_base_from_the_environment_keeps_the_anthropic_version_2026
     )
 
     assert request.keys().isdisjoint(_SAMPLING_PARAMS)
+
+
+def test_the_prompt_caching_scope_beta_never_reaches_native_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The native route re-emits the caller's betas, so it needs the same block the shared filter applies."""
+    monkeypatch.setenv("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS", "True")
+    anthropic_beta_headers_manager._BETA_HEADERS_CONFIG = None
+
+    headers: Final = AnthropicMessagesConfig()._update_headers_with_anthropic_beta(
+        headers={"anthropic-beta": "web-search-2025-03-05,prompt-caching-scope-2026-01-05"},
+        optional_params={},
+        messages=[],
+    )
+
+    assert headers["anthropic-beta"] == "web-search-2025-03-05"
+
+
+def test_a_request_carrying_only_the_blocked_beta_sends_no_anthropic_beta_header() -> None:
+    headers: Final = AnthropicMessagesConfig()._update_headers_with_anthropic_beta(
+        headers={"anthropic-beta": "prompt-caching-scope-2026-01-05"},
+        optional_params={},
+        messages=[],
+    )
+
+    assert "anthropic-beta" not in headers

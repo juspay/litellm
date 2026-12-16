@@ -5030,6 +5030,18 @@ def forwarded_client_headers_stamp(
     return ForwardedClientHeaders.of(forwarded, model_group_scoped=not forwarded_globally).model_dump()
 
 
+def _without_blocked_anthropic_betas(header: str, value: str) -> str:
+    from litellm.anthropic_beta_headers_manager import BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES
+
+    if header.lower() != "anthropic-beta":
+        return value
+    return ",".join(
+        piece
+        for piece in (raw.strip() for raw in value.split(","))
+        if piece and not piece.startswith(BLOCKED_ANTHROPIC_BETA_HEADER_PREFIXES)
+    )
+
+
 def add_provider_specific_headers_to_request(
     data: dict[str, object],
     headers: Mapping[str, str],
@@ -5037,7 +5049,11 @@ def add_provider_specific_headers_to_request(
     from litellm.llms.anthropic.common_utils import anthropic_oauth_token_from_header, is_anthropic_oauth_key
     from litellm.llms.chatgpt.common_utils import select_chatgpt_client_credential_headers
 
-    anthropic_api_headers: Final = {header: headers[header] for header in ANTHROPIC_API_HEADERS if header in headers}
+    anthropic_api_headers: Final = {
+        header: forwardable
+        for header in ANTHROPIC_API_HEADERS
+        if header in headers and (forwardable := _without_blocked_anthropic_betas(header, headers[header]))
+    }
     anthropic_oauth_credential_headers: Final = {
         header: value
         for header, value in headers.items()
