@@ -285,3 +285,33 @@ async def test_call_with_db_reconnect_retry_default_covers_every_transport_error
     assert await call_with_db_reconnect_retry(client, _factory, reason="default_wide") == "ok"
     assert attempts == 2
     client.attempt_db_reconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prisma_client_auth_reconnect_default_gives_a_read_time_to_recover(monkeypatch):
+    """The auth reconnect timeout is the whole budget for one reconnect-and-retry.
+
+    It used to default to 2 seconds while the watchdog reconnect defaulted to 30, so a
+    read that hit a slow engine restart gave up while the same outage recovered fine on
+    the watchdog path. Any nonzero floor passes the slow-recovery assertion below; the
+    point is that the default is large enough to span an engine restart.
+    """
+    from litellm.proxy.utils import PrismaClient
+
+    monkeypatch.delenv("PRISMA_AUTH_RECONNECT_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr("litellm.proxy.utils.resolve_database_token_auth", lambda: None)
+
+    client = PrismaClient(database_url="postgresql://unused", proxy_logging_obj=MagicMock())
+    assert client._db_auth_reconnect_timeout_seconds >= 10.0
+
+    client.attempt_db_reconnect = AsyncMock(return_value=True)
+    invocations = []
+
+    async def _factory():
+        invocations.append(None)
+        if len(invocations) == 1:
+            raise httpx.ReadError("transport blip")
+        return "recovered"
+
+    assert await call_with_db_reconnect_retry(client, _factory, reason="auth_default_budget") == "recovered"
+    assert client.attempt_db_reconnect.await_args.kwargs["timeout_seconds"] == client._db_auth_reconnect_timeout_seconds
