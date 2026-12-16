@@ -5,8 +5,10 @@ Regression test for KeyError: 'call_type' when async_log_success_event
 is called without call_type in kwargs (e.g. from batch polling callbacks).
 """
 
+import json
+
 import pytest
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 from unittest.mock import AsyncMock, patch
 
@@ -367,3 +369,74 @@ async def test_generic_otel_logger_receives_service_event_once_beside_langfuse_o
     assert len(service_spans) == 1
     assert service_spans[0].attributes.get("call_type") == "success"
     assert langfuse_exporter.get_finished_spans() == ()
+
+
+def _stdout_entries(out: str) -> tuple[dict[str, object], ...]:
+    return tuple(json.loads(line) for line in out.splitlines())
+
+
+def _without_timestamp(entry: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in entry.items() if key != "timestamp"}
+
+
+@pytest.mark.asyncio
+async def test_service_success_writes_one_gcp_structured_entry_to_stdout(monkeypatch, capsys):
+    monkeypatch.setattr(litellm, "service_callback", [])
+
+    await ServiceLogging().async_service_success_hook(
+        service=ServiceTypes.RESET_BUDGET_JOB,
+        call_type="reset_budget_job",
+        duration=1.5,
+        event_metadata={"keys_reset": 3},
+    )
+
+    (entry,) = _stdout_entries(capsys.readouterr().out)
+    assert _without_timestamp(entry) == {
+        "severity": "INFO",
+        "message": "Service success: reset_budget_job - reset_budget_job",
+        "logType": "service_log",
+        "component": "litellm_service",
+        "service": "reset_budget_job",
+        "callType": "reset_budget_job",
+        "durationSeconds": 1.5,
+        "eventMetadata": {"keys_reset": 3},
+    }
+    assert datetime.fromisoformat(str(entry["timestamp"])).utcoffset() == timedelta(0)
+
+
+@pytest.mark.asyncio
+async def test_service_failure_writes_an_error_entry_carrying_the_exception_message(monkeypatch, capsys):
+    monkeypatch.setattr(litellm, "service_callback", [])
+
+    await ServiceLogging().async_service_failure_hook(
+        service=ServiceTypes.REDIS,
+        duration=0.25,
+        error=ConnectionError("connection refused"),
+        call_type="async_get_cache",
+    )
+
+    (entry,) = _stdout_entries(capsys.readouterr().out)
+    assert _without_timestamp(entry) == {
+        "severity": "ERROR",
+        "message": "Service failure: redis - async_get_cache - connection refused",
+        "logType": "service_log",
+        "component": "litellm_service",
+        "service": "redis",
+        "callType": "async_get_cache",
+        "durationSeconds": 0.25,
+        "error": "connection refused",
+    }
+
+
+@pytest.mark.asyncio
+async def test_unserializable_event_metadata_is_dropped_without_failing_the_service_call(monkeypatch, capsys):
+    monkeypatch.setattr(litellm, "service_callback", [])
+
+    await ServiceLogging().async_service_success_hook(
+        service=ServiceTypes.DB,
+        call_type="reset_budget_for_keys",
+        duration=0.1,
+        event_metadata={("not", "a", "json", "key"): 1},  # pyright: ignore[reportArgumentType]  # the tuple key is the unserializable value under test
+    )
+
+    assert capsys.readouterr().out == ""

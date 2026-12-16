@@ -1,6 +1,8 @@
 import asyncio
-from collections.abc import Callable, Coroutine
-from datetime import datetime, timedelta
+import json
+import sys
+from collections.abc import Callable, Coroutine, Mapping
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import litellm
@@ -35,7 +37,7 @@ class _ServiceSpanLogger(Protocol):
         parent_otel_span: Span | None = None,
         start_time: datetime | float | None = None,
         end_time: datetime | float | None = None,
-        event_metadata: dict | None = None,
+        event_metadata: dict[str, object] | None = None,  # mutable-ok: the OTel loggers and ServiceLogging hook take a dict
     ) -> None: ...
 
     async def async_service_failure_hook(
@@ -45,7 +47,7 @@ class _ServiceSpanLogger(Protocol):
         parent_otel_span: Span | None = None,
         start_time: datetime | float | None = None,
         end_time: datetime | float | None = None,
-        event_metadata: dict | None = None,
+        event_metadata: dict[str, object] | None = None,  # mutable-ok: the OTel loggers and ServiceLogging hook take a dict
     ) -> None: ...
 
 
@@ -63,6 +65,60 @@ def _get_otel_v2_class() -> type[_ServiceSpanLogger] | None:
         return OpenTelemetryV2
     except Exception:
         return None
+
+
+def service_event_log_line(
+    service: ServiceTypes,
+    call_type: str,
+    duration: float,
+    timestamp: datetime,
+    event_metadata: Mapping[str, object] | None,
+    error: str | None,
+) -> str:
+    """One GCP Cloud Logging structured entry. ``error`` is None for a success and the
+    failure's message otherwise, so an empty message still logs as a failure."""
+    outcome: Final = (
+        ("INFO", f"Service success: {service.value} - {call_type}")
+        if error is None
+        else ("ERROR", f"Service failure: {service.value} - {call_type} - {error}")
+    )
+    return json.dumps(
+        {
+            "severity": outcome[0],
+            "message": outcome[1],
+            "timestamp": timestamp.isoformat(),
+            "logType": "service_log",
+            "component": "litellm_service",
+            "service": service.value,
+            "callType": call_type,
+            "durationSeconds": duration,
+            **({"eventMetadata": event_metadata} if event_metadata else {}),
+            **({"error": error} if error else {}),
+        },
+        default=str,
+    )
+
+
+def _write_service_event_log(
+    service: ServiceTypes,
+    call_type: str,
+    duration: float,
+    event_metadata: Mapping[str, object] | None,
+    error: str | None,
+) -> None:
+    try:
+        line: Final = service_event_log_line(
+            service=service,
+            call_type=call_type,
+            duration=duration,
+            timestamp=datetime.now(timezone.utc),
+            event_metadata=event_metadata,
+            error=error,
+        )
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+    except (TypeError, ValueError, OSError) as e:
+        verbose_logger.debug("Error logging service event to stdout: %s", e)
 
 
 class ServiceLogging(CustomLogger):
@@ -224,7 +280,7 @@ class ServiceLogging(CustomLogger):
         parent_otel_span: Span | None = None,
         start_time: datetime | float | None = None,
         end_time: datetime | float | None = None,
-        event_metadata: dict | None = None,
+        event_metadata: Mapping[str, object] | None = None,
         caller: str | None = None,
     ):
         """
@@ -241,7 +297,7 @@ class ServiceLogging(CustomLogger):
             call_type=call_type,
             caller=caller,
             target=current_service_target() if service == ServiceTypes.REDIS else None,
-            event_metadata=event_metadata,
+            event_metadata=dict(event_metadata) if event_metadata is not None else None,
         )
 
         # OTel loggers already fired this event. ``service_callback`` can hold more
@@ -278,8 +334,16 @@ class ServiceLogging(CustomLogger):
                         parent_otel_span=parent_otel_span,
                         start_time=start_time,
                         end_time=end_time,
-                        event_metadata=event_metadata,
+                        event_metadata=dict(event_metadata) if event_metadata is not None else None,
                     )
+
+        _write_service_event_log(
+            service=service,
+            call_type=call_type,
+            duration=duration,
+            event_metadata=event_metadata,
+            error=None,
+        )
 
     async def init_prometheus_services_logger_if_none(self):
         """
@@ -325,7 +389,7 @@ class ServiceLogging(CustomLogger):
         parent_otel_span: Span | None = None,
         start_time: datetime | float | None = None,
         end_time: float | datetime | None = None,
-        event_metadata: dict | None = None,
+        event_metadata: Mapping[str, object] | None = None,
         caller: str | None = None,
     ):
         """
@@ -348,7 +412,7 @@ class ServiceLogging(CustomLogger):
             call_type=call_type,
             caller=caller,
             target=current_service_target() if service == ServiceTypes.REDIS else None,
-            event_metadata=event_metadata,
+            event_metadata=dict(event_metadata) if event_metadata is not None else None,
         )
 
         # Dedupe OTel loggers per event — see ``async_service_success_hook`` for why
@@ -387,8 +451,16 @@ class ServiceLogging(CustomLogger):
                         parent_otel_span=parent_otel_span,
                         start_time=start_time,
                         end_time=end_time,
-                        event_metadata=event_metadata,
+                        event_metadata=dict(event_metadata) if event_metadata is not None else None,
                     )
+
+        _write_service_event_log(
+            service=service,
+            call_type=call_type,
+            duration=duration,
+            event_metadata=event_metadata,
+            error=error_message,
+        )
 
     async def async_post_call_failure_hook(
         self,

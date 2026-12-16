@@ -68,13 +68,13 @@ async def test_updates_across_tables_share_one_batch_and_commit_once():
         ("tok-1", "2026-08-03T12:00:00.000000", "1.5", None),
         ("user-1", "2026-08-03T12:00:00.000000", "2.5", None),
     ]
-    assert [call for call in batch.calls if call[0] != "execute_raw"] == [
-        (
-            "litellm_teamtable.update_many",
-            {"team_id": "team-1", "budget_reset_at": None},
-            {"spend": {"decrement": 0.0}, "budget_reset_at": None},
-        ),
-    ]
+    fallback_calls = [call for call in batch.calls if call[0] != "execute_raw"]
+    assert [call[0] for call in fallback_calls] == ["litellm_teamtable.update_many"]
+    _, where, data = fallback_calls[0]
+    assert where == {"team_id": "team-1", "budget_reset_at": None}
+    assert data["spend"] == {"decrement": 0.0}
+    assert data["budget_reset_at"] is None
+    assert isinstance(data["updated_at"], datetime)
 
 
 async def test_raising_inside_block_skips_commit():

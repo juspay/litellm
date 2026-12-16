@@ -538,14 +538,12 @@ def test_write_key_reset_updates_skips_none_token_and_still_writes_the_rest(rese
         )
     )
 
-    assert _batch_writes(mock_prisma_client, "key") == [
-        {
-            "table": "key",
-            "op": "update_many",
-            "where": {"token": "tok-ok", "budget_reset_at": reset_at},
-            "data": {"spend": {"decrement": 0.0}, "budget_reset_at": reset_at},
-        }
-    ]
+    writes: Final = _batch_writes(mock_prisma_client, "key")
+    assert [write["where"]["token"] for write in writes] == ["tok-ok"]
+    assert writes[0]["where"]["budget_reset_at"] == reset_at
+    assert writes[0]["data"]["spend"] == {"decrement": 0.0}
+    assert writes[0]["data"]["budget_reset_at"] == reset_at
+    assert writes[0]["data"]["updated_at"] is not None
 
 
 def test_reset_budget_for_key(reset_budget_job, mock_prisma_client):
@@ -6441,3 +6439,23 @@ async def test_existing_daily_budgets_stay_on_local_midnight_after_fall_back(dur
         assert scalar.budget_reset_at.astimezone(timezone.utc) == expected
         assert datetime.fromisoformat(str(changed["reset_at"])) == expected
         assert get_budget_window_start(changed, settings) == boundary
+
+
+
+@pytest.mark.asyncio
+async def test_a_budget_reset_stamps_updated_at_on_the_row_it_zeroes() -> None:
+    """A reset that leaves updated_at alone makes the row look untouched to anything
+    reading or auditing by it, so the stamp moves with the spend and the window."""
+    settings: Final = BudgetResetSettings()
+    now: Final = datetime(2026, 6, 15, 10, 30, tzinfo=timezone.utc)
+    stale: Final = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    key: Final = LiteLLM_VerificationToken(
+        token="tok-1", spend=10.0, max_budget=10.0, budget_duration="30d", budget_reset_at=stale,
+        updated_at=stale,
+    )
+
+    reset: Final = await ResetBudgetJob._reset_budget_for_key(key, now, settings)
+
+    assert reset is not None
+    assert reset.updated_at == now
+    assert reset.spend == 0.0

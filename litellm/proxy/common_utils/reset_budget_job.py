@@ -2285,6 +2285,8 @@ class ResetBudgetJob:
                     now=current_time,
                     previous_reset=item.budget_reset_at,
                 )
+            if hasattr(item, "updated_at"):
+                item.updated_at = current_time  # rebind-ok: this function's contract is the in-place row reset its callers write back
             return item
         except Exception as e:
             verbose_proxy_logger.exception("Error resetting budget for %s: %s. Item: %s", item_type, e, item)

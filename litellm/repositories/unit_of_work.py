@@ -25,9 +25,11 @@ from typing import Final, Literal, Protocol, TypeAlias, runtime_checkable
 from litellm.repositories.prisma_protocols import BatchTable, PrismaBatch
 
 
-def _spend_reset_data(budget_reset_at: datetime | None, spend_decrement: float) -> Mapping[str, object]:
+def _spend_reset_data(
+    budget_reset_at: datetime | None, spend_decrement: float, updated_at: datetime
+) -> Mapping[str, object]:
     spend: Final[object] = {"decrement": spend_decrement}
-    return {"spend": spend, "budget_reset_at": budget_reset_at}
+    return {"spend": spend, "budget_reset_at": budget_reset_at, "updated_at": updated_at}
 
 
 _SPEND_RESET_SET: Final = (
@@ -134,7 +136,7 @@ class KeySpendResetWrites:
             return
         self.table.update_many(
             where={"token": token, "budget_reset_at": expected_reset_at},
-            data=_spend_reset_data(budget_reset_at, spend_decrement),
+            data=_spend_reset_data(budget_reset_at, spend_decrement, datetime.now(timezone.utc)),
         )
 
 
@@ -182,7 +184,7 @@ class UserSpendResetWrites:
             return
         self.table.update_many(
             where={"user_id": user_id, "budget_reset_at": expected_reset_at},
-            data=_spend_reset_data(budget_reset_at, spend_decrement),
+            data=_spend_reset_data(budget_reset_at, spend_decrement, datetime.now(timezone.utc)),
         )
 
 
@@ -211,7 +213,7 @@ class TeamSpendResetWrites:
             return
         self.table.update_many(
             where={"team_id": team_id, "budget_reset_at": expected_reset_at},
-            data=_spend_reset_data(budget_reset_at, spend_decrement),
+            data=_spend_reset_data(budget_reset_at, spend_decrement, datetime.now(timezone.utc)),
         )
 
 
