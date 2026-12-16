@@ -710,9 +710,7 @@ def _infra_params(response_body: dict) -> dict:
     "role",
     [LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY],
 )
-def test_v2_model_info_admin_sees_infra_metadata(
-    client, auth_as, infra_router, mock_prisma, monkeypatch, role
-):
+def test_v2_model_info_admin_sees_infra_metadata(client, auth_as, infra_router, mock_prisma, monkeypatch, role):
     """Admin and view-only-admin callers receive infra topology fields;
     credentials stay dropped and URL fields stay scrubbed."""
     monkeypatch.setattr(proxy_server, "prisma_client", mock_prisma)
@@ -729,9 +727,7 @@ def test_v2_model_info_admin_sees_infra_metadata(
     assert "api_key" not in params
 
 
-def test_v2_model_info_non_admin_never_gets_infra_metadata(
-    client, auth_as, infra_router, mock_prisma, monkeypatch
-):
+def test_v2_model_info_non_admin_never_gets_infra_metadata(client, auth_as, infra_router, mock_prisma, monkeypatch):
     """A non-admin caller gets no infra fields regardless of environment."""
     from litellm.proxy._types import LitellmUserRoles
 
@@ -772,17 +768,17 @@ def test_v2_model_info_admin_sees_infra_metadata_scrubbed_of_url_credentials(
     assert "api-version=2024-02" in api_base
 
 
+@pytest.mark.parametrize(
+    "role",
+    [LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY],
+)
 @pytest.mark.parametrize("path", ["/v1/model/info", "/model/info"])
-def test_v1_model_info_admin_sees_infra_metadata(
-    client, auth_as, infra_router, mock_prisma, monkeypatch, path
-):
+def test_v1_model_info_admin_sees_infra_metadata(client, auth_as, infra_router, mock_prisma, monkeypatch, path, role):
     """/v1/model/info full listing honors the same admin-role gate."""
-    from litellm.proxy._types import LitellmUserRoles
-
     monkeypatch.setattr(proxy_server, "prisma_client", mock_prisma)
     mock_prisma.db.litellm_usertable.find_unique.return_value = None
 
-    with auth_as(role=LitellmUserRoles.PROXY_ADMIN):
+    with auth_as(role=role):
         response = client.get(path)
 
     assert response.status_code == 200
@@ -793,9 +789,7 @@ def test_v1_model_info_admin_sees_infra_metadata(
 
 
 @pytest.mark.parametrize("path", ["/v1/model/info", "/model/info"])
-def test_v1_model_info_id_lookup_honors_infra_gate(
-    client, auth_as, infra_router, mock_prisma, monkeypatch, path
-):
+def test_v1_model_info_id_lookup_honors_infra_gate(client, auth_as, infra_router, mock_prisma, monkeypatch, path):
     """The litellm_model_id lookup branch honors the same admin-role gate as
     the listings, so it cannot be used to serve infra fields to a non-admin."""
     from litellm.proxy._types import LitellmUserRoles
@@ -807,7 +801,7 @@ def test_v1_model_info_id_lookup_honors_infra_gate(
     deployment.model_dump = MagicMock(return_value=copy.deepcopy(_INFRA_ROW))
     infra_router.get_deployment = MagicMock(return_value=deployment)
 
-    with auth_as(role=LitellmUserRoles.PROXY_ADMIN):
+    with auth_as(role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY):
         response = client.get(path, params={"litellm_model_id": "infra-id"})
     assert response.status_code == 200
     params = _infra_params(response.json())

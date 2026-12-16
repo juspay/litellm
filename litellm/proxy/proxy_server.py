@@ -11880,12 +11880,14 @@ def _caller_gets_infra_metadata(user_api_key_dict: UserAPIKeyAuth) -> bool:
     """Whether the caller may receive infra topology fields (api_base, cloud
     role/project ids, bucket names) in a model/info payload.
 
-    Requires the full proxy-admin role. PROXY_ADMIN_VIEW_ONLY is a strictly
-    reduced-privilege role and is deliberately excluded: infra topology
-    (internal endpoint URLs, cloud identifiers) is treated as sensitive
-    beyond its read-only scope.
+    Requires a proxy-admin role. URL-valued fields are scrubbed of embedded
+    credentials before returning, so the topology is shareable without the
+    secrets that may be riding inside it.
     """
-    return user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
+    return user_api_key_dict.user_role in (
+        LitellmUserRoles.PROXY_ADMIN,
+        LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
+    )
 
 
 async def _caller_can_see_deployment(
