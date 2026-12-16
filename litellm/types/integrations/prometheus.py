@@ -8,6 +8,7 @@ from typing import Any, ClassVar, Final, Literal, cast
 from pydantic import TypeAdapter
 
 _METRIC_LABELS: Final = TypeAdapter(Sequence[object])
+_INFRA_METRIC_LABELS: Final = TypeAdapter(Sequence[str])
 
 
 def sanitize_prometheus_label_name(label: str) -> str:
@@ -239,6 +240,9 @@ class UserAPIKeyLabelNames(Enum):
     MCP_SERVER_NAME = "mcp_server_name"
     SERVICE_TIER = "service_tier"
     INPUT_SEQUENCE_LENGTH = "input_sequence_length"
+    POOL_NAME = "pool_name"
+    POOL_TYPE = "pool_type"
+    POD_WORKER = "pod_worker"
 
 
 DEFINED_PROMETHEUS_METRICS = Literal[
@@ -305,6 +309,9 @@ DEFINED_PROMETHEUS_METRICS = Literal[
     "litellm_cache_hits_metric",
     "litellm_cache_misses_metric",
     "litellm_cached_tokens_metric",
+    # Redis pool metrics
+    "litellm_redis_pool_active_connections",
+    "litellm_redis_pool_max_connections",
     # Provider prompt-caching metrics (e.g. OpenAI/Anthropic/Bedrock/Gemini)
     "litellm_provider_cache_read_input_tokens_metric",
     "litellm_provider_cache_creation_input_tokens_metric",
@@ -348,6 +355,13 @@ PROMETHEUS_DEPLOYMENT_AND_LATENCY_CALLER_IDENTITY_METRICS: Final[frozenset[str]]
         "litellm_request_queue_time_seconds",
         "litellm_overhead_latency_metric",
         "litellm_deployment_latency_per_output_token",
+    }
+)
+
+PROMETHEUS_INFRA_METRICS: Final[frozenset[str]] = frozenset(
+    {
+        "litellm_redis_pool_active_connections",
+        "litellm_redis_pool_max_connections",
     }
 )
 
@@ -933,6 +947,15 @@ class PrometheusMetricLabels:
     litellm_cache_misses_metric = _cache_metric_labels
     litellm_cached_tokens_metric = _cache_metric_labels
 
+    _redis_pool_metric_labels: ClassVar[tuple[str, ...]] = (
+        UserAPIKeyLabelNames.POOL_NAME.value,
+        UserAPIKeyLabelNames.POOL_TYPE.value,
+        UserAPIKeyLabelNames.POD_WORKER.value,
+    )
+
+    litellm_redis_pool_active_connections = _redis_pool_metric_labels
+    litellm_redis_pool_max_connections = _redis_pool_metric_labels
+
     # Provider prompt-caching metrics - track tokens read/written to provider caches
     litellm_provider_cache_read_input_tokens_metric = _cache_metric_labels
     litellm_provider_cache_creation_input_tokens_metric = _cache_metric_labels
@@ -1014,9 +1037,13 @@ class PrometheusMetricLabels:
     def get_labels(label_name: DEFINED_PROMETHEUS_METRICS) -> list[str]:
         import litellm
 
+        raw_labels: Final = _METRIC_LABELS.validate_python(getattr(PrometheusMetricLabels, label_name))
+        if label_name in PROMETHEUS_INFRA_METRICS:
+            return list(_INFRA_METRIC_LABELS.validate_python(raw_labels))
+
         default_labels: Final = _resolve_deployment_and_latency_caller_identity_labels(
             metric_name=label_name,
-            labels=_METRIC_LABELS.validate_python(getattr(PrometheusMetricLabels, label_name)),
+            labels=raw_labels,
         )
         custom_labels: Final = []
 

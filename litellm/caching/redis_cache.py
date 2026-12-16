@@ -19,12 +19,12 @@ import logging
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from types import FrameType, MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, cast, runtime_checkable
 from weakref import WeakValueDictionary
 
 from pydantic import TypeAdapter
@@ -43,6 +43,8 @@ from litellm.types.caching import (
     RedisPipelineIncrementOperation,
     RedisPipelineLpopOperation,
     RedisPipelineRpushOperation,
+    RedisPoolKind,
+    RedisPoolStat,
 )
 from litellm.types.services import ServiceTypes
 
@@ -117,6 +119,42 @@ class _SupportsScriptLoad(Protocol):
     def script_load(self, script: str, /) -> object: ...
 
     def evalsha(self, sha: object, numkeys: int, /, *keys_and_args: str | bytes | float) -> Awaitable[object]: ...
+
+
+@runtime_checkable
+class _ConnectionPoolWithStats(Protocol):
+    max_connections: int
+
+    @property
+    def _in_use_connections(self) -> Collection[object]: ...
+
+
+@runtime_checkable
+class _RedisClientWithConnectionPool(Protocol):
+    @property
+    def connection_pool(self) -> object: ...
+
+
+def _pool_stat(pool: object, kind: RedisPoolKind) -> RedisPoolStat | None:
+    if not isinstance(pool, _ConnectionPoolWithStats):
+        return None
+    return RedisPoolStat(
+        kind=kind,
+        max_connections=pool.max_connections,
+        active_connections=len(tuple(pool._in_use_connections)),  # pyright: ignore[reportPrivateUsage]  # redis-py exposes no public counter
+    )
+
+
+def _connection_pool_of(client: object) -> object | None:
+    return client.connection_pool if isinstance(client, _RedisClientWithConnectionPool) else None
+
+
+def _safe_pool_stat(pool: object, kind: RedisPoolKind) -> RedisPoolStat | None:
+    try:
+        return _pool_stat(pool, kind)
+    except Exception as e:  # noqa: BLE001  # a pool read never fails the metrics tick; redis-py internals vary by version
+        verbose_logger.debug("Error reading %s Redis pool stats: %s", kind, e)
+        return None
 
 
 _GENERIC_CALLER_MODULES: Final = frozenset(
@@ -1964,6 +2002,22 @@ class RedisCache(BaseCache):
     def client_list(self) -> list:
         client_list: Final[list] = self.redis_client.client_list()
         return client_list
+
+    def _pool_source_objects(self) -> tuple[object, object, object]:
+        return (  # pyright: ignore[reportUnknownVariableType]  # redis generics
+            self.redis_client,  # pyright: ignore[reportUnknownMemberType]  # redis generics
+            self.redis_async_client,  # pyright: ignore[reportUnknownMemberType]  # redis generics
+            self.async_redis_conn_pool,  # pyright: ignore[reportUnknownMemberType]  # redis generics
+        )
+
+    def get_pool_stats(self) -> tuple[RedisPoolStat, ...]:
+        sync_client, async_client, async_pool = self._pool_source_objects()
+        sync_stat: Final = _safe_pool_stat(_connection_pool_of(sync_client), "sync")
+        async_client_stat: Final = _safe_pool_stat(_connection_pool_of(async_client), "async")
+        async_stat: Final = (
+            async_client_stat if async_client_stat is not None else _safe_pool_stat(async_pool, "async")
+        )
+        return tuple(stat for stat in (sync_stat, async_stat) if stat is not None)
 
     def info(self):
         info: Final = self.redis_client.info()

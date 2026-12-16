@@ -79,6 +79,7 @@ from litellm.repositories.organization_repository import OrganizationRepository
 from litellm.repositories.team_repository import TeamRepository
 from litellm.repositories.user_repository import UserRepository
 from litellm.router_api import deployment_metadata
+from litellm.types.caching import RedisPoolStat
 from litellm.types.guardrails import GuardrailEventHooks
 from litellm.types.integrations.prometheus import *
 from litellm.types.integrations.prometheus import (
@@ -1214,6 +1215,18 @@ class PrometheusLogger(CustomLogger):
                 labelnames=self.get_labels_for_metric("litellm_cached_tokens_metric"),
             )
 
+            self.litellm_redis_pool_active_connections = self._gauge_factory(
+                name="litellm_redis_pool_active_connections",
+                documentation="Current active Redis connections",
+                labelnames=self.get_labels_for_metric("litellm_redis_pool_active_connections"),
+            )
+
+            self.litellm_redis_pool_max_connections = self._gauge_factory(
+                name="litellm_redis_pool_max_connections",
+                documentation="Maximum Redis connections allowed by the pool",
+                labelnames=self.get_labels_for_metric("litellm_redis_pool_max_connections"),
+            )
+
             # Provider prompt-caching metrics
             self.litellm_provider_cache_read_input_tokens_metric = self._counter_factory(
                 name="litellm_provider_cache_read_input_tokens_metric",
@@ -1717,6 +1730,22 @@ class PrometheusLogger(CustomLogger):
 
         self._cached_metric_labels[metric_name] = resolved_labels
         return resolved_labels
+
+    def set_redis_pool_stats(self, *, pool_name: str, pod_worker: str, stats: Sequence[RedisPoolStat]) -> None:
+        for stat in stats:
+            labels = {
+                "pool_name": pool_name,
+                "pool_type": stat.kind,
+                "pod_worker": pod_worker,
+            }
+            _set_gauge_value(
+                self.litellm_redis_pool_active_connections.labels(**labels),
+                stat.active_connections,
+            )
+            _set_gauge_value(
+                self.litellm_redis_pool_max_connections.labels(**labels),
+                stat.max_connections,
+            )
 
     @staticmethod
     def _guardrail_is_additive(info: StandardLoggingGuardrailInformation) -> bool:

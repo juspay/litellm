@@ -1,6 +1,7 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
-from typing import Final, Literal, Optional, Union
+from typing import Final, Literal, Optional, TypeAlias, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import ReadOnly, TypedDict
@@ -101,6 +102,16 @@ class RedisPipelineLpopOperation(TypedDict):
 
     key: str
     count: int | None
+
+
+RedisPoolKind: TypeAlias = Literal["sync", "async"]
+
+
+@dataclass(frozen=True, slots=True)
+class RedisPoolStat:
+    kind: RedisPoolKind
+    max_connections: int
+    active_connections: int
 
 
 DynamicCacheControl = TypedDict(

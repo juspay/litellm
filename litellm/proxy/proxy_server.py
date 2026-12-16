@@ -663,6 +663,10 @@ from litellm.proxy.common_utils.periodic_reload_schedule import (
     write_reload_interval,
 )
 from litellm.proxy.common_utils.proxy_state import ProxyState
+from litellm.proxy.common_utils.redis_pool_metrics import (
+    REDIS_POOL_METRICS_INTERVAL_SECONDS,
+    emit_redis_pool_metrics,
+)
 from litellm.proxy.common_utils.registry_read_through import resync_model_deployments_by_ids
 from litellm.proxy.common_utils.reset_budget_job import ResetBudgetJob
 from litellm.proxy.common_utils.responses_stream_errors import ResponsesStreamErrorState, responses_chunk_data
@@ -5005,6 +5009,28 @@ async def _run_background_health_check():
         _write_health_state_to_router_cache(list(routing_healthy), list(routing_unhealthy), _exceptions_by_model_id)
 
         await asyncio.sleep(health_check_interval)
+
+
+async def _poll_redis_pool_metrics() -> None:
+    from litellm.integrations.prometheus import PrometheusLogger
+
+    prometheus_logger: Final = PrometheusLogger.get_instance()
+    if prometheus_logger is None:
+        return
+
+    global_source: Final = (("global", redis_usage_cache),) if redis_usage_cache is not None else ()
+    router_cache: Final = getattr(llm_router, "cache", None) if llm_router is not None else None
+    router_redis_cache: Final = router_cache.redis_cache if isinstance(router_cache, DualCache) else None
+    router_source: Final = (
+        (("router", router_redis_cache),)
+        if router_redis_cache is not None and router_redis_cache is not redis_usage_cache
+        else ()
+    )
+    emit_redis_pool_metrics(
+        prometheus_logger=prometheus_logger,
+        sources=global_source + router_source,
+        pod_worker=os.environ.get("HOSTNAME") or "unknown",
+    )
 
 
 class StreamingCallbackError(Exception):
@@ -11634,6 +11660,15 @@ class ProxyStartupEvent:
             "interval",
             seconds=PROXY_WORKER_HEARTBEAT_INTERVAL_SECONDS,
             id="proxy_worker_heartbeat_job",
+            replace_existing=True,
+            misfire_grace_time=APSCHEDULER_MISFIRE_GRACE_TIME,
+        )
+
+        scheduler.add_job(  # pyright: ignore[reportUnknownMemberType]  # apscheduler ships no type stubs
+            traced_background_job("redis_pool_metrics", _poll_redis_pool_metrics),
+            "interval",
+            seconds=REDIS_POOL_METRICS_INTERVAL_SECONDS,
+            id="redis_pool_metrics_job",
             replace_existing=True,
             misfire_grace_time=APSCHEDULER_MISFIRE_GRACE_TIME,
         )
