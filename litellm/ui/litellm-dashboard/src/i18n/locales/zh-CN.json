@@ -16787,7 +16787,9 @@
         "activeUsersSubtitle": "不同时间段的活跃用户",
         "perUserSubtitle": "各终端用户的用量",
         "periodLabel": "活跃用户统计周期",
-        "viewLabel": "活动视图"
+        "viewLabel": "活动视图",
+        "monthsLabel": "月数",
+        "monthsOption": "最近 {{count}} 个月"
       },
       "leaderboard": {
         "title": "活跃用户排行",
@@ -16797,7 +16799,9 @@
           "rank": "排名",
           "user": "用户",
           "requests": "请求数"
-        }
+        },
+        "search": "按邮箱或用户 ID 搜索",
+        "noMatches": "没有匹配该搜索的用户"
       }
     },
     "customerSelect": {

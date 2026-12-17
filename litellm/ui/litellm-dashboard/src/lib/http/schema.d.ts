@@ -18318,21 +18318,17 @@ export interface paths {
         };
         /**
          * Get Monthly Active Users
-         * @description Get Monthly Active Users (MAU) by tags for the last {MAX_MONTHS} months ending on UTC today + 1 day.
+         * @description Get Monthly Active Users (MAU) by tags for the last N months ending on UTC today + 1 day.
          *
-         *     Shows month-by-month breakdown:
-         *     - Month 1 (Nov): Earliest month (7 months ago, 30-day period)
-         *     - Month 2 (Dec): Next month (6 months ago)
-         *     - Month 3 (Jan): Next month (5 months ago)
-         *     - ... and so on for {MAX_MONTHS} months total
-         *     - Month 7: Most recent month ending on UTC today + 1 day
+         *     Shows month-by-month breakdown labelled with the month name and year, for example "December 2025".
          *
          *     Args:
+         *         months: Number of months to show (1-12, default: {MAX_MONTHS})
          *         tag_filter: Optional filter to specific tag (legacy)
          *         tag_filters: Optional filter to multiple specific tags (takes precedence over tag_filter)
          *
          *     Returns:
-         *         ActiveUsersAnalyticsResponse: MAU data by tag for each of the last {MAX_MONTHS} months with descriptive month labels (e.g., "Month 1 (Nov)")
+         *         ActiveUsersAnalyticsResponse: MAU data by tag for each of the last N months
          */
         get: operations["get_monthly_active_users_tag_mau_get"];
         put?: never;
@@ -20331,10 +20327,10 @@ export interface paths {
         };
         /**
          * Get User Leaderboard
-         * @description Get the users with the most requests over the last 7 days.
+         * @description Get every user who made requests in the window, most requests first.
          *
-         *     Requests are counted per user, summing across every key that user owns, and the
-         *     result is sorted by request count descending before the limit is applied.
+         *     Requests are counted per user, summing across every key that user owns. The whole
+         *     ranked list is returned, because the dashboard paginates and searches it client side.
          */
         get: operations["get_user_leaderboard_user_analytics_leaderboard_get"];
         put?: never;
@@ -37966,11 +37962,13 @@ export interface components {
         };
         /**
          * LeaderboardResponse
-         * @description Response for the user leaderboard
+         * @description Response for the user leaderboard, sorted by request count
          */
         LeaderboardResponse: {
             /** Results */
             results: components["schemas"]["LeaderboardUser"][];
+            /** Total Count */
+            total_count: number;
         };
         /**
          * LeaderboardUser
@@ -83813,6 +83811,10 @@ export interface operations {
     get_daily_active_users_tag_dau_get: {
         parameters: {
             query?: {
+                /** @description Start date in YYYY-MM-DD format (defaults to 7 days ago) */
+                start_date?: string | null;
+                /** @description End date in YYYY-MM-DD format (defaults to today) */
+                end_date?: string | null;
                 /** @description Filter by specific tag (optional) */
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
@@ -83969,6 +83971,8 @@ export interface operations {
     get_monthly_active_users_tag_mau_get: {
         parameters: {
             query?: {
+                /** @description Number of months to show (1-12) */
+                months?: number;
                 /** @description Filter by specific tag (optional) */
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
@@ -86472,8 +86476,10 @@ export interface operations {
     get_user_leaderboard_user_analytics_leaderboard_get: {
         parameters: {
             query?: {
-                /** @description Maximum number of users to return */
-                limit?: number;
+                /** @description Start date in YYYY-MM-DD format (defaults to 7 days ago) */
+                start_date?: string | null;
+                /** @description End date in YYYY-MM-DD format (defaults to today) */
+                end_date?: string | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
             };

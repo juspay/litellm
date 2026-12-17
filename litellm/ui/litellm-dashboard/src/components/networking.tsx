@@ -6595,24 +6595,25 @@ export interface UserAgentFilterOptions {
   customLlmProvider?: string;
 }
 
-export const tagDauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
-  /**
-   * Get Daily Active Users (DAU) for last 7 days ending on endDate
-   */
-  const { tagFilter, tagFilters, customLlmProvider } = filters;
-  try {
-    const formatDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
+export interface UserAgentDateRangeOptions extends UserAgentFilterOptions {
+  /** YYYY-MM-DD, inclusive. The proxy defaults to seven days before the end date. */
+  startDate?: string;
+  /** YYYY-MM-DD, inclusive. The proxy defaults to today. */
+  endDate?: string;
+}
 
+export const tagDauCall = async (accessToken: string, filters: UserAgentDateRangeOptions = {}) => {
+  /**
+   * Get Daily Active Users (DAU) for a date range
+   */
+  const { tagFilter, tagFilters, customLlmProvider, startDate, endDate } = filters;
+  try {
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/dau`, {
       accessToken,
       query: {
-        end_date: formatDate(endDate),
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
@@ -6624,24 +6625,16 @@ export const tagDauCall = async (accessToken: string, endDate: Date, filters: Us
   }
 };
 
-export const tagWauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
+export const tagWauCall = async (accessToken: string, filters: UserAgentFilterOptions = {}) => {
   /**
-   * Get Weekly Active Users (WAU) for last 7 weeks ending on endDate
+   * Get Weekly Active Users (WAU) for the last 7 weeks
    */
   const { tagFilter, tagFilters, customLlmProvider } = filters;
   try {
-    const formatDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
-
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/wau`, {
       accessToken,
       query: {
-        end_date: formatDate(endDate),
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
@@ -6653,24 +6646,17 @@ export const tagWauCall = async (accessToken: string, endDate: Date, filters: Us
   }
 };
 
-export const tagMauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
+export const tagMauCall = async (accessToken: string, months: number, filters: UserAgentFilterOptions = {}) => {
   /**
-   * Get Monthly Active Users (MAU) for last 7 months ending on endDate
+   * Get Monthly Active Users (MAU) for the last N months
    */
   const { tagFilter, tagFilters, customLlmProvider } = filters;
   try {
-    const formatDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
-
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/mau`, {
       accessToken,
       query: {
-        end_date: formatDate(endDate),
+        months: months.toString(),
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
@@ -6752,21 +6738,20 @@ export const perUserAnalyticsCall = async (
   }
 };
 
-interface LeaderboardQuery {
+interface LeaderboardQuery extends UserAgentDateRangeOptions {
   accessToken: string;
-  limit?: number;
-  customLlmProvider?: string;
 }
 
-export const leaderboardCall = async ({ accessToken, limit, customLlmProvider }: LeaderboardQuery) => {
+export const leaderboardCall = async ({ accessToken, startDate, endDate, customLlmProvider }: LeaderboardQuery) => {
   /**
-   * Get top active users by request count in the last 7 days
+   * Get every active user by request count for a date range
    */
   try {
     return await apiClient.get(`/user/analytics/leaderboard`, {
       accessToken,
       query: {
-        limit: limit ? limit.toString() : undefined,
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
         custom_llm_provider: customLlmProvider || undefined,
       },
     });

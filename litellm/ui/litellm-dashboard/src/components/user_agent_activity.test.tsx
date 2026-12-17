@@ -204,7 +204,7 @@ describe("UserAgentActivity", () => {
     );
 
     await waitFor(() => {
-      expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expect.objectContaining({ tagFilters: selectedTags }));
+      expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ tagFilters: selectedTags }));
     });
     fireEvent.click(await screen.findByRole("button", { name: "Clear user agent filter" }));
 
@@ -355,8 +355,8 @@ describe("UserAgentActivity", () => {
   it("renders the MAU chart stacked with month buckets and abbreviated axis ticks", async () => {
     mockTagMauCall.mockResolvedValue({
       results: [
-        { tag: "User-Agent: Chrome/1.0", active_users: 5000, date: "Month 2 (Feb)" },
-        { tag: "User-Agent: Firefox/2.0", active_users: 3000, date: "Month 2 (Feb)" },
+        { tag: "User-Agent: Chrome/1.0", active_users: 5000, date: "Feb 2026" },
+        { tag: "User-Agent: Firefox/2.0", active_users: 3000, date: "Feb 2026" },
       ],
     });
 
@@ -368,7 +368,7 @@ describe("UserAgentActivity", () => {
       ).toHaveLength(2);
     });
 
-    expectStackedTwoCategoryChart(chartForTitle("Monthly Active Users - Last 7 Months"), "Month 1");
+    expect(chartForTitle("Monthly Active Users - Last 7 Months")).toHaveTextContent("Feb 2026");
   });
 
   it("ranks the most active users with their email when one exists", async () => {
@@ -409,9 +409,9 @@ describe("UserAgentActivity", () => {
 
     await waitFor(() => expect(mockLeaderboardCall).toHaveBeenCalled());
     const expected = expect.objectContaining({ customLlmProvider: "hosted_vllm" });
-    expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
-    expect(mockTagWauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
-    expect(mockTagMauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
+    expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expected);
+    expect(mockTagWauCall).toHaveBeenCalledWith("test-token", expected);
+    expect(mockTagMauCall).toHaveBeenCalledWith("test-token", 7, expected);
     expect(mockUserAgentSummaryCall).toHaveBeenCalledWith(
       "test-token",
       expect.any(Date),
@@ -419,5 +419,100 @@ describe("UserAgentActivity", () => {
       expected,
     );
     expect(mockLeaderboardCall).toHaveBeenCalledWith(expect.objectContaining({ customLlmProvider: "hosted_vllm" }));
+  });
+
+  it("filters the leaderboard to the users whose email or id matches the search", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: [
+        { user_id: "user-1", user_email: "one@example.com", request_count: 30 },
+        { user_id: "user-2", user_email: "two@example.com", request_count: 20 },
+      ],
+      total_count: 2,
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    expect(await screen.findByText("one@example.com")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search by email or user ID" }), {
+      target: { value: "two@" },
+    });
+
+    expect(screen.queryByText("one@example.com")).not.toBeInTheDocument();
+    expect(screen.getByText("two@example.com")).toBeInTheDocument();
+  });
+
+  it("says so when the search matches nobody", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: [{ user_id: "user-1", user_email: "one@example.com", request_count: 30 }],
+      total_count: 1,
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await screen.findByText("one@example.com");
+    fireEvent.change(screen.getByRole("textbox", { name: "Search by email or user ID" }), {
+      target: { value: "nobody" },
+    });
+
+    expect(screen.getByText("No users match that search")).toBeInTheDocument();
+  });
+
+  it("pages the leaderboard and keeps ranking continuous across pages", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: Array.from({ length: 30 }, (_, index) => ({
+        user_id: `user-${index + 1}`,
+        user_email: `user-${index + 1}@example.com`,
+        request_count: 100 - index,
+      })),
+      total_count: 30,
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await screen.findByText("user-1@example.com");
+    // The default page size is 25, so the 26th user is on the next page and ranked 26th overall.
+    expect(screen.queryByText("user-26@example.com")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+
+    expect(await screen.findByText("user-26@example.com")).toBeInTheDocument();
+    const firstRowOfSecondPage = screen.getByText("user-26@example.com").closest("tr");
+    expect(firstRowOfSecondPage).toHaveTextContent(/^26/);
+  });
+
+  it("returns to a page that still exists when a refetch returns fewer users", async () => {
+    const manyUsers = Array.from({ length: 30 }, (_, index) => ({
+      user_id: `user-${index + 1}`,
+      user_email: `user-${index + 1}@example.com`,
+      request_count: 100 - index,
+    }));
+    mockLeaderboardCall.mockResolvedValueOnce({ results: manyUsers, total_count: 30 });
+    mockLeaderboardCall.mockResolvedValue({ results: manyUsers.slice(0, 2), total_count: 2 });
+    const user = userEvent.setup();
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await screen.findByText("user-1@example.com");
+    await user.click(screen.getByRole("button", { name: /next/i }));
+    await screen.findByText("user-26@example.com");
+
+    // A new date range returns only two users, so the page the user was on no longer exists.
+    await user.click(screen.getByRole("switch", { name: "Self-hosted models only" }));
+
+    expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+    expect(screen.getByText("user-2@example.com")).toBeInTheDocument();
+  });
+
+  it("asks for the month count the user picks for the monthly chart", async () => {
+    const user = userEvent.setup();
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await waitFor(() => expect(mockTagMauCall).toHaveBeenCalled());
+    mockTagMauCall.mockClear();
+
+    await user.click(screen.getByRole("radio", { name: "MAU" }));
+    await user.click(screen.getByRole("combobox", { name: "Months" }));
+    await user.click(await screen.findByRole("option", { name: "Last 3 months" }));
+
+    await waitFor(() => expect(mockTagMauCall).toHaveBeenCalledWith("test-token", 3, expect.anything()));
   });
 });

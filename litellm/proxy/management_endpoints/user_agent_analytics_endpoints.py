@@ -12,7 +12,7 @@ user metrics from tag activity data and return time series for dashboard visuali
 """
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from itertools import groupby
 from operator import itemgetter
 from types import MappingProxyType
@@ -42,6 +42,7 @@ from litellm.repositories.verification_token_repository import (
 MAX_DAYS: Final = 7  # Number of days to show in DAU analytics
 MAX_WEEKS: Final = 7  # Number of weeks to show in WAU analytics
 MAX_MONTHS: Final = 7  # Number of months to show in MAU analytics
+LEADERBOARD_DAYS: Final = 7  # Default window for the user leaderboard
 MAX_TAGS: Final = 250  # Maximum number of distinct tags to return
 
 router: Final = APIRouter()
@@ -128,6 +129,13 @@ class _ActiveUsersRow(LiteLLMBaseModel):
     period_end: str | None = None
 
 
+class _ApiKeyRequestCountRow(LiteLLMBaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    api_key: str
+    request_count: float | int | str | None = None
+
+
 class _TagSummaryRow(LiteLLMBaseModel):
     tag: str
     unique_users: int | None = None
@@ -141,6 +149,7 @@ class _TagSummaryRow(LiteLLMBaseModel):
 _DISTINCT_TAG_ROWS: Final = TypeAdapter(list[_DistinctTagRow])
 _ACTIVE_USERS_ROWS: Final = TypeAdapter(list[_ActiveUsersRow])
 _TAG_SUMMARY_ROWS: Final = TypeAdapter(list[_TagSummaryRow])
+_API_KEY_REQUEST_COUNT_ROWS: Final = TypeAdapter(list[_ApiKeyRequestCountRow])
 
 _RowT_co = TypeVar("_RowT_co", covariant=True)
 
@@ -172,6 +181,26 @@ def _provider_filter(custom_llm_provider: str | None, params: list[str]) -> str:
         return ""
     params.append(custom_llm_provider)
     return f" AND dts.custom_llm_provider = ${len(params)}"
+
+
+def _date_range(
+    start_date: str | None,
+    end_date: str | None,
+    default_days: int,
+) -> tuple[str, str]:
+    """The inclusive start and exclusive end of the reporting window, as YYYY-MM-DD strings.
+
+    An explicit end_date means that calendar day, so one day is added to make it exclusive. Without
+    one, the window ends on tomorrow's UTC date. Raises ValueError when a caller passes an unparseable
+    date, which the endpoints map to a 400.
+    """
+    end_day: Final = (
+        date.fromisoformat(end_date) + timedelta(days=1)
+        if end_date is not None
+        else datetime.now(timezone.utc).date() + timedelta(days=1)
+    )
+    start_day: Final = date.fromisoformat(start_date) if start_date is not None else end_day - timedelta(days=default_days)
+    return start_day.isoformat(), end_day.isoformat()
 
 
 @router.get(
@@ -232,6 +261,14 @@ async def get_distinct_user_agent_tags(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_daily_active_users(
+    start_date: Annotated[
+        str | None,
+        Query(description="Start date in YYYY-MM-DD format (defaults to 7 days ago)"),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(description="End date in YYYY-MM-DD format (defaults to today)"),
+    ] = None,
     tag_filter: str | None = Query(
         default=None,
         description="Filter by specific tag (optional)",
@@ -268,20 +305,12 @@ async def get_daily_active_users(
         )
 
     try:
-        # Calculate end_date as UTC today + 1 day
-        from datetime import timezone
-
-        end_dt = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        end_date: Final = end_dt.strftime("%Y-%m-%d")
-
-        # Calculate date range (last MAX_DAYS days)
-        start_dt: Final = end_dt - timedelta(days=MAX_DAYS)
-        start_date: Final = start_dt.strftime("%Y-%m-%d")
+        start_date_str, end_date_str = _date_range(start_date, end_date, MAX_DAYS)
 
         # Build SQL query with optional tag filter(s)
-        params: Final = [start_date, end_date]
+        params: Final = [start_date_str, end_date_str]
         where_clause = (
-            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
+            "WHERE dts.date >= $1 AND dts.date < $2 AND vt.user_id IS NOT NULL"
             + _provider_filter(custom_llm_provider, params)
         )
 
@@ -317,7 +346,12 @@ async def get_daily_active_users(
 
         return ActiveUsersAnalyticsResponse(results=results)
 
-    except Exception as e:
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date format, use YYYY-MM-DD: {e}",
+        )
+    except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch DAU analytics: {e}",
@@ -459,6 +493,10 @@ async def get_weekly_active_users(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_monthly_active_users(
+    months: Annotated[
+        int,
+        Query(ge=1, le=12, description="Number of months to show (1-12)"),
+    ] = MAX_MONTHS,
     tag_filter: str | None = Query(
         default=None,
         description="Filter by specific tag (optional)",
@@ -474,21 +512,17 @@ async def get_monthly_active_users(
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
-    Get Monthly Active Users (MAU) by tags for the last {MAX_MONTHS} months ending on UTC today + 1 day.
+    Get Monthly Active Users (MAU) by tags for the last N months ending on UTC today + 1 day.
 
-    Shows month-by-month breakdown:
-    - Month 1 (Nov): Earliest month (7 months ago, 30-day period)
-    - Month 2 (Dec): Next month (6 months ago)
-    - Month 3 (Jan): Next month (5 months ago)
-    - ... and so on for {MAX_MONTHS} months total
-    - Month 7: Most recent month ending on UTC today + 1 day
+    Shows month-by-month breakdown labelled with the month name and year, for example "December 2025".
 
     Args:
+        months: Number of months to show (1-12, default: {MAX_MONTHS})
         tag_filter: Optional filter to specific tag (legacy)
         tag_filters: Optional filter to multiple specific tags (takes precedence over tag_filter)
 
     Returns:
-        ActiveUsersAnalyticsResponse: MAU data by tag for each of the last {MAX_MONTHS} months with descriptive month labels (e.g., "Month 1 (Nov)")
+        ActiveUsersAnalyticsResponse: MAU data by tag for each of the last N months
     """
     from litellm.proxy.proxy_server import prisma_client
 
@@ -499,15 +533,11 @@ async def get_monthly_active_users(
         )
 
     try:
-        # Calculate end_date as UTC today + 1 day
-        from datetime import timezone
-
-        end_dt = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        end_dt: Final = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) + timedelta(days=1)
         end_date: Final = end_dt.strftime("%Y-%m-%d")
-
-        # Calculate date range for all months (210 days total)
-        # Start from 209 days before end_date to cover exactly MAX_MONTHS complete months
-        start_dt: Final = end_dt - timedelta(days=(MAX_MONTHS * 30 - 1))  # MAX_MONTHS months * 30 days - 1
+        start_dt: Final = end_dt - timedelta(days=(months * 30 - 1))
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
@@ -529,14 +559,14 @@ async def get_monthly_active_users(
             params.append(f"%{tag_filter}%")
             where_clause += f" AND dts.tag ILIKE ${len(params)}"
 
-        # Use window function to group by months (30-day periods) with clear month numbering
+        # Use window function to group by months (30-day periods), labelled by month name and year
         sql_query: Final = f"""
         WITH monthly_data AS (
             SELECT 
                 dts.tag,
                 dts.date,
                 vt.user_id,
-                -- Calculate month number (0 = Month 1 most recent, 1 = Month 2, etc.)
+                -- Calculate month number (0 = most recent month, 1 = the month before, and so on)
                 FLOOR((DATE '{end_date}' - dts.date::date) / 30) as month_offset
             FROM "LiteLLM_DailyTagSpend" dts
             INNER JOIN "LiteLLM_VerificationToken" vt ON dts.api_key = vt.token
@@ -545,15 +575,13 @@ async def get_monthly_active_users(
         SELECT 
             tag,
             COUNT(DISTINCT user_id) as active_users,
-            -- Month identifier with month name (Month 1 (earliest), Month 2, etc.)
-            'Month ' || ({MAX_MONTHS} - month_offset)::text || ' (' || 
-            TO_CHAR(DATE '{end_date}' - (month_offset * 30 || ' days')::interval - '29 days'::interval, 'Mon') || ')' as date,
-            -- Calculate month start and end dates for each month
+            -- Month label with the month name and year, for example "December 2025"
+            TO_CHAR(DATE '{end_date}' - (month_offset * 30 || ' days')::interval - '29 days'::interval, 'Mon YYYY') as date,
             (DATE '{end_date}' - (month_offset * 30 || ' days')::interval - '29 days'::interval)::text as period_start,
             (DATE '{end_date}' - (month_offset * 30 || ' days')::interval)::text as period_end,
             month_offset
         FROM monthly_data
-        WHERE month_offset < {MAX_MONTHS}
+        WHERE month_offset < {months}
         GROUP BY tag, month_offset
         ORDER BY month_offset DESC, active_users DESC
         """
@@ -564,7 +592,7 @@ async def get_monthly_active_users(
             TagActiveUsersResponse(
                 tag=row.tag,
                 active_users=row.active_users,
-                date=row.date,  # This will be "Month 1 (Jan)", "Month 2 (Dec)", etc.
+                date=row.date.strip(),  # "Mon YYYY" labels pad short month names
                 period_start=row.period_start,
                 period_end=row.period_end,
             )
@@ -859,24 +887,23 @@ class LeaderboardUser(LiteLLMBaseModel):
 
 
 class LeaderboardResponse(LiteLLMBaseModel):
-    """Response for the user leaderboard"""
+    """Response for the user leaderboard, sorted by request count"""
 
     model_config = ConfigDict(frozen=True)
 
     results: list[LeaderboardUser]
+    total_count: int
 
 
-def _request_counts_by_user(
-    tag_records: Sequence["PrismaDailyTagSpendRow"],
-    api_key_records: Sequence["PrismaVerificationTokenRow"],
+def _sum_by_user(
+    rows: Sequence[_ApiKeyRequestCountRow],
+    api_key_to_user_id: Mapping[str, str],
 ) -> Mapping[str, int]:
-    api_key_to_user_id: Final = {
-        record.token: record.user_id for record in api_key_records if record.token and record.user_id
-    }
+    """Total requests per user, summing every key that user owns."""
     pairs: Final = sorted(
-        (api_key_to_user_id[record.api_key], int(record.api_requests or 0))
-        for record in tag_records
-        if record.api_key in api_key_to_user_id
+        (api_key_to_user_id[row.api_key], int(row.request_count or 0))
+        for row in rows
+        if row.api_key in api_key_to_user_id
     )
     return MappingProxyType({user_id: sum(count for _, count in group) for user_id, group in groupby(pairs, key=itemgetter(0))})
 
@@ -888,20 +915,25 @@ def _request_counts_by_user(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_user_leaderboard(
-    limit: Annotated[int, Query(ge=1, le=100, description="Maximum number of users to return")] = 10,
+    start_date: Annotated[
+        str | None,
+        Query(description="Start date in YYYY-MM-DD format (defaults to 7 days ago)"),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(description="End date in YYYY-MM-DD format (defaults to today)"),
+    ] = None,
     custom_llm_provider: Annotated[
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
 ) -> LeaderboardResponse:
     """
-    Get the users with the most requests over the last 7 days.
+    Get every user who made requests in the window, most requests first.
 
-    Requests are counted per user, summing across every key that user owns, and the
-    result is sorted by request count descending before the limit is applied.
+    Requests are counted per user, summing across every key that user owns. The whole
+    ranked list is returned, because the dashboard paginates and searches it client side.
     """
-    from datetime import timezone
-
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -911,40 +943,55 @@ async def get_user_leaderboard(
         )
 
     try:
-        end_dt: Final = datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ) + timedelta(days=1)
-        start_dt: Final = end_dt - timedelta(days=7)
-        where_clause: Final[Mapping[str, object]] = {
-            "date": {"gte": start_dt.strftime("%Y-%m-%d"), "lte": end_dt.strftime("%Y-%m-%d")},
-            **({"custom_llm_provider": custom_llm_provider} if custom_llm_provider is not None else {}),
-        }
+        start_date_str, end_date_str = _date_range(start_date, end_date, LEADERBOARD_DAYS)
+        params: Final = [start_date_str, end_date_str]
+        where_clause: Final = (
+            "WHERE dts.date >= $1 AND dts.date < $2 AND dts.api_key IS NOT NULL"
+            + _provider_filter(custom_llm_provider, params)
+        )
 
-        tag_records: Final = await _typed_table(DailyTagSpendRepository(prisma_client)).find_many(where=where_clause)
-        api_keys: Final = sorted({record.api_key for record in tag_records if record.api_key})
+        sql_query: Final = f"""
+        SELECT
+            dts.api_key,
+            SUM(dts.api_requests) AS request_count
+        FROM "LiteLLM_DailyTagSpend" dts
+        {where_clause}
+        GROUP BY dts.api_key
+        """
+        rows: Final = _API_KEY_REQUEST_COUNT_ROWS.validate_python(await _query_raw(prisma_client, sql_query, *params))
+        api_keys: Final = sorted({row.api_key for row in rows})
         if not api_keys:
-            return LeaderboardResponse(results=[])
+            return LeaderboardResponse(results=[], total_count=0)
 
         api_key_records: Final = await _typed_table(VerificationTokenRepository(prisma_client)).find_many(
             where={"token": {"in": api_keys}}
         )
-        counts: Final = _request_counts_by_user(tag_records, api_key_records)
+        api_key_to_user_id: Final = {
+            record.token: record.user_id for record in api_key_records if record.token and record.user_id
+        }
+        counts: Final = _sum_by_user(rows, api_key_to_user_id)
         if not counts:
-            return LeaderboardResponse(results=[])
+            return LeaderboardResponse(results=[], total_count=0)
 
         user_records: Final = await _typed_table(UserRepository(prisma_client)).find_many(
             where={"user_id": {"in": sorted(counts)}}
         )
         emails: Final = {record.user_id: record.user_email for record in user_records}
 
-        ranked: Final = sorted(counts.items(), key=itemgetter(1), reverse=True)[:limit]
+        ranked: Final = sorted(counts.items(), key=itemgetter(1), reverse=True)
         return LeaderboardResponse(
             results=[
                 LeaderboardUser(user_id=user_id, user_email=emails.get(user_id), request_count=count)
                 for user_id, count in ranked
-            ]
+            ],
+            total_count=len(ranked),
         )
 
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date format, use YYYY-MM-DD: {e}",
+        )
     except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
         raise HTTPException(
             status_code=500,

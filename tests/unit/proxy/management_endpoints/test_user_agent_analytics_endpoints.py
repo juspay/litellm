@@ -1,8 +1,10 @@
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Final
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from litellm.proxy import proxy_server
 from litellm.proxy._types import UserAPIKeyAuth
@@ -13,6 +15,7 @@ from litellm.proxy.management_endpoints.user_agent_analytics_endpoints import (
     TagActiveUsersResponse,
     LeaderboardUser,
     get_daily_active_users,
+    get_monthly_active_users,
     get_distinct_user_agent_tags,
     get_user_leaderboard,
 )
@@ -56,26 +59,30 @@ async def test_daily_active_users_forwards_each_tag_filter_as_a_query_parameter(
     assert "dts.tag = $3 OR dts.tag = $4" in sql_query
 
 
-def _prisma_with_tables(tag_rows: list[object], token_rows: list[object], user_rows: list[object]) -> SimpleNamespace:
+def _prisma_for_leaderboard(
+    api_key_rows: list[dict[str, object]],
+    token_rows: list[object],
+    user_rows: list[object],
+) -> SimpleNamespace:
     return SimpleNamespace(
         db=SimpleNamespace(
-            litellm_dailytagspend=SimpleNamespace(find_many=AsyncMock(return_value=tag_rows)),
+            query_raw=AsyncMock(return_value=api_key_rows),
             litellm_verificationtoken=SimpleNamespace(find_many=AsyncMock(return_value=token_rows)),
             litellm_usertable=SimpleNamespace(find_many=AsyncMock(return_value=user_rows)),
         )
     )
 
 
-def _tag_spend(api_key: str, api_requests: int) -> SimpleNamespace:
-    return SimpleNamespace(api_key=api_key, api_requests=api_requests)
-
-
 @pytest.mark.asyncio
 async def test_leaderboard_sums_every_key_a_user_owns_before_ranking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    prisma: Final = _prisma_with_tables(
-        tag_rows=[_tag_spend("key-a", 3), _tag_spend("key-b", 5), _tag_spend("key-c", 4)],
+    prisma: Final = _prisma_for_leaderboard(
+        api_key_rows=[
+            {"api_key": "key-a", "request_count": 3},
+            {"api_key": "key-b", "request_count": 5},
+            {"api_key": "key-c", "request_count": 4},
+        ],
         token_rows=[
             SimpleNamespace(token="key-a", user_id="user-1"),
             SimpleNamespace(token="key-b", user_id="user-1"),
@@ -88,18 +95,27 @@ async def test_leaderboard_sums_every_key_a_user_owns_before_ranking(
     )
     monkeypatch.setattr(proxy_server, "prisma_client", prisma)
 
-    response: Final = await get_user_leaderboard(limit=10, custom_llm_provider=None)
+    response: Final = await get_user_leaderboard(
+        start_date="2026-01-01", end_date="2026-01-07", custom_llm_provider=None
+    )
 
     assert response.results == [
         LeaderboardUser(user_id="user-1", user_email="one@example.com", request_count=8),
         LeaderboardUser(user_id="user-2", user_email=None, request_count=4),
     ]
+    assert response.total_count == 2
 
 
 @pytest.mark.asyncio
-async def test_leaderboard_limit_keeps_the_users_with_the_most_requests(monkeypatch: pytest.MonkeyPatch) -> None:
-    prisma: Final = _prisma_with_tables(
-        tag_rows=[_tag_spend("key-a", 1), _tag_spend("key-b", 9), _tag_spend("key-c", 5)],
+async def test_leaderboard_returns_every_user_so_the_dashboard_can_paginate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_for_leaderboard(
+        api_key_rows=[
+            {"api_key": "key-a", "request_count": 1},
+            {"api_key": "key-b", "request_count": 9},
+            {"api_key": "key-c", "request_count": 5},
+        ],
         token_rows=[
             SimpleNamespace(token="key-a", user_id="user-a"),
             SimpleNamespace(token="key-b", user_id="user-b"),
@@ -109,23 +125,55 @@ async def test_leaderboard_limit_keeps_the_users_with_the_most_requests(monkeypa
     )
     monkeypatch.setattr(proxy_server, "prisma_client", prisma)
 
-    response: Final = await get_user_leaderboard(limit=2, custom_llm_provider=None)
+    response: Final = await get_user_leaderboard(
+        start_date="2026-01-01", end_date="2026-01-07", custom_llm_provider=None
+    )
 
-    assert [entry.user_id for entry in response.results] == ["user-b", "user-c"]
+    assert [entry.user_id for entry in response.results] == ["user-b", "user-c", "user-a"]
+    assert response.total_count == 3
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_bounds_the_window_by_the_requested_calendar_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_for_leaderboard(api_key_rows=[], token_rows=[], user_rows=[])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_user_leaderboard(start_date="2026-01-01", end_date="2026-01-07", custom_llm_provider=None)
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    # The end date is inclusive to the caller, so the query excludes the day after it.
+    assert params == ["2026-01-01", "2026-01-08"]
+    assert "dts.date >= $1 AND dts.date < $2" in sql_query
 
 
 @pytest.mark.asyncio
 async def test_leaderboard_narrows_the_spend_query_to_one_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    prisma: Final = _prisma_with_tables(tag_rows=[], token_rows=[], user_rows=[])
+    prisma: Final = _prisma_for_leaderboard(api_key_rows=[], token_rows=[], user_rows=[])
     monkeypatch.setattr(proxy_server, "prisma_client", prisma)
 
-    await get_user_leaderboard(limit=10, custom_llm_provider="hosted_vllm")
-    filtered: Final = prisma.db.litellm_dailytagspend.find_many.await_args.kwargs["where"]
-    assert filtered["custom_llm_provider"] == "hosted_vllm"
+    await get_user_leaderboard(start_date="2026-01-01", end_date="2026-01-07", custom_llm_provider="hosted_vllm")
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert "dts.custom_llm_provider = $3" in sql_query
+    assert params == ["2026-01-01", "2026-01-08", "hosted_vllm"]
 
-    await get_user_leaderboard(limit=10, custom_llm_provider=None)
-    unfiltered: Final = prisma.db.litellm_dailytagspend.find_many.await_args.kwargs["where"]
-    assert "custom_llm_provider" not in unfiltered
+    await get_user_leaderboard(start_date="2026-01-01", end_date="2026-01-07", custom_llm_provider=None)
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert "custom_llm_provider" not in sql_query
+    assert params == ["2026-01-01", "2026-01-08"]
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_rejects_an_unparseable_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_for_leaderboard(api_key_rows=[], token_rows=[], user_rows=[])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    with pytest.raises(HTTPException) as error:
+        await get_user_leaderboard(start_date="07/01/2026", end_date="2026-01-07", custom_llm_provider=None)
+
+    assert error.value.status_code == 400
+    assert prisma.db.query_raw.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -165,3 +213,94 @@ async def test_daily_active_users_numbers_each_tag_after_the_provider_parameter(
     sql_query, *params = prisma.db.query_raw.await_args.args
     assert params[2:] == ["hosted_vllm", "curl", "prod"]
     assert "dts.tag = $4 OR dts.tag = $5" in sql_query
+
+@pytest.mark.asyncio
+async def test_daily_active_users_uses_the_requested_window_instead_of_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_daily_active_users(
+        start_date="2026-01-01",
+        end_date="2026-01-07",
+        tag_filter=None,
+        tag_filters=None,
+        custom_llm_provider=None,
+        user_api_key_dict=UserAPIKeyAuth(),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params == ["2026-01-01", "2026-01-08"]
+    assert "dts.date >= $1 AND dts.date < $2" in sql_query
+
+
+@pytest.mark.asyncio
+async def test_daily_active_users_rejects_an_unparseable_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    with pytest.raises(HTTPException) as error:
+        await get_daily_active_users(
+            start_date="yesterday",
+            end_date="2026-01-07",
+            tag_filter=None,
+            tag_filters=None,
+            custom_llm_provider=None,
+            user_api_key_dict=UserAPIKeyAuth(),
+        )
+
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_monthly_active_users_covers_the_selected_number_of_months(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_monthly_active_users(
+        months=3,
+        tag_filter=None,
+        tag_filters=None,
+        custom_llm_provider=None,
+        user_api_key_dict=UserAPIKeyAuth(),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert "WHERE month_offset < 3" in sql_query
+    assert "month_offset < 7" not in sql_query
+    # The window has to cover the requested months, so it starts months * 30 - 1 days before it ends.
+    window_start, window_end = (datetime.strptime(value, "%Y-%m-%d") for value in params)
+    assert (window_end - window_start).days == 3 * 30 - 1
+
+
+@pytest.mark.asyncio
+async def test_monthly_active_users_labels_buckets_with_the_month_and_year(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_returning(
+        [{"tag": "prod", "active_users": 2, "date": " Jan 2026", "period_start": "2025-12-19", "period_end": "2026-01-17"}]
+    )
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    response: Final = await get_monthly_active_users(
+        months=7,
+        tag_filter=None,
+        tag_filters=None,
+        custom_llm_provider=None,
+        user_api_key_dict=UserAPIKeyAuth(),
+    )
+
+    sql_query, *_ = prisma.db.query_raw.await_args.args
+    assert "'Mon YYYY'" in sql_query
+    assert response.results == [
+        TagActiveUsersResponse(
+            tag="prod",
+            active_users=2,
+            date="Jan 2026",
+            period_start="2025-12-19",
+            period_end="2026-01-17",
+        )
+    ]

@@ -16787,7 +16787,9 @@
         "activeUsersSubtitle": "Active users across different time periods",
         "perUserSubtitle": "Usage per end user",
         "periodLabel": "Active users period",
-        "viewLabel": "Activity view"
+        "viewLabel": "Activity view",
+        "monthsLabel": "Months",
+        "monthsOption": "Last {{count}} months"
       },
       "leaderboard": {
         "title": "Top Active Users",
@@ -16797,7 +16799,9 @@
           "rank": "Rank",
           "user": "User",
           "requests": "Requests"
-        }
+        },
+        "search": "Search by email or user ID",
+        "noMatches": "No users match that search"
       }
     },
     "customerSelect": {

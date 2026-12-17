@@ -17,6 +17,9 @@ import {
 } from "@/components/ui/combobox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
+import { DataTablePagination } from "@/components/shared/DataTable";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BarChart, STACKED_USAGE_PALETTE } from "@/components/shared/charts";
 import { ChartSkeleton, Panel, Segmented } from "@/app/(dashboard)/usage/_components/components/overview/Primitives";
 import { userAgentSummaryCall, tagDauCall, tagWauCall, tagMauCall, tagDistinctCall, leaderboardCall } from "./networking";
@@ -42,7 +45,7 @@ const SUMMARY_SLOTS = 4;
 
 const SELF_HOSTED_PROVIDER = "hosted_vllm";
 
-const LEADERBOARD_LIMIT = 100;
+const DEFAULT_MAU_MONTHS = 7;
 
 // New interfaces for the updated API response
 interface TagActiveUsersResponse {
@@ -83,45 +86,98 @@ interface LeaderboardUser {
 
 interface LeaderboardResponse {
   results: LeaderboardUser[];
+  total_count: number;
 }
 
 const LEADERBOARD_COLUMNS = ["rank", "user", "requests"] as const;
 
+const LEADERBOARD_PAGE_SIZE = 25;
+
+const MAU_MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
+
+function matchesLeaderboardSearch(user: LeaderboardUser, search: string): boolean {
+  const needle = search.trim().toLowerCase();
+  if (needle.length === 0) return true;
+  return (user.user_email ?? "").toLowerCase().includes(needle) || user.user_id.toLowerCase().includes(needle);
+}
+
 function LeaderboardTable({ users, loading }: { users: LeaderboardUser[]; loading: boolean }) {
   const { t } = useTranslation();
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(LEADERBOARD_PAGE_SIZE);
+
+  const matching = users.filter((user) => matchesLeaderboardSearch(user, search));
+  const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+  const visiblePage = Math.min(page, pageCount - 1);
+  const visible = matching.slice(visiblePage * pageSize, (visiblePage + 1) * pageSize);
+
   if (loading) return <ChartSkeleton className="h-32" />;
-  if (users.length === 0) {
-    return (
-      <div className="flex h-32 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
-        {t("usage.userAgentActivity.leaderboard.empty")}
-      </div>
-    );
-  }
+
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          {LEADERBOARD_COLUMNS.map((column) => (
-            <TableHead key={column} className={column === "requests" ? "text-right" : undefined}>
-              {t(`usage.userAgentActivity.leaderboard.columns.${column}`)}
-            </TableHead>
-          ))}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {users.map((user, index) => (
-          <TableRow key={user.user_id}>
-            <TableCell className="w-16 tabular-nums">{index + 1}</TableCell>
-            <TableCell className="max-w-0 truncate" title={user.user_email ?? user.user_id}>
-              {user.user_email ?? user.user_id}
-            </TableCell>
-            <TableCell className={NUMERIC_CELL_CLASS}>{formatAbbreviatedNumber(user.request_count)}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div className="grid gap-3">
+      <Input
+        value={search}
+        onChange={(event) => {
+          setSearch(event.target.value);
+          setPage(0);
+        }}
+        placeholder={t("usage.userAgentActivity.leaderboard.search")}
+        aria-label={t("usage.userAgentActivity.leaderboard.search")}
+        className="max-w-sm"
+      />
+      {matching.length === 0 ? (
+        <div className="flex h-32 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
+          {t(users.length === 0 ? "usage.userAgentActivity.leaderboard.empty" : "usage.userAgentActivity.leaderboard.noMatches")}
+        </div>
+      ) : (
+        <>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {LEADERBOARD_COLUMNS.map((column) => (
+                  <TableHead key={column} className={column === "requests" ? "text-right" : undefined}>
+                    {t(`usage.userAgentActivity.leaderboard.columns.${column}`)}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {visible.map((user, index) => (
+                <TableRow key={user.user_id}>
+                  <TableCell className="w-16 tabular-nums">{visiblePage * pageSize + index + 1}</TableCell>
+                  <TableCell className="max-w-0 truncate" title={user.user_email ?? user.user_id}>
+                    {user.user_email ?? user.user_id}
+                  </TableCell>
+                  <TableCell className={NUMERIC_CELL_CLASS}>{formatAbbreviatedNumber(user.request_count)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <DataTablePagination
+            page={visiblePage}
+            pageSize={pageSize}
+            rowCount={matching.length}
+            onPageChange={setPage}
+            onPageSizeChange={(next) => {
+              setPageSize(next);
+              setPage(0);
+            }}
+          />
+        </>
+      )}
+    </div>
   );
 }
+
+/** YYYY-MM-DD in the viewer's timezone, so a picked day means that day rather than the UTC one. */
+const formatLocalDate = (value: Date | undefined): string | undefined => {
+  if (!value) return undefined;
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
 
 // Helper function to extract user agent from tag
 const extractUserAgent = (tag: string): string => {
@@ -225,16 +281,14 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
   const [mauLoading, setMauLoading] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
-  const [leaderboardData, setLeaderboardData] = useState<LeaderboardResponse>({ results: [] });
+  const [leaderboardData, setLeaderboardData] = useState<LeaderboardResponse>({ results: [], total_count: 0 });
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [selfHostedOnly, setSelfHostedOnly] = useState(false);
   const providerFilter = selfHostedOnly ? SELF_HOSTED_PROVIDER : undefined;
 
   const [activityView, setActivityView] = useState<ActivityView>("active-users");
   const [period, setPeriod] = useState<ActivePeriod>("dau");
-
-  // Use today's date as the end date for all API calls
-  const today = new Date();
+  const [mauMonths, setMauMonths] = useState<number>(DEFAULT_MAU_MONTHS);
 
   const fetchAvailableTags = async () => {
     if (!accessToken) return;
@@ -255,7 +309,9 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setDauLoading(true);
     try {
-      const data = await tagDauCall(accessToken, today, {
+      const data = await tagDauCall(accessToken, {
+        startDate: formatLocalDate(dateValue.from),
+        endDate: formatLocalDate(dateValue.to),
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
@@ -273,7 +329,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setWauLoading(true);
     try {
-      const data = await tagWauCall(accessToken, today, {
+      const data = await tagWauCall(accessToken, {
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
@@ -291,7 +347,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setMauLoading(true);
     try {
-      const data = await tagMauCall(accessToken, today, {
+      const data = await tagMauCall(accessToken, mauMonths, {
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
@@ -328,7 +384,8 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     try {
       const data = await leaderboardCall({
         accessToken,
-        limit: LEADERBOARD_LIMIT,
+        startDate: formatLocalDate(dateValue.from),
+        endDate: formatLocalDate(dateValue.to),
         customLlmProvider: providerFilter,
       });
       setLeaderboardData(data);
@@ -344,7 +401,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     fetchAvailableTags();
   }, [accessToken]);
 
-  // Effect for DAU/WAU/MAU data (independent of date picker)
+  // DAU follows the date picker, WAU is always the last seven weeks, MAU the last mauMonths months.
   useEffect(() => {
     if (!accessToken) return;
 
@@ -355,7 +412,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, userAgentFilter, selectedTags, providerFilter]);
+  }, [accessToken, dateValue, userAgentFilter, selectedTags, providerFilter, mauMonths]);
 
   // Effect for summary data (depends on date picker)
   useEffect(() => {
@@ -377,7 +434,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, providerFilter]);
+  }, [accessToken, dateValue, providerFilter]);
 
   // Helper function to truncate user agent name (used with Ant Design Tooltip)
   const truncateUserAgent = (userAgent: string): string => {
@@ -480,38 +537,23 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
   const weeklyChartData = generateWeeklyChartData();
 
-  // Prepare monthly chart data (MAU) - always show all 7 months
+  // The proxy labels MAU buckets with the month and year ("Dec 2025"), so the chart keys off the
+  // labels it returned rather than recomputing them here, which would drift from the SQL.
   const generateMonthlyChartData = () => {
-    const chartData: any[] = [];
-
-    // Generate all 7 months (Month 1 through Month 7)
-    for (let monthNum = 1; monthNum <= 7; monthNum++) {
-      const monthEntry: any = { month: t("usage.userAgentActivity.monthLabel", { number: monthNum }) };
-
-      // Initialize all user agents to 0
+    const monthLabels = Array.from(new Set(mauData.results.map((item) => item.date)));
+    return monthLabels.map((monthLabel) => {
+      const monthEntry: Record<string, string | number> = { month: monthLabel };
+      mauData.results
+        .filter((item) => item.date === monthLabel)
+        .forEach((item) => {
+          monthEntry[extractUserAgent(item.tag)] = item.active_users;
+        });
       allMauTags.forEach((tag) => {
         const userAgent = extractUserAgent(tag);
-        monthEntry[userAgent] = 0;
+        if (!(userAgent in monthEntry)) monthEntry[userAgent] = 0;
       });
-
-      chartData.push(monthEntry);
-    }
-
-    // Fill in actual data
-    mauData.results.forEach((item) => {
-      const userAgent = extractUserAgent(item.tag);
-      // Extract month number from the date field (e.g., "Month 1 (Jul)" -> "Month 1")
-      const monthMatch = item.date.match(/Month (\d+)/);
-      if (monthMatch) {
-        const monthLabel = t("usage.userAgentActivity.monthLabel", { number: monthMatch[1] });
-        const monthEntry = chartData.find((d) => d.month === monthLabel);
-        if (monthEntry) {
-          monthEntry[userAgent] = item.active_users;
-        }
-      }
+      return monthEntry;
     });
-
-    return chartData;
   };
 
   const monthlyChartData = generateMonthlyChartData();
@@ -688,6 +730,25 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         }
       >
         <div hidden={activityView !== "active-users"}>
+          {activityView === "active-users" && period === "mau" && (
+            <div className="mb-3 flex items-center gap-2">
+              <label htmlFor="mau-months" className="text-xs text-muted-foreground">
+                {t("usage.userAgentActivity.activity.monthsLabel")}
+              </label>
+              <Select value={String(mauMonths)} onValueChange={(next) => setMauMonths(Number(next))}>
+                <SelectTrigger id="mau-months" className="h-8 w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MAU_MONTH_OPTIONS.map((monthCount) => (
+                    <SelectItem key={monthCount} value={String(monthCount)}>
+                      {t("usage.userAgentActivity.activity.monthsOption", { count: monthCount })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           {activeUserCharts.map((chart) => (
             <div key={chart.value} hidden={period !== chart.value}>
               <h4 className="mb-2 text-xs text-muted-foreground">{chart.title}</h4>
