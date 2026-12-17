@@ -18,11 +18,10 @@ from typing import Any, List, Optional
 
 import pytest
 
-sys.path.insert(
-    0, os.path.abspath("../../../..")
-)  # Adds the repo root to the system path
+sys.path.insert(0, os.path.abspath("../../../.."))  # Adds the repo root to the system path
 
 from litellm.proxy._types import (
+    LitellmUserRoles,
     ApproveServiceAccountRequest,
     RejectServiceAccountRequest,
     RequestRotationRequest,
@@ -129,9 +128,7 @@ def _make_key(token: str = "tok-1", key_alias: str = "ka", blocked: bool = False
     )
 
 
-def _assert_approved_sa_user_row_synced(
-    update_call, team_id: str, user_email: Optional[str] = None
-):
+def _assert_approved_sa_user_row_synced(update_call, team_id: str, user_email: Optional[str] = None):
     upd = update_call.call_args.kwargs
     assert upd["where"] == {"user_id": "sa-1"}
     assert upd["data"]["team_id"] == team_id
@@ -195,9 +192,7 @@ def mock_key_helpers(mocker):
     }
     activate = mocker.AsyncMock()
     mocker.patch(MODULE + ".generate_key_helper_fn", gen)
-    mocker.patch(
-        MODULE + "._activate_service_account_and_block_previous_keys", activate
-    )
+    mocker.patch(MODULE + "._activate_service_account_and_block_previous_keys", activate)
     return gen, activate
 
 
@@ -222,9 +217,7 @@ def mock_slack(mocker):
     proxy_logging.slack_alerting_instance = slack_instance
     mocker.patch(MODULE + ".proxy_logging_obj", proxy_logging, create=True)
     # The helper imports proxy_logging_obj lazily from proxy_server.
-    mocker.patch(
-        "litellm.proxy.proxy_server.proxy_logging_obj", proxy_logging
-    )
+    mocker.patch("litellm.proxy.proxy_server.proxy_logging_obj", proxy_logging)
     return slack_instance
 
 
@@ -241,7 +234,8 @@ async def test_list_my_keys_filters_active_no_rotation(mock_prisma, mock_slack):
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
 
     resp = await sae.list_service_accounts(
-        status="my_keys", owner_user_id="owner-1",
+        status="my_keys",
+        owner_user_id="owner-1",
         user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
     )
 
@@ -281,9 +275,7 @@ async def test_list_rotation_requests(mock_prisma, mock_slack):
     mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[sa])
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
 
-    resp = await sae.list_service_accounts(
-        status="rotation_requests", user_api_key_dict=UserAPIKeyAuth(user_id="admin")
-    )
+    await sae.list_service_accounts(status="rotation_requests", user_api_key_dict=UserAPIKeyAuth(user_id="admin"))
     where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
     assert where == {"is_active": True, "is_key_rotation_requested": True}
 
@@ -291,9 +283,11 @@ async def test_list_rotation_requests(mock_prisma, mock_slack):
 @pytest.mark.asyncio
 async def test_list_invalid_status_400(mock_prisma, mock_slack):
     with pytest.raises(Exception):
-        await sae.list_service_accounts(
-            status="bogus", user_api_key_dict=UserAPIKeyAuth(user_id="admin")
-        )
+        await sae.list_service_accounts(status="bogus", user_api_key_dict=UserAPIKeyAuth(user_id="admin"))
+
+
+def _admin_auth(user_id: str = "admin") -> UserAPIKeyAuth:
+    return UserAPIKeyAuth(user_id=user_id, user_role=LitellmUserRoles.PROXY_ADMIN)
 
 
 # ─── request-rotation ────────────────────────────────────────────────────────
@@ -334,6 +328,85 @@ async def test_request_rotation_non_owner_403(mock_prisma, mock_slack):
 
 
 @pytest.mark.asyncio
+async def test_request_rotation_body_spoofed_owner_id_rejected(mock_prisma, mock_slack):
+    """The authorization decision must use the authenticated principal, not
+    the request body: a caller whose own user_id is not in owner_ids cannot
+    flip the rotation flag by naming an owner in requested_by_user_id."""
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-1", owner_ids=["owner-1", "owner-2"], is_active=True)
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
+
+    with pytest.raises(Exception) as e:
+        await sae.request_service_account_rotation(
+            data=RequestRotationRequest(user_id="sa-1", requested_by_user_id="owner-1"),
+            user_api_key_dict=UserAPIKeyAuth(user_id="stranger"),
+        )
+    assert "403" in str(e.value) or "owner" in str(e.value).lower()
+    mock_prisma.db.litellm_serviceaccounttable.update.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_request_rotation_admin_may_file_on_behalf_of_owner(mock_prisma, mock_slack):
+    """A full proxy admin (the grid proxy delegation) may file a rotation on
+    behalf of a named owner; the named owner must still be in owner_ids."""
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-1", owner_ids=["owner-1", "owner-2"], is_active=True)
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
+
+    resp = await sae.request_service_account_rotation(
+        data=RequestRotationRequest(user_id="sa-1", requested_by_user_id="owner-1"),
+        user_api_key_dict=_admin_auth(user_id="grid-proxy-service"),
+    )
+    assert resp["success"] is True
+    mock_prisma.db.litellm_serviceaccounttable.update.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_request_rotation_admin_behalf_of_non_owner_rejected(mock_prisma, mock_slack):
+    """Even a proxy admin cannot file a rotation naming someone who is not an
+    owner: the delegation grants filing on behalf of owners only."""
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-1", owner_ids=["owner-1", "owner-2"], is_active=True)
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+
+    with pytest.raises(Exception) as e:
+        await sae.request_service_account_rotation(
+            data=RequestRotationRequest(user_id="sa-1", requested_by_user_id="stranger"),
+            user_api_key_dict=_admin_auth(user_id="grid-proxy-service"),
+        )
+    assert "403" in str(e.value) or "owner" in str(e.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_approve_non_admin_403(mock_prisma, mock_key_helpers, mock_slack):
+    """Approve mints/extends service-account key material, so it must require
+    the full proxy-admin role in the handler, not just route allowlists."""
+    with pytest.raises(Exception) as e:
+        await sae.approve_service_account(
+            data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
+            user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.INTERNAL_USER),
+        )
+    assert "403" in str(e.value) or "proxy admin" in str(e.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_reject_non_admin_403(mock_prisma, mock_slack):
+    """Reject can delete the underlying user row, so it must require the full
+    proxy-admin role in the handler."""
+    with pytest.raises(Exception) as e:
+        await sae.reject_service_account(
+            data=RejectServiceAccountRequest(user_id="sa-1"),
+            user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.INTERNAL_USER),
+        )
+    assert "403" in str(e.value) or "proxy admin" in str(e.value).lower()
+
+
+@pytest.mark.asyncio
 async def test_request_rotation_not_active_409(mock_prisma, mock_slack):
     from unittest.mock import AsyncMock
 
@@ -350,9 +423,7 @@ async def test_request_rotation_not_active_409(mock_prisma, mock_slack):
 async def test_request_rotation_already_requested_409(mock_prisma, mock_slack):
     from unittest.mock import AsyncMock
 
-    sa = _make_sa(
-        user_id="sa-1", owner_ids=["owner-1"], is_active=True, is_key_rotation_requested=True
-    )
+    sa = _make_sa(user_id="sa-1", owner_ids=["owner-1"], is_active=True, is_key_rotation_requested=True)
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
     with pytest.raises(Exception):
         await sae.request_service_account_rotation(
@@ -377,9 +448,7 @@ async def test_request_rotation_not_found_404(mock_prisma, mock_slack):
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_pending(
-    mock_prisma, mock_key_helpers, mock_slack, mock_add_user_to_team
-):
+async def test_approve_creation_pending(mock_prisma, mock_key_helpers, mock_slack, mock_add_user_to_team):
     from unittest.mock import AsyncMock
 
     gen, activate = mock_key_helpers
@@ -388,7 +457,7 @@ async def test_approve_creation_pending(
 
     resp = await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     assert resp.user_id == "sa-1"
     # The plaintext key is GPG-encrypted to the SA's stored public key — the
@@ -459,7 +528,7 @@ async def test_approve_creation_applies_approver_edits(
             requested_parallel_requests_limit=10,
             owner_ids=["owner-1", "owner-3"],
         ),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     assert resp.key.startswith("-----BEGIN PGP MESSAGE-----")
     assert _decrypt_armored(resp.key) == "sk-new-key-value"
@@ -495,9 +564,7 @@ async def test_approve_creation_applies_approver_edits(
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_sends_updated_details_to_slack(
-    mock_prisma, mock_key_helpers, mock_slack, mocker
-):
+async def test_approve_creation_sends_updated_details_to_slack(mock_prisma, mock_key_helpers, mock_slack, mocker):
     """Creation approval sends the post-edit service-account details to Slack."""
     from unittest.mock import AsyncMock
 
@@ -538,15 +605,13 @@ async def test_approve_creation_sends_updated_details_to_slack(
             requested_parallel_requests_limit=10,
             owner_ids=["owner-1", "owner-3"],
         ),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     import asyncio
 
     await asyncio.sleep(0)
-    messages = [
-        call.kwargs["message"] for call in mock_slack.send_dm_file.await_args_list
-    ]
+    messages = [call.kwargs["message"] for call in mock_slack.send_dm_file.await_args_list]
     message = next(msg for msg in messages if "creation approved" in msg)
     assert "Name: new-name" in message
     assert "Use case: new-use-case" in message
@@ -563,9 +628,7 @@ async def test_approve_creation_sends_updated_details_to_slack(
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_syncs_user_email_on_name_edit(
-    mock_prisma, mock_key_helpers, mock_slack
-):
+async def test_approve_creation_syncs_user_email_on_name_edit(mock_prisma, mock_key_helpers, mock_slack):
     """When the approver edits the name on a creation-approve, the SA user
     row's user_email is re-synced to <name>-service-account@juspay.in so it
     stays equal to the new key_alias."""
@@ -583,10 +646,8 @@ async def test_approve_creation_syncs_user_email_on_name_edit(
     mock_prisma.db.litellm_usertable.update = AsyncMock()
 
     await sae.approve_service_account(
-        data=ApproveServiceAccountRequest(
-            user_id="sa-1", duration="30d", team_id="team-1", name="new-name"
-        ),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1", name="new-name"),
+        user_api_key_dict=_admin_auth(),
     )
     # user table email synced to the edited name's alias email, and approval
     # scopes the SA user to the selected team only.
@@ -599,9 +660,7 @@ async def test_approve_creation_syncs_user_email_on_name_edit(
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_syncs_user_team_and_models_without_name_edit(
-    mock_prisma, mock_key_helpers, mock_slack
-):
+async def test_approve_creation_syncs_user_team_and_models_without_name_edit(mock_prisma, mock_key_helpers, mock_slack):
     """A creation-approve with no name edit must still scope the SA user row
     to the selected team and no-default-models; the provisional email stays
     untouched because it was set at filing time."""
@@ -614,7 +673,7 @@ async def test_approve_creation_syncs_user_team_and_models_without_name_edit(
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     mock_prisma.db.litellm_usertable.update.assert_called_once()
     _assert_approved_sa_user_row_synced(
@@ -641,7 +700,7 @@ async def test_approve_rotation_does_not_touch_user_email(
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="90d"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     mock_prisma.db.litellm_usertable.update.assert_not_called()
     mock_add_user_to_team.assert_not_called()
@@ -677,10 +736,8 @@ async def test_approve_creation_owner_ids_below_two_400(mock_prisma, mock_key_he
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
     with pytest.raises(Exception):
         await sae.approve_service_account(
-            data=ApproveServiceAccountRequest(
-                user_id="sa-1", duration="30d", owner_ids=["only-one"]
-            ),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", owner_ids=["only-one"]),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -695,7 +752,7 @@ async def test_approve_without_team_400(mock_prisma, mock_key_helpers, mock_slac
     with pytest.raises(Exception):
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -713,14 +770,15 @@ async def test_approve_rotation_extends_existing_key_expiry_in_place(mock_prisma
     sa = _make_sa(user_id="sa-1", name="my-sa", is_active=True, is_key_rotation_requested=True)
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
     mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
-    existing_key = _NS(token="existing-hash", team_id="existing-team", blocked=False,
-                      expires=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    existing_key = _NS(
+        token="existing-hash", team_id="existing-team", blocked=False, expires=datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[existing_key])
     mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
 
     resp = await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="90d"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     # No new key minted, no prior key blocked — the existing key is extended.
@@ -750,9 +808,7 @@ async def test_approve_rotation_extends_existing_key_expiry_in_place(mock_prisma
 
 
 @pytest.mark.asyncio
-async def test_approve_rotation_sends_slack_notification(
-    mock_prisma, mock_key_helpers, mock_slack, mocker
-):
+async def test_approve_rotation_sends_slack_notification(mock_prisma, mock_key_helpers, mock_slack, mocker):
     """Rotation approval notifies owners with the updated active/no-rotation state."""
     from unittest.mock import AsyncMock
 
@@ -780,15 +836,13 @@ async def test_approve_rotation_sends_slack_notification(
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="90d"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     import asyncio
 
     await asyncio.sleep(0)
-    messages = [
-        call.kwargs["message"] for call in mock_slack.send_dm.await_args_list
-    ]
+    messages = [call.kwargs["message"] for call in mock_slack.send_dm.await_args_list]
     message = next(msg for msg in messages if "rotation approved" in msg)
     assert "Status: Active" in message
     assert "Key rotation requested: No" in message
@@ -804,14 +858,15 @@ async def test_approve_rotation_never_expire_duration(mock_prisma, mock_key_help
     sa = _make_sa(user_id="sa-1", is_active=True, is_key_rotation_requested=True)
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
     mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
-    existing_key = _NS(token="existing-hash", team_id="existing-team", blocked=False,
-                      expires=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    existing_key = _NS(
+        token="existing-hash", team_id="existing-team", blocked=False, expires=datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[existing_key])
     mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
 
     resp = await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     vt_kwargs = mock_prisma.db.litellm_verificationtoken.update.call_args.kwargs
     assert vt_kwargs["data"] == {"expires": None}
@@ -828,14 +883,15 @@ async def test_approve_rotation_one_year_duration(mock_prisma, mock_key_helpers,
     sa = _make_sa(user_id="sa-1", is_active=True, is_key_rotation_requested=True)
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
     mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
-    existing_key = _NS(token="existing-hash", team_id="existing-team", blocked=False,
-                      expires=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    existing_key = _NS(
+        token="existing-hash", team_id="existing-team", blocked=False, expires=datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[existing_key])
     mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
 
-    resp = await sae.approve_service_account(
+    await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="1y"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     new_expires = mock_prisma.db.litellm_verificationtoken.update.call_args.kwargs["data"]["expires"]
     assert isinstance(new_expires, datetime)
@@ -855,7 +911,7 @@ async def test_approve_rotation_no_existing_key_400(mock_prisma, mock_key_helper
     with pytest.raises(Exception):
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="sa-1", duration="90d"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -869,7 +925,7 @@ async def test_approve_not_pending_409(mock_prisma, mock_key_helpers, mock_slack
     with pytest.raises(Exception):
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -881,7 +937,7 @@ async def test_approve_not_found_404(mock_prisma, mock_key_helpers, mock_slack):
     with pytest.raises(Exception):
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="missing", duration="30d"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -904,7 +960,7 @@ async def test_approve_slack_failure_does_not_fail(mock_prisma, mock_key_helpers
 
     resp = await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     # Approve still succeeded — the key is GPG-encrypted but returned.
     assert resp.key.startswith("-----BEGIN PGP MESSAGE-----")
@@ -925,13 +981,11 @@ async def test_reject_creation_deletes_sa_and_user(mock_prisma, mock_slack):
 
     resp = await sae.reject_service_account(
         data=RejectServiceAccountRequest(user_id="sa-1", reason="not needed"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     assert resp["success"] is True
     mock_prisma.db.litellm_serviceaccounttable.delete.assert_called_once()
-    assert mock_prisma.db.litellm_serviceaccounttable.delete.call_args.kwargs["where"] == {
-        "user_id": "sa-1"
-    }
+    assert mock_prisma.db.litellm_serviceaccounttable.delete.call_args.kwargs["where"] == {"user_id": "sa-1"}
     mock_prisma.db.litellm_usertable.delete.assert_called_once()
 
 
@@ -947,7 +1001,7 @@ async def test_reject_creation_user_delete_failure_non_blocking(mock_prisma, moc
     # Should not raise — SA row is the contract; orphan user cleanup is best-effort.
     resp = await sae.reject_service_account(
         data=RejectServiceAccountRequest(user_id="sa-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     assert resp["success"] is True
     mock_prisma.db.litellm_serviceaccounttable.delete.assert_called_once()
@@ -964,7 +1018,7 @@ async def test_reject_rotation_clears_flag_only(mock_prisma, mock_slack):
 
     resp = await sae.reject_service_account(
         data=RejectServiceAccountRequest(user_id="sa-1", reason="too soon"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     assert resp["success"] is True
     # Only the flag is cleared; SA row is NOT deleted.
@@ -975,9 +1029,7 @@ async def test_reject_rotation_clears_flag_only(mock_prisma, mock_slack):
 
 
 @pytest.mark.asyncio
-async def test_reject_rotation_sends_slack_notification(
-    mock_prisma, mock_slack, mocker
-):
+async def test_reject_rotation_sends_slack_notification(mock_prisma, mock_slack, mocker):
     """Rotation rejection notifies owners and shows the cleared rotation flag."""
     from unittest.mock import AsyncMock
 
@@ -997,15 +1049,13 @@ async def test_reject_rotation_sends_slack_notification(
 
     await sae.reject_service_account(
         data=RejectServiceAccountRequest(user_id="sa-1", reason="too soon"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     import asyncio
 
     await asyncio.sleep(0)
-    messages = [
-        call.kwargs["message"] for call in mock_slack.send_dm.await_args_list
-    ]
+    messages = [call.kwargs["message"] for call in mock_slack.send_dm.await_args_list]
     message = next(msg for msg in messages if "rotation rejected" in msg)
     assert "Status: Active" in message
     assert "Key rotation requested: No" in message
@@ -1021,7 +1071,7 @@ async def test_reject_not_pending_409(mock_prisma, mock_slack):
     with pytest.raises(Exception):
         await sae.reject_service_account(
             data=RejectServiceAccountRequest(user_id="sa-1"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -1033,7 +1083,7 @@ async def test_reject_not_found_404(mock_prisma, mock_slack):
     with pytest.raises(Exception):
         await sae.reject_service_account(
             data=RejectServiceAccountRequest(user_id="missing"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
 
 
@@ -1078,9 +1128,7 @@ def test_gpg_encrypt_round_trip():
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_encrypts_key_when_public_key_present(
-    mock_prisma, mock_key_helpers, mock_slack
-):
+async def test_approve_creation_encrypts_key_when_public_key_present(mock_prisma, mock_key_helpers, mock_slack):
     """Creation-approve with a stored public key returns the GPG-encrypted key
     (not the plaintext) and the encrypted block decrypts back to the minted key."""
     from unittest.mock import AsyncMock
@@ -1099,7 +1147,7 @@ async def test_approve_creation_encrypts_key_when_public_key_present(
 
     resp = await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
     # The plaintext key ("sk-new-key-value" from mock_key_helpers) is encrypted.
     assert resp.key.startswith("-----BEGIN PGP MESSAGE-----")
@@ -1107,9 +1155,7 @@ async def test_approve_creation_encrypts_key_when_public_key_present(
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_fails_when_public_key_missing(
-    mock_prisma, mock_key_helpers, mock_slack
-):
+async def test_approve_creation_fails_when_public_key_missing(mock_prisma, mock_key_helpers, mock_slack):
     """A creation-approve with no public key on file fails with 500 rather than
     leaking the plaintext key back to the caller."""
     from unittest.mock import AsyncMock
@@ -1129,7 +1175,7 @@ async def test_approve_creation_fails_when_public_key_missing(
     with pytest.raises(Exception) as e:
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
     assert getattr(e.value, "status_code", None) == 500
     gen.assert_not_awaited()
@@ -1137,9 +1183,7 @@ async def test_approve_creation_fails_when_public_key_missing(
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_fails_on_encrypt_error(
-    mock_prisma, mock_key_helpers, mock_slack
-):
+async def test_approve_creation_fails_on_encrypt_error(mock_prisma, mock_key_helpers, mock_slack):
     """A malformed public key makes _gpg_encrypt raise 500 — the plaintext key
     is never returned."""
     from unittest.mock import AsyncMock
@@ -1151,9 +1195,7 @@ async def test_approve_creation_fails_on_encrypt_error(
         is_active=False,
         is_key_rotation_requested=False,
         # Passes the structural header/footer check but pgpy can't parse it.
-        public_key=(
-            "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\ngarbage\n-----END PGP PUBLIC KEY BLOCK-----"
-        ),
+        public_key=("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\ngarbage\n-----END PGP PUBLIC KEY BLOCK-----"),
         requester="requester-1",
     )
     mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
@@ -1163,7 +1205,7 @@ async def test_approve_creation_fails_on_encrypt_error(
     with pytest.raises(Exception) as e:
         await sae.approve_service_account(
             data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-            user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+            user_api_key_dict=_admin_auth(),
         )
     assert getattr(e.value, "status_code", None) == 500
     activate.assert_not_awaited()
@@ -1200,9 +1242,7 @@ def test_gpg_encrypt_reports_missing_python313_imghdr_dependency(mocker):
 
 
 @pytest.mark.asyncio
-async def test_approve_creation_dm_sent_with_encrypted_key(
-    mock_prisma, mock_key_helpers, mock_slack, mocker
-):
+async def test_approve_creation_dm_sent_with_encrypted_key(mock_prisma, mock_key_helpers, mock_slack, mocker):
     """Creation-approve DMs the requester the encrypted key as filename.gpg."""
     from unittest.mock import AsyncMock
 
@@ -1226,7 +1266,7 @@ async def test_approve_creation_dm_sent_with_encrypted_key(
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     # The DM task is fire-and-forget; let the event loop drain it.
@@ -1277,15 +1317,13 @@ async def test_approve_creation_encrypted_file_falls_through_to_owner(
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     import asyncio
 
     await asyncio.sleep(0)
-    sent_to = [
-        call.kwargs["user_email"] for call in mock_slack.send_dm_file.await_args_list
-    ]
+    sent_to = [call.kwargs["user_email"] for call in mock_slack.send_dm_file.await_args_list]
     assert sent_to == ["requester@juspay.in", "owner@juspay.in"]
     owner_call = mock_slack.send_dm_file.await_args_list[1]
     assert owner_call.kwargs["filename"] == "filename.gpg"
@@ -1318,7 +1356,7 @@ async def test_approve_creation_falls_back_to_encrypted_text_when_file_upload_fa
 
     await sae.approve_service_account(
         data=ApproveServiceAccountRequest(user_id="sa-1", duration="30d", team_id="team-1"),
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=_admin_auth(),
     )
 
     import asyncio
@@ -1326,9 +1364,7 @@ async def test_approve_creation_falls_back_to_encrypted_text_when_file_upload_fa
     await asyncio.sleep(0)
     assert mock_slack.send_dm_file.await_count >= 1
     assert mock_slack.send_dm.await_count >= 1
-    messages = [
-        call.kwargs["message"] for call in mock_slack.send_dm.await_args_list
-    ]
+    messages = [call.kwargs["message"] for call in mock_slack.send_dm.await_args_list]
     msg = next(message for message in messages if "Save it as `filename.gpg`" in message)
     assert "Save it as `filename.gpg`" in msg
     assert "gpg --decrypt filename.gpg" in msg

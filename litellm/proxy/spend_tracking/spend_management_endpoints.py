@@ -4428,6 +4428,19 @@ async def _assert_user_can_view_request_id(
     )
 
 
+def _sql_in_placeholders(count: int, start_index: int) -> str:
+    """Build a ``$n, $n+1, ...`` placeholder list for a SQL IN clause.
+
+    Every fragment is a generated ``$<digit>`` token; the caller binds the
+    actual values as query parameters. Fails closed if the inputs are not
+    plain non-negative integers so a non-generated string can never be
+    interpolated into the query text.
+    """
+    if not isinstance(count, int) or not isinstance(start_index, int) or count < 0 or start_index < 1:
+        raise ValueError("count and start_index must be non-negative integers")
+    return ", ".join(f"${start_index + i}" for i in range(count))
+
+
 async def _assert_user_can_view_token_rows(
     prisma_client,
     user_api_key_dict: UserAPIKeyAuth,
@@ -4560,7 +4573,7 @@ async def concurrent_request_logs(
             if not tokens:
                 return {}
 
-            token_placeholders = ", ".join([f"${i + 2}" for i in range(len(tokens))])
+            token_placeholders = _sql_in_placeholders(len(tokens), 2)
             sql_query = f"""
             SELECT
                 vt.key_alias as key_alias,
@@ -4894,7 +4907,7 @@ async def concurrent_request_rate_limit_hits(
         # Step 2: query SpendLogs for MPR 429 failures in the time range.
         # error_information is read from metadata the same way the failure logs
         # analytics endpoint does: (metadata::jsonb)->'error_information'->>'<field>'.
-        token_placeholders = ", ".join([f"${i + 3}" for i in range(len(tokens))])
+        token_placeholders = _sql_in_placeholders(len(tokens), 3)
         base_query = f"""
         FROM "LiteLLM_SpendLogs"
         WHERE status = 'failure'
@@ -5282,7 +5295,7 @@ async def concurrent_request_timeline(
 
         # SpendLogs concurrency per minute — single generate_series query, same
         # active-at-T definition as the Concurrent Request Logs view.
-        token_placeholders = ", ".join([f"${i + 3}" for i in range(len(tokens))])
+        token_placeholders = _sql_in_placeholders(len(tokens), 3)
         spend_sql = f"""
         SELECT
             ts AS bucket,

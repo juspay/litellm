@@ -5250,7 +5250,9 @@ def _legacy_sha256_window_open() -> bool:
 async def migrate_passwords_to_scrypt_async(prisma_client) -> str:
     """
     Migrate plaintext passwords in the DB to scrypt. SHA256 passwords
-    are left alone (they migrate on next login via the SHA256 fallback).
+    are left alone (they migrate on next login via the SHA256 fallback),
+    but they are reported (count + user ids) so the operator can force
+    resets before the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS deadline.
     Skips quickly if no plaintext passwords exist.
     """
     all_with_pw = await UserRepository(prisma_client).table.find_many(
@@ -5263,6 +5265,14 @@ async def migrate_passwords_to_scrypt_async(prisma_client) -> str:
     plaintext_users = [
         u for u in all_with_pw if u.password and not u.password.startswith("scrypt:") and not _is_sha256_hex(u.password)
     ]
+    legacy_sha256_users = [u.user_id for u in all_with_pw if u.password and _is_sha256_hex(u.password)]
+    if legacy_sha256_users:
+        verbose_proxy_logger.error(
+            "Legacy unsalted SHA-256 password hashes remain for %d users (offline-crackable if the DB leaks). "
+            "Force a password reset for these users before the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS deadline: %s",
+            len(legacy_sha256_users),
+            legacy_sha256_users,
+        )
     if not plaintext_users:
         return "No plaintext passwords found"
 

@@ -58,7 +58,9 @@ BACKEND_PATH_PREFIXES: tuple[str, ...] = (
     "/v2/guardrails/",
     # MCP server admin + BYOK OAuth flow (UI-initiated)
     "/v1/mcp/",
-    "/test/",
+    # Concrete /test/ routes (broad prefix would silently expose future endpoints)
+    "/test/connection",
+    "/test/tools/list",
     # Budgets / tags / workflows / memory mgmt
     "/budget/",
     "/tag/",
@@ -91,12 +93,37 @@ BACKEND_PATH_PREFIXES: tuple[str, ...] = (
     "/email/",
     "/add/allowed_ip",
     "/delete/allowed_ip",
-    "/get/",
+    # Concrete /get/ routes (listed individually — a broad /get/ prefix would
+    # silently expose any future endpoint registered under it)
+    "/get/allowed_ips",
+    "/get/config/callbacks",
+    "/get/default_team_settings",
+    "/get/internal_user_settings",
+    "/get/mcp_semantic_filter_settings",
+    "/get/sso_settings",
+    "/get/ui_settings",
+    "/get/ui_theme_settings",
     # Enterprise admin
     "/enterprise/",
-    # Debug / config / profiling
-    "/debug/",
-    "/config/",
+    # Debug / config / profiling (concrete /debug/ routes)
+    "/debug/asyncio-tasks",
+    "/debug/memory/details",
+    "/debug/memory/gc/configure",
+    "/debug/memory/summary",
+    # Concrete /config/ routes
+    "/config/callback/delete",
+    "/config/cost_discount_config",
+    "/config/cost_margin_config",
+    "/config/field/delete",
+    "/config/field/info",
+    "/config/field/update",
+    "/config/list",
+    "/config/pass_through_endpoint",
+    "/config/pass_through_endpoint/team/{team_id}",
+    "/config/pass_through_endpoint/{endpoint_id}",
+    "/config/pass_through_endpoints/settings",
+    "/config/update",
+    "/config/yaml",
     "/memory-usage-in-mem-cache",
     "/otel-spans",
     "/lazy/",
@@ -105,8 +132,14 @@ BACKEND_PATH_PREFIXES: tuple[str, ...] = (
     "/reload/",
     "/schedule/",
     "/settings",
-    "/update/",
-    "/upload/",
+    # Concrete /update/ routes
+    "/update/default_team_settings",
+    "/update/internal_user_settings",
+    "/update/mcp_semantic_filter_settings",
+    "/update/sso_settings",
+    "/update/ui_settings",
+    "/update/ui_theme_settings",
+    "/upload/logo",
     # Dev / admin utilities
     "/utils/",
     # UI bootstrap helpers (assets the dashboard fetches)
@@ -118,7 +151,18 @@ BACKEND_PATH_PREFIXES: tuple[str, ...] = (
     "/ui_discovery/",
     "/ui-config",
     "/sso_settings",
-    "/public/",
+    # Concrete /public/ routes (unauthenticated informational surfaces)
+    "/public/agent_hub",
+    "/public/agents/fields",
+    "/public/endpoints",
+    "/public/litellm_blog_posts",
+    "/public/litellm_model_cost_map",
+    "/public/mcp_hub",
+    "/public/model_hub",
+    "/public/model_hub/info",
+    "/public/providers",
+    "/public/providers/fields",
+    "/public/skill_hub",
     "/robots.txt",
     # Health (k8s probes)
     "/health",

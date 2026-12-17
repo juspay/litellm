@@ -1380,7 +1380,7 @@ async def get_category_yaml(category_name: str):
             "file_type": file_type,
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading category file: {str(e)}")
+        raise internal_error("Error reading category file: %s", e)
 
 
 @router.get(
@@ -1412,7 +1412,7 @@ async def get_major_airlines():
             airlines = json.load(f)
         return {"airlines": airlines}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading major_airlines.json: {str(e)}") from e
+        raise internal_error("Error reading major_airlines.json: %s", e)
 
 
 @router.post(
@@ -1502,8 +1502,8 @@ async def validate_blocked_words_file(request: Dict[str, str]):
     except yaml.YAMLError as e:
         return {"valid": False, "error": f"Invalid YAML syntax: {str(e)}"}
     except Exception as e:
-        verbose_proxy_logger.exception("Error validating blocked words file")
-        return {"valid": False, "error": f"Validation error: {str(e)}"}
+        verbose_proxy_logger.exception("Error validating blocked words file: %s", e)
+        return {"valid": False, "error": "Validation error"}
 
 
 def _get_field_type_from_annotation(field_annotation: Any) -> str:

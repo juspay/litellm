@@ -314,6 +314,7 @@ from litellm.proxy.common_utils.load_config_utils import (
 from litellm.proxy.common_utils.model_listing_utils import TeamModelNameTranslator
 from litellm.proxy.common_utils.openai_endpoint_utils import (
     remove_sensitive_info_from_deployment,
+    sanitize_url_credentials,
 )
 from litellm.proxy.common_utils.proxy_state import ProxyState
 from litellm.proxy.common_utils.reset_budget_job import ResetBudgetJob
@@ -11426,11 +11427,16 @@ async def _apply_search_filter_to_models(
         return _byok_row_outside_caller_teams(model_info_dict, allowed_team_ids)
 
     # api_base is infra topology (internal endpoint URLs, private IPs) and is
-    # stripped from non-admin model/info responses; only full proxy admins may
-    # use it as a search key so non-admins can't probe deployment endpoints
-    # through the search oracle. The served model name stays matchable for
-    # everyone because deployments are discoverable by model anyway.
-    caller_gets_infra = user_api_key_dict is not None and _caller_gets_infra_metadata(user_api_key_dict)
+    # stripped from non-admin model/info responses; only FULL proxy admins may
+    # use it as a search key. View-only admins still receive api_base in the
+    # response (they need it for the dashboard), but the search path is a
+    # distinct probe surface: substring matching turns it into a per-term
+    # boolean oracle over every deployment's endpoint URLs, private IPs, and
+    # bucket-adjacent topology, including via the wildcard-expansion and DB
+    # search paths that fetch rows before re-applying caller scope. The served
+    # model name stays matchable for everyone because deployments are
+    # discoverable by model anyway.
+    caller_is_full_admin = user_api_key_dict is not None and user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
 
     def _model_matches_search(m: Dict[str, Any]) -> bool:
         # Team BYOK models persist an internal `model_name`
@@ -11445,7 +11451,7 @@ async def _apply_search_filter_to_models(
         if search_lower in team_public_model_name.lower():
             return True
         litellm_params = m.get("litellm_params") or {}
-        search_fields = ("model", "api_base") if caller_gets_infra else ("model",)
+        search_fields = ("model", "api_base") if caller_is_full_admin else ("model",)
         for field in search_fields:
             value = litellm_params.get(field) or ""
             if isinstance(value, str) and search_lower in value.lower():
@@ -14174,9 +14180,12 @@ async def get_image():
         logo_path = default_logo
 
     # Remote logo URLs are loaded by the browser. The proxy should not fetch
-    # arbitrary admin-configured URLs server-side.
+    # arbitrary admin-configured URLs server-side. The operator-set URL is
+    # scrubbed of embedded credentials before redirecting so a value that
+    # picked up user:pass or credential query params cannot leak them in the
+    # Location header.
     if logo_path.startswith(("http://", "https://")):
-        return RedirectResponse(url=logo_path)
+        return RedirectResponse(url=sanitize_url_credentials(logo_path))
 
     # Default logo (resolved from the bundled asset, not user-controlled).
     safe_logo = resolve_validated_local_image_path(logo_path)
@@ -14204,7 +14213,7 @@ async def get_favicon():
         raise HTTPException(status_code=404, detail="Default favicon not found")
 
     if favicon_url.startswith(("http://", "https://")):
-        return RedirectResponse(url=favicon_url)
+        return RedirectResponse(url=sanitize_url_credentials(favicon_url))
     else:
         safe_favicon = resolve_validated_local_image_path(favicon_url)
         if safe_favicon is not None:

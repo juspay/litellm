@@ -70,6 +70,7 @@ from litellm.proxy._types import (
     ServiceAccountListItem,
     ServiceAccountListResponse,
     SpecialModelNames,
+    LitellmUserRoles,
     UserAPIKeyAuth,
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -663,9 +664,14 @@ async def request_service_account_rotation(
 ):
     """Owner-side: file a key-rotation request for a service account.
 
-    Flips is_key_rotation_requested False→True. The caller (requested_by_user_id)
+    Flips is_key_rotation_requested False→True. The authenticated caller
     must be in the SA's owner_ids. Only an active SA with no pending rotation
     can request one.
+
+    Authorization is enforced against the authenticated principal, never the
+    request body: a full proxy admin (the grid proxy delegation path) may file
+    on behalf of a named owner, but the named owner must still be in
+    owner_ids. Any other caller must themselves be an owner.
     """
     from litellm.proxy.proxy_server import prisma_client
 
@@ -675,11 +681,15 @@ async def request_service_account_rotation(
             detail="Database not connected",
         )
 
+    is_proxy_admin = user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
+    caller_user_id = user_api_key_dict.user_id
+    requester_id = data.requested_by_user_id if is_proxy_admin else caller_user_id
+
     try:
         sa = await _get_sa_or_404(prisma_client, data.user_id)
 
         owner_ids = list(getattr(sa, "owner_ids", []) or [])
-        if data.requested_by_user_id not in owner_ids:
+        if requester_id not in owner_ids:
             raise HTTPException(
                 status_code=http_status.HTTP_403_FORBIDDEN,
                 detail="Only service account owners can request a key rotation",
@@ -710,7 +720,7 @@ async def request_service_account_rotation(
                 prisma_client,
                 sa_for_notification,
                 "rotation requested",
-                requester_id=data.requested_by_user_id,
+                requester_id=requester_id,
             )
         )
 
@@ -750,8 +760,18 @@ async def approve_service_account(
     _activate_service_account_and_block_previous_keys (which flips
     is_active→True, is_key_rotation_requested→False, and blocks the SA's prior
     keys). The new key value is returned once.
+
+    Approving mints or extends service-account key material, so the handler
+    itself requires the full proxy-admin role rather than relying on route
+    allowlists or the external grid proxy to keep non-admins out.
     """
     from litellm.proxy.proxy_server import prisma_client
+
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="Only proxy admins can approve service account requests",
+        )
 
     if prisma_client is None:
         raise HTTPException(
@@ -1033,8 +1053,18 @@ async def reject_service_account(
           row (a rejected creation leaves an orphan user with no key).
         - rotation-pending: clear is_key_rotation_requested only — keep the SA
           active and its existing key intact.
+
+    Rejecting can delete the underlying LiteLLM user row, so the handler
+    itself requires the full proxy-admin role rather than relying on route
+    allowlists or the external grid proxy to keep non-admins out.
     """
     from litellm.proxy.proxy_server import prisma_client
+
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="Only proxy admins can reject service account requests",
+        )
 
     if prisma_client is None:
         raise HTTPException(
