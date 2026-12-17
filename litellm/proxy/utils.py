@@ -6497,6 +6497,9 @@ class PrismaClient:
                 )
                 self.db = writer_wrapper
         else:
+            verbose_proxy_logger.info(
+                "PrismaClient: DATABASE_URL_READ_REPLICA is not set, so reads use the primary database"
+            )
             self.db = writer_wrapper  # Client to connect to Prisma db
         self._db_reconnect_lock = asyncio.Lock()
         self._closing: bool = False
