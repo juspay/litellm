@@ -16756,7 +16756,8 @@
     "userAgentActivity": {
       "viewOptions": {
         "activeUsers": "活跃用户",
-        "perUser": "按用户"
+        "perUser": "按用户",
+        "users": "用户数"
       },
       "noActiveUsers": "此时间段没有活跃用户",
       "weekLabel": "第 {{number}} 周",
@@ -16764,7 +16765,10 @@
       "charts": {
         "dau": "最近七天的每日活跃用户",
         "wau": "最近七周的每周活跃用户",
-        "mau": "最近七个月的每月活跃用户"
+        "mau": "最近七个月的每月活跃用户",
+        "userDau": "每日独立用户数 - 最近 7 天",
+        "userWau": "每周独立用户数 - 最近 7 周",
+        "userMau": "每月独立用户数"
       },
       "summary": {
         "title": "按用户代理汇总",
@@ -16803,6 +16807,11 @@
         "search": "按邮箱或用户 ID 搜索",
         "noMatches": "没有匹配该搜索的用户",
         "activeUsers": "该时间段活跃用户数"
+      },
+      "users": {
+        "title": "各时段独立用户数",
+        "subtitle": "使用代理的用户人数，同一用户使用多个代理时只计一次",
+        "series": "独立用户"
       }
     },
     "customerSelect": {

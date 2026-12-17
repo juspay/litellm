@@ -13,9 +13,13 @@ from litellm.proxy.management_endpoints.user_agent_analytics_endpoints import (
     DistinctTagResponse,
     DistinctTagsResponse,
     TagActiveUsersResponse,
+    UserActiveUsersItem,
     LeaderboardUser,
     get_daily_active_users,
     get_monthly_active_users,
+    get_user_count_daily_active_users,
+    get_user_count_monthly_active_users,
+    get_user_count_weekly_active_users,
     get_distinct_user_agent_tags,
     get_user_leaderboard,
 )
@@ -304,3 +308,80 @@ async def test_monthly_active_users_labels_buckets_with_the_month_and_year(
             period_end="2026-01-17",
         )
     ]
+
+@pytest.mark.asyncio
+async def test_user_daily_count_groups_by_day_across_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([{"date": "2026-01-02", "active_users": 9}])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    response: Final = await get_user_count_daily_active_users(
+        start_date="2026-01-01", end_date="2026-01-02", custom_llm_provider=None
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params == ["2026-01-01", "2026-01-03"]
+    assert "COUNT(DISTINCT vt.user_id)" in sql_query
+    assert "GROUP BY dts.date" in sql_query
+    # The end date is exclusive, so a range ending on the 2nd cannot pick up the 3rd.
+    assert "dts.date >= $1 AND dts.date < $2" in sql_query
+    assert response.results == [UserActiveUsersItem(date="2026-01-02", active_users=9)]
+
+
+@pytest.mark.asyncio
+async def test_user_daily_count_rejects_an_unparseable_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    with pytest.raises(HTTPException) as error:
+        await get_user_count_daily_active_users(
+            start_date="not-a-date", end_date="2026-01-02", custom_llm_provider=None
+        )
+
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_user_weekly_count_buckets_by_week_and_labels_each_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning(
+        [
+            {
+                "date": "Week 7 (Jan 02)",
+                "active_users": 4,
+                "period_start": "2025-12-27",
+                "period_end": "2026-01-02",
+            }
+        ]
+    )
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    response: Final = await get_user_count_weekly_active_users(custom_llm_provider=None)
+
+    sql_query, *_ = prisma.db.query_raw.await_args.args
+    assert "GROUP BY week_offset" in sql_query
+    assert response.results[0].date == "Week 7 (Jan 02)"
+    assert response.results[0].period_start == "2025-12-27"
+
+
+@pytest.mark.asyncio
+async def test_user_monthly_count_covers_the_selected_months(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([{"date": " Jan 2026", "active_users": 3}])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    response: Final = await get_user_count_monthly_active_users(months=3, custom_llm_provider=None)
+
+    sql_query, start_date, end_date = prisma.db.query_raw.await_args.args
+    assert "WHERE month_offset < 3" in sql_query
+    assert (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_date, "%Y-%m-%d")).days == 3 * 30 - 1
+    assert response.results[0].date == "Jan 2026"
+
+
+@pytest.mark.asyncio
+async def test_user_counts_carry_the_provider_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_user_count_weekly_active_users(custom_llm_provider="hosted_vllm")
+
+    sql_query, start_date, end_date, *provider = prisma.db.query_raw.await_args.args
+    assert provider == ["hosted_vllm"]
+    assert "dts.custom_llm_provider = $3" in sql_query

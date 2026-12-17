@@ -13,6 +13,9 @@ vi.mock("./networking", () => ({
   tagMauCall: vi.fn(),
   tagDistinctCall: vi.fn(),
   leaderboardCall: vi.fn(),
+  userDauCall: vi.fn(),
+  userWauCall: vi.fn(),
+  userMauCall: vi.fn(),
   perUserAnalyticsCall: vi.fn(),
 }));
 
@@ -24,6 +27,9 @@ describe("UserAgentActivity", () => {
   const mockTagDistinctCall = vi.mocked(networking.tagDistinctCall);
   const mockPerUserAnalyticsCall = vi.mocked(networking.perUserAnalyticsCall);
   const mockLeaderboardCall = vi.mocked(networking.leaderboardCall);
+  const mockUserDauCall = vi.mocked(networking.userDauCall);
+  const mockUserWauCall = vi.mocked(networking.userWauCall);
+  const mockUserMauCall = vi.mocked(networking.userMauCall);
 
   const mockDistinctTagsData = {
     results: [{ tag: "User-Agent: Chrome/1.0" }, { tag: "User-Agent: Firefox/2.0" }, { tag: "User-Agent: Safari/3.0" }],
@@ -104,6 +110,9 @@ describe("UserAgentActivity", () => {
     mockTagDistinctCall.mockClear();
     mockPerUserAnalyticsCall.mockClear();
     mockLeaderboardCall.mockClear();
+    mockUserDauCall.mockClear();
+    mockUserWauCall.mockClear();
+    mockUserMauCall.mockClear();
 
     mockTagDistinctCall.mockResolvedValue(mockDistinctTagsData);
     mockUserAgentSummaryCall.mockResolvedValue(mockSummaryData);
@@ -111,6 +120,9 @@ describe("UserAgentActivity", () => {
     mockTagWauCall.mockResolvedValue(mockWauData);
     mockTagMauCall.mockResolvedValue(mockMauData);
     mockLeaderboardCall.mockResolvedValue({ results: [], total_count: 0 });
+    mockUserDauCall.mockResolvedValue({ results: [] });
+    mockUserWauCall.mockResolvedValue({ results: [] });
+    mockUserMauCall.mockResolvedValue({ results: [] });
     mockPerUserAnalyticsCall.mockResolvedValue({
       results: [],
       total_count: 0,
@@ -552,5 +564,48 @@ describe("UserAgentActivity", () => {
 
     // The stat describes the date range, so filtering the table must not shrink it.
     expect(screen.getByTitle("2")).toHaveTextContent("2");
+  });
+
+  it("shows unique users per period from the user-count endpoints", async () => {
+    mockUserDauCall.mockResolvedValue({
+      results: [
+        { date: "2026-01-01", active_users: 11 },
+        { date: "2026-01-02", active_users: 12 },
+      ],
+    });
+    const user = userEvent.setup();
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await waitFor(() => expect(mockUserDauCall).toHaveBeenCalled());
+    await user.click(screen.getByRole("radio", { name: "Users" }));
+
+    expect(await screen.findByText("Unique Users per Period")).toBeInTheDocument();
+    expect(screen.getByText("Daily Unique Users - Last 7 Days")).toBeInTheDocument();
+    expect(mockUserDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ startDate: expect.anything() }));
+    // The distinct-user monthly series follows the same month count the tag view asks for.
+    expect(mockUserMauCall).toHaveBeenCalledWith("test-token", 7, expect.anything());
+  });
+
+  it("does not ask for the distinct-user series until the token is available", async () => {
+    render(<UserAgentActivity {...defaultProps} accessToken={null} />);
+
+    expect(mockUserDauCall).not.toHaveBeenCalled();
+    expect(mockUserWauCall).not.toHaveBeenCalled();
+    expect(mockUserMauCall).not.toHaveBeenCalled();
+  });
+
+  it("asks for the distinct-user monthly series with the month count the user picks", async () => {
+    const user = userEvent.setup();
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await waitFor(() => expect(mockUserMauCall).toHaveBeenCalledWith("test-token", 7, expect.anything()));
+    await user.click(screen.getByRole("radio", { name: "Users" }));
+    await user.click(screen.getByRole("radio", { name: "MAU" }));
+    mockUserMauCall.mockClear();
+    await user.click(screen.getByRole("combobox", { name: "Months" }));
+    await user.click(await screen.findByRole("option", { name: "Last 3 months" }));
+
+    await waitFor(() => expect(mockUserMauCall).toHaveBeenCalledWith("test-token", 3, expect.anything()));
   });
 });

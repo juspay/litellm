@@ -16756,7 +16756,8 @@
     "userAgentActivity": {
       "viewOptions": {
         "activeUsers": "Active users",
-        "perUser": "Per user"
+        "perUser": "Per user",
+        "users": "Users"
       },
       "noActiveUsers": "No active users in this period",
       "weekLabel": "Week {{number}}",
@@ -16764,7 +16765,10 @@
       "charts": {
         "dau": "Daily Active Users - Last 7 Days",
         "wau": "Weekly Active Users - Last 7 Weeks",
-        "mau": "Monthly Active Users - Last 7 Months"
+        "mau": "Monthly Active Users - Last 7 Months",
+        "userDau": "Daily Unique Users - Last 7 Days",
+        "userWau": "Weekly Unique Users - Last 7 Weeks",
+        "userMau": "Monthly Unique Users"
       },
       "summary": {
         "title": "Summary by User Agent",
@@ -16803,6 +16807,11 @@
         "search": "Search by email or user ID",
         "noMatches": "No users match that search",
         "activeUsers": "Active users in range"
+      },
+      "users": {
+        "title": "Unique Users per Period",
+        "subtitle": "People who used the proxy, counted once even when they carry several agents",
+        "series": "Unique users"
       }
     },
     "customerSelect": {

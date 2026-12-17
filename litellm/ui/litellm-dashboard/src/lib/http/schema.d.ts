@@ -20616,6 +20616,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/user/dau": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Count Daily Active Users
+         * @description Distinct users per day, across every user agent tag.
+         *
+         *     /tag/dau counts distinct users per tag, so a user active under two tags in one day is
+         *     counted twice. This endpoint answers how many people used the proxy, not how many tag rows.
+         */
+        get: operations["get_user_count_daily_active_users_user_dau_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user/delete": {
         parameters: {
             query?: never;
@@ -20746,6 +20769,26 @@ export interface paths {
          *             Sort order ('asc' or 'desc')
          */
         get: operations["get_users_user_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/mau": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Count Monthly Active Users
+         * @description Distinct users per month for the last N months, across every user agent tag.
+         */
+        get: operations["get_user_count_monthly_active_users_user_mau_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -20983,6 +21026,26 @@ export interface paths {
          *     ```
          */
         post: operations["batch_update_user_budgets_user_update_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/wau": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Count Weekly Active Users
+         * @description Distinct users per week for the last {MAX_WEEKS} weeks, across every user agent tag.
+         */
+        get: operations["get_user_count_weekly_active_users_user_wau_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -55700,6 +55763,28 @@ export interface components {
             /** User Tpm Limit */
             user_tpm_limit?: number | null;
         };
+        /**
+         * UserActiveUsersItem
+         * @description Unique users in one bucket, summed across every user agent tag
+         */
+        UserActiveUsersItem: {
+            /** Active Users */
+            active_users: number;
+            /** Date */
+            date: string;
+            /** Period End */
+            period_end?: string | null;
+            /** Period Start */
+            period_start?: string | null;
+        };
+        /**
+         * UserActiveUsersResponse
+         * @description Unique user counts per bucket, across every user agent tag
+         */
+        UserActiveUsersResponse: {
+            /** Results */
+            results: components["schemas"]["UserActiveUsersItem"][];
+        };
         /** UserActivityRow */
         UserActivityRow: {
             /**
@@ -86959,6 +87044,42 @@ export interface operations {
             };
         };
     };
+    get_user_count_daily_active_users_user_dau_get: {
+        parameters: {
+            query?: {
+                /** @description Start date in YYYY-MM-DD format (defaults to 7 days ago) */
+                start_date?: string | null;
+                /** @description End date in YYYY-MM-DD format (defaults to today) */
+                end_date?: string | null;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserActiveUsersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_user_user_delete_post: {
         parameters: {
             query?: never;
@@ -87114,6 +87235,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_user_count_monthly_active_users_user_mau_get: {
+        parameters: {
+            query?: {
+                /** @description Number of months to show (1-12) */
+                months?: number;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserActiveUsersResponse"];
                 };
             };
             /** @description Validation Error */
@@ -87287,6 +87442,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BatchUpdateUserBudgetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_user_count_weekly_active_users_user_wau_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserActiveUsersResponse"];
                 };
             };
             /** @description Validation Error */

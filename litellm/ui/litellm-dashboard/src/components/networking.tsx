@@ -6738,6 +6738,24 @@ export const perUserAnalyticsCall = async (
   }
 };
 
+const userCountQuery = ({ startDate, endDate, customLlmProvider }: UserAgentDateRangeOptions) => ({
+  start_date: startDate || undefined,
+  end_date: endDate || undefined,
+  custom_llm_provider: customLlmProvider || undefined,
+});
+
+export const userDauCall = async (accessToken: string, filters: UserAgentDateRangeOptions = {}) =>
+  apiClient.get(`/user/dau`, { accessToken, query: userCountQuery(filters) });
+
+export const userWauCall = async (accessToken: string, filters: UserAgentFilterOptions = {}) =>
+  apiClient.get(`/user/wau`, { accessToken, query: { custom_llm_provider: filters.customLlmProvider || undefined } });
+
+export const userMauCall = async (accessToken: string, months: number, filters: UserAgentFilterOptions = {}) =>
+  apiClient.get(`/user/mau`, {
+    accessToken,
+    query: { months: months.toString(), custom_llm_provider: filters.customLlmProvider || undefined },
+  });
+
 interface LeaderboardQuery extends UserAgentDateRangeOptions {
   accessToken: string;
 }

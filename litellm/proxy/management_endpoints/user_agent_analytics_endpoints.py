@@ -121,6 +121,34 @@ class _DistinctTagRow(LiteLLMBaseModel):
     tag: str
 
 
+class UserActiveUsersItem(LiteLLMBaseModel):
+    """Unique users in one bucket, summed across every user agent tag"""
+
+    model_config = ConfigDict(frozen=True)
+
+    date: str
+    active_users: int
+    period_start: str | None = None
+    period_end: str | None = None
+
+
+class UserActiveUsersResponse(LiteLLMBaseModel):
+    """Unique user counts per bucket, across every user agent tag"""
+
+    model_config = ConfigDict(frozen=True)
+
+    results: list[UserActiveUsersItem]
+
+
+class _ActiveUserCountRow(LiteLLMBaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    date: str
+    active_users: int
+    period_start: str | None = None
+    period_end: str | None = None
+
+
 class _ActiveUsersRow(LiteLLMBaseModel):
     tag: str
     active_users: int
@@ -148,6 +176,7 @@ class _TagSummaryRow(LiteLLMBaseModel):
 
 _DISTINCT_TAG_ROWS: Final = TypeAdapter(list[_DistinctTagRow])
 _ACTIVE_USERS_ROWS: Final = TypeAdapter(list[_ActiveUsersRow])
+_ACTIVE_USER_COUNT_ROWS: Final = TypeAdapter(list[_ActiveUserCountRow])
 _TAG_SUMMARY_ROWS: Final = TypeAdapter(list[_TagSummaryRow])
 _API_KEY_REQUEST_COUNT_ROWS: Final = TypeAdapter(list[_ApiKeyRequestCountRow])
 
@@ -996,4 +1025,209 @@ async def get_user_leaderboard(
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch user leaderboard: {e}",
+        )
+
+
+_USER_ACTIVITY_WHERE: Final = 'WHERE dts.date >= $1 AND dts.date < $2 AND vt.user_id IS NOT NULL'
+
+
+def _user_activity_params(
+    start_date: str | None,
+    end_date: str | None,
+    default_days: int,
+    custom_llm_provider: str | None,
+) -> tuple[str, tuple[str, ...]]:
+    start_date_str, end_date_str = _date_range(start_date, end_date, default_days)
+    params: Final = [start_date_str, end_date_str]
+    where_clause: Final = _USER_ACTIVITY_WHERE + _provider_filter(custom_llm_provider, params)
+    return where_clause, tuple(params)
+
+
+async def _user_activity_results(
+    prisma_client: "PrismaClient", sql_query: str, params: Sequence[str]
+) -> UserActiveUsersResponse:
+    rows: Final = _ACTIVE_USER_COUNT_ROWS.validate_python(await _query_raw(prisma_client, sql_query, *params))
+    return UserActiveUsersResponse(
+        results=[
+            UserActiveUsersItem(
+                active_users=row.active_users,
+                date=row.date.strip(),
+                period_start=row.period_start,
+                period_end=row.period_end,
+            )
+            for row in rows
+        ]
+    )
+
+
+@router.get(
+    "/user/dau",
+    response_model=UserActiveUsersResponse,
+    tags=["user agent analytics"],
+    dependencies=[Depends(user_api_key_auth)],
+)
+async def get_user_count_daily_active_users(
+    start_date: Annotated[
+        str | None,
+        Query(description="Start date in YYYY-MM-DD format (defaults to 7 days ago)"),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(description="End date in YYYY-MM-DD format (defaults to today)"),
+    ] = None,
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
+) -> UserActiveUsersResponse:
+    """
+    Distinct users per day, across every user agent tag.
+
+    /tag/dau counts distinct users per tag, so a user active under two tags in one day is
+    counted twice. This endpoint answers how many people used the proxy, not how many tag rows.
+    """
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    try:
+        where_clause, params = _user_activity_params(start_date, end_date, MAX_DAYS, custom_llm_provider)
+        sql_query: Final = f"""
+        SELECT
+            dts.date,
+            COUNT(DISTINCT vt.user_id) as active_users
+        FROM "LiteLLM_DailyTagSpend" dts
+        INNER JOIN "LiteLLM_VerificationToken" vt ON dts.api_key = vt.token
+        {where_clause}
+        GROUP BY dts.date
+        ORDER BY dts.date DESC
+        """
+        return await _user_activity_results(prisma_client, sql_query, params)
+
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date format, use YYYY-MM-DD: {e}",
+        )
+    except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch user DAU analytics: {e}",
+        )
+
+
+@router.get(
+    "/user/wau",
+    response_model=UserActiveUsersResponse,
+    tags=["user agent analytics"],
+    dependencies=[Depends(user_api_key_auth)],
+)
+async def get_user_count_weekly_active_users(
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
+) -> UserActiveUsersResponse:
+    """Distinct users per week for the last {MAX_WEEKS} weeks, across every user agent tag."""
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    try:
+        where_clause, params = _user_activity_params(None, None, MAX_WEEKS * 7 - 1, custom_llm_provider)
+        end_date: Final = params[1]
+        sql_query: Final = f"""
+        WITH weekly_data AS (
+            SELECT
+                dts.date,
+                vt.user_id,
+                FLOOR((DATE '{end_date}' - dts.date::date) / 7) as week_offset
+            FROM "LiteLLM_DailyTagSpend" dts
+            INNER JOIN "LiteLLM_VerificationToken" vt ON dts.api_key = vt.token
+            {where_clause}
+        )
+        SELECT
+            COUNT(DISTINCT user_id) as active_users,
+            'Week ' || ({MAX_WEEKS} - week_offset)::text || ' (' ||
+            TO_CHAR(DATE '{end_date}' - (week_offset * 7 || ' days')::interval - '6 days'::interval, 'Mon DD') || ')' as date,
+            (DATE '{end_date}' - (week_offset * 7 || ' days')::interval - '6 days'::interval)::text as period_start,
+            (DATE '{end_date}' - (week_offset * 7 || ' days')::interval)::text as period_end,
+            week_offset
+        FROM weekly_data
+        WHERE week_offset < {MAX_WEEKS}
+        GROUP BY week_offset
+        ORDER BY week_offset DESC
+        """
+        return await _user_activity_results(prisma_client, sql_query, params)
+
+    except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch user WAU analytics: {e}",
+        )
+
+
+@router.get(
+    "/user/mau",
+    response_model=UserActiveUsersResponse,
+    tags=["user agent analytics"],
+    dependencies=[Depends(user_api_key_auth)],
+)
+async def get_user_count_monthly_active_users(
+    months: Annotated[
+        int,
+        Query(ge=1, le=12, description="Number of months to show (1-12)"),
+    ] = MAX_MONTHS,
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
+) -> UserActiveUsersResponse:
+    """Distinct users per month for the last N months, across every user agent tag."""
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    try:
+        where_clause, params = _user_activity_params(None, None, months * 30 - 1, custom_llm_provider)
+        end_date: Final = params[1]
+        sql_query: Final = f"""
+        WITH monthly_data AS (
+            SELECT
+                dts.date,
+                vt.user_id,
+                FLOOR((DATE '{end_date}' - dts.date::date) / 30) as month_offset
+            FROM "LiteLLM_DailyTagSpend" dts
+            INNER JOIN "LiteLLM_VerificationToken" vt ON dts.api_key = vt.token
+            {where_clause}
+        )
+        SELECT
+            COUNT(DISTINCT user_id) as active_users,
+            TO_CHAR(DATE '{end_date}' - (month_offset * 30 || ' days')::interval - '29 days'::interval, 'Mon YYYY') as date,
+            (DATE '{end_date}' - (month_offset * 30 || ' days')::interval - '29 days'::interval)::text as period_start,
+            (DATE '{end_date}' - (month_offset * 30 || ' days')::interval)::text as period_end,
+            month_offset
+        FROM monthly_data
+        WHERE month_offset < {months}
+        GROUP BY month_offset
+        ORDER BY month_offset DESC
+        """
+        return await _user_activity_results(prisma_client, sql_query, params)
+
+    except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch user MAU analytics: {e}",
         )
