@@ -237,10 +237,26 @@ def _get_batch_trace_session_id(call_type: str | None, request_id: str | None) -
 
 
 def _get_request_duration_ms(start_time: datetime, end_time: datetime) -> int | None:
-    """Compute request duration in milliseconds from start and end times."""
+    """Compute request duration in milliseconds from start and end times.
+
+    A naive and an aware datetime cannot be subtracted, which is the failure worth naming: the row
+    then records no duration and the request looks instant rather than mis-clocked. Debug, because
+    this runs once per spend row and the success path would otherwise log every request.
+    """
     try:
         return int((end_time - start_time).total_seconds() * 1000)
-    except Exception:
+    except Exception as e:  # noqa: BLE001  # a bad timestamp must not fail the spend row it belongs to
+        spend_tracking_utils.verbose_proxy_logger.debug(
+            "_get_request_duration_ms failed for start=%s (%s, tz=%s) end=%s (%s, tz=%s): %s: %s",
+            start_time,
+            type(start_time).__name__,
+            start_time.tzinfo,
+            end_time,
+            type(end_time).__name__,
+            end_time.tzinfo,
+            type(e).__name__,
+            e,
+        )
         return None
 
 

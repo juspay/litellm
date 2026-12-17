@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import itertools
 import json
+import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from copy import deepcopy
@@ -4168,6 +4169,21 @@ def test_get_request_duration_ms_zero():
     t = datetime.datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     result = _get_request_duration_ms(t, t)
     assert result == 0
+
+
+def test_a_duration_that_cannot_be_computed_names_the_timestamps_behind_it(caplog: pytest.LogCaptureFixture) -> None:
+    """A naive start against an aware end is the real failure: no duration is recorded and the row
+    looks instant. The log line has to name both values, or the mis-clocked request is invisible."""
+    start = datetime.datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    end = datetime.datetime(2025, 1, 1, 0, 0, 2)
+
+    with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
+        assert _get_request_duration_ms(start, end) is None
+
+    failure: Final = next(line for line in caplog.text.splitlines() if "_get_request_duration_ms failed" in line)
+    assert "TypeError" in failure
+    assert "tz=UTC" in failure
+    assert "tz=None" in failure
 
 
 def test_get_logging_payload_includes_request_duration_ms():
