@@ -40,7 +40,6 @@ _PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES: Final = frozenset(
         # user
         "/user/new",
         "/management/v1/users/bulk",
-        "/user/delete",
         "/management/v1/users/bulk_delete",
         "/user/bulk_update",
         "/user/update/batch",
@@ -953,7 +952,6 @@ class RouteChecks:
         [
             "/user/new",
             "/management/v1/users/bulk",
-            "/user/delete",
             "/management/v1/users/bulk_delete",
             "/user/bulk_update",
             "/user/update/batch",
@@ -976,6 +974,11 @@ class RouteChecks:
             "/team/key/bulk_update",
         ]
     )
+
+    # Write routes the Admin Viewer may reach because the endpoint itself authorizes the caller. `/user/delete`
+    # requires PROXY_ADMIN, a USER_DELETE_ALLOWED_USER_IDS entry, or a scoped ORG_ADMIN membership, so a plain
+    # Admin Viewer still gets a 403 there.
+    _ADMIN_VIEWER_ENDPOINT_AUTHORIZED_ROUTES: Final = frozenset(["/user/delete"])
 
     @staticmethod
     def _check_proxy_admin_viewer_access(
@@ -1001,6 +1004,7 @@ class RouteChecks:
           3. Unsafe HTTP method (POST/PUT/PATCH/DELETE):
              - Allow `/user/update` only when restricted to user_email.
              - Allow `/user/password/change` (endpoint only writes the caller's own row).
+             - Allow `_ADMIN_VIEWER_ENDPOINT_AUTHORIZED_ROUTES`, whose endpoints authorize the caller.
              - Block all explicit writes in `_ADMIN_VIEWER_BLOCKED_WRITE_ROUTES`.
              - Otherwise allow only if the route is in admin_viewer_routes /
                global_spend_tracking_routes (legacy explicit-allow set).
@@ -1066,6 +1070,9 @@ class RouteChecks:
             return
 
         if RouteChecks.is_self_scoped_credential_route(route=route, request=request):
+            return
+
+        if route in RouteChecks._ADMIN_VIEWER_ENDPOINT_AUTHORIZED_ROUTES:
             return
 
         # Hard-block known write routes regardless of HTTP method (defensive

@@ -692,7 +692,6 @@ class LiteLLMRoutes(enum.Enum):
             "/user/bulk_update",
             "/user/update/batch",
             "/concurrent_request_logs/reset_mpr",
-            "/user/delete",
             "/management/v1/users/bulk_delete",
             "/user/info",
             "/user/list",
@@ -918,6 +917,8 @@ class LiteLLMRoutes(enum.Enum):
     own_spend_log_routes = ("/spend/logs", "/spend/logs/v2")
 
     self_managed_routes = [
+        # The endpoint authorizes the caller itself: PROXY_ADMIN, USER_DELETE_ALLOWED_USER_IDS, or a scoped ORG_ADMIN
+        "/user/delete",
         "/management/v1/customer_budget_increase_requests",
         "/management/v1/apps",
         "/management/v1/apps/definition",

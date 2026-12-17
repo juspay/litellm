@@ -6284,3 +6284,98 @@ async def test_user_duration_edits_use_the_writers_current_schedule(
     persisted: Final = {**stored, **transaction.litellm_usertable.upsert.call_args.kwargs["data"]["update"]}
     assert persisted["budget_duration"] == "45m"
     assert persisted["budget_reset_at"] == datetime.fromisoformat(expected)
+
+
+def _deletable_user_store(mocker: MockerFixture, target: LiteLLM_UserTable) -> MagicMock:
+    prisma_client: Final = mocker.MagicMock()
+    prisma_client.db.litellm_usertable.find_unique = mocker.AsyncMock(return_value=target)
+    prisma_client.db.litellm_organizationmembership.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_teamtable.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_jwtkeymapping.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_verificationtoken.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_verificationtoken.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_invitationlink.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_organizationmembership.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_teammembership.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_usertable.delete_many = mocker.AsyncMock(return_value=1)
+    _serve_locked_user_delete(prisma_client, target)
+    mocker.patch(
+        "litellm.proxy.proxy_server.prisma_client", prisma_client
+    )  # test-quality-ok: substitute the database dependency
+    mocker.patch(
+        "litellm.proxy.proxy_server.proxy_logging_obj", None
+    )  # test-quality-ok: delete_user reads it off proxy_server at call time
+    mocker.patch(  # test-quality-ok: the Redis publication boundary is not under test
+        "litellm.proxy.common_utils.cache_invalidation_pubsub.publish_cache_invalidation",
+        new_callable=mocker.AsyncMock,
+    )
+    return prisma_client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "role",
+    [LitellmUserRoles.INTERNAL_USER, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY],
+)
+async def test_a_user_on_the_delete_allowlist_deletes_any_user(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, role: LitellmUserRoles
+) -> None:
+    from litellm.proxy._types import DeleteUserRequest
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    monkeypatch.setenv("USER_DELETE_ALLOWED_USER_IDS", " ops-bot , ,offboarding ")
+    target: Final = LiteLLM_UserTable(user_id="leaver", user_email="leaver@example.test", teams=[])
+    store: Final = _deletable_user_store(mocker, target)
+
+    await delete_user(
+        data=DeleteUserRequest(user_ids=["leaver"]),
+        user_api_key_dict=UserAPIKeyAuth(user_id="offboarding", user_role=role),
+    )
+
+    store.db.litellm_usertable.delete_many.assert_awaited_once_with(where={"user_id": {"in": ["leaver"]}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowlist", [None, "", " , ", "someone-else"], ids=["unset", "empty", "blank", "other-user"])
+async def test_a_caller_off_the_allowlist_without_org_admin_cannot_delete(
+    mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch, allowlist: str | None
+) -> None:
+    from fastapi import HTTPException
+
+    from litellm.proxy._types import DeleteUserRequest
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    if allowlist is None:
+        monkeypatch.delenv("USER_DELETE_ALLOWED_USER_IDS", raising=False)
+    else:
+        monkeypatch.setenv("USER_DELETE_ALLOWED_USER_IDS", allowlist)
+    store: Final = _deletable_user_store(
+        mocker, LiteLLM_UserTable(user_id="leaver", user_email="leaver@example.test", teams=[])
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_user(
+            data=DeleteUserRequest(user_ids=["leaver"]),
+            user_api_key_dict=UserAPIKeyAuth(user_id="viewer", user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert "USER_DELETE_ALLOWED_USER_IDS" in str(exc_info.value.detail)
+    store.db.litellm_usertable.delete_many.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, frozenset()), ("", frozenset()), (" , ,", frozenset()), (" a , b,,a ", frozenset({"a", "b"}))],
+)
+def test_the_delete_allowlist_drops_blank_entries(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: frozenset[str]
+) -> None:
+    from litellm.proxy.management_endpoints.internal_user_endpoints import user_delete_allowlist
+
+    if raw is None:
+        monkeypatch.delenv("USER_DELETE_ALLOWED_USER_IDS", raising=False)
+    else:
+        monkeypatch.setenv("USER_DELETE_ALLOWED_USER_IDS", raw)
+
+    assert user_delete_allowlist() == expected

@@ -5379,3 +5379,43 @@ def test_member_can_reach_skill_history_visibility_checks(route: str) -> None:
         )
     except HTTPException as exc:
         pytest.fail(f"History visibility could not run: {exc.detail}")
+
+
+def _post(route: str) -> Request:
+    return Request({"type": "http", "method": "POST", "path": route, "headers": [], "query_string": b""})
+
+
+def test_an_admin_viewer_reaches_the_user_delete_handler_which_authorizes_the_caller() -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+    RouteChecks._check_proxy_admin_viewer_access(
+        route="/user/delete",
+        _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
+        request_data={"user_ids": ["someone"]},
+        request=_post("/user/delete"),
+    )
+
+
+@pytest.mark.parametrize(
+    "still_blocked",
+    ["/user/new", "/user/bulk_update", "/management/v1/users/bulk_delete", "/team/delete", "/key/delete"],
+)
+def test_letting_admin_viewers_reach_user_delete_unblocks_no_other_write(still_blocked: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        RouteChecks._check_proxy_admin_viewer_access(
+            route=still_blocked,
+            _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
+            request_data={},
+            request=_post(still_blocked),
+        )
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize("role", [LitellmUserRoles.INTERNAL_USER.value, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value])
+def test_non_admin_roles_reach_the_user_delete_handler(role: str) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+    RouteChecks.non_proxy_admin_allowed_routes_check(
+        user_obj=LiteLLM_UserTable(user_id="caller", user_email="caller@example.com", user_role=role),
+        _user_role=role,
+        route="/user/delete",
+        request=_post("/user/delete"),
+        valid_token=UserAPIKeyAuth(user_id="caller", user_role=role),
+        request_data={"user_ids": ["someone"]},
+    )
