@@ -1894,6 +1894,45 @@ describe("ModelInfoView", () => {
       });
     });
 
+    it("saves an edited sticky weight under model_info", async () => {
+      const user = userEvent.setup();
+      await enterEditMode(user);
+
+      fireEvent.change(screen.getByPlaceholderText("e.g. 1 for H200, 2 for B300"), { target: { value: "2" } });
+      const payload = await save(user);
+
+      expect(payload.model_info.sticky_weight).toBe(2);
+      expect(payload.litellm_params).not.toHaveProperty("sticky_weight");
+    });
+
+    it("starts the edit from the stored sticky weight and keeps it on an untouched save", async () => {
+      mockUseModelsInfo.mockReturnValue({
+        data: { data: [{ ...defaultModelData, model_info: { ...defaultModelData.model_info, sticky_weight: 3 } }] },
+        isLoading: false,
+        error: null,
+      });
+      const user = userEvent.setup();
+      await enterEditMode(user);
+
+      expect(screen.getByPlaceholderText("e.g. 1 for H200, 2 for B300")).toHaveValue(3);
+      const payload = await save(user);
+
+      expect(payload.model_info.sticky_weight).toBe(3);
+    });
+
+    it("refuses a sticky weight that is not greater than 0", async () => {
+      const user = userEvent.setup();
+      await enterEditMode(user);
+
+      fireEvent.change(screen.getByPlaceholderText("e.g. 1 for H200, 2 for B300"), { target: { value: "0" } });
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+      expect(
+        await screen.findByText("Sticky weight must be a number greater than 0, or left empty for 1"),
+      ).toBeInTheDocument();
+      expect(mockModelPatchUpdateCall).not.toHaveBeenCalled();
+    });
+
     it("routes each edited pricing field into its own payload key", async () => {
       const user = userEvent.setup();
       await enterEditMode(user);

@@ -357,6 +357,53 @@ describe("AddModelForm", () => {
     expect(modelCreateCall).toHaveBeenCalledOnce();
   });
 
+  describe("sticky weight", () => {
+    const addGatewayWildcard = async (stickyWeight: string) => {
+      const mockUseAuthorized = vi.mocked(await import("@/app/(dashboard)/hooks/useAuthorized"));
+      mockUseAuthorized.default.mockReturnValue(mockAuthorizedUser("proxy_admin", "user-1", true));
+      vi.mocked(modelCreateCall).mockClear();
+      const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+      const props = { ...createTestProps(), selectedProvider: "LITELLM_PROXY", providerModels: [] };
+      props.handleOk.mockImplementation(async () => {
+        if (!(await props.form.trigger(props.registry.mountedNames() as string[]))) {
+          return false;
+        }
+        await handleAddModelSubmit(props.mountedValues(), "test-access-token", { resetFields: vi.fn() });
+        return true;
+      });
+      renderWithProviders(<AddModelForm {...props} />);
+
+      await pickProvider(user, /LiteLLM Gateway/);
+      await pickModel(user, "All LiteLLM Gateway Models (Wildcard)");
+      act(() => {
+        fireEvent.change(screen.getByLabelText("API Base"), { target: { value: "https://gateway.example.test/v1" } });
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "upstream-test-key" } });
+        fireEvent.change(screen.getByPlaceholderText("e.g. 1 for H200, 2 for B300"), {
+          target: { value: stickyWeight },
+        });
+      });
+      await user.click(screen.getByTestId("add-model-btn"));
+    };
+
+    it("sends the weight under model_info", async () => {
+      await addGatewayWildcard("2");
+
+      await waitFor(() =>
+        expect(modelCreateCall).toHaveBeenCalledWith(
+          "test-access-token",
+          expect.objectContaining({ model_info: expect.objectContaining({ sticky_weight: 2 }) }),
+        ),
+      );
+    });
+
+    it("refuses a weight that is not greater than 0", async () => {
+      await addGatewayWildcard("0");
+
+      expect(await screen.findByText("Sticky weight must be greater than 0")).toBeInTheDocument();
+      expect(modelCreateCall).not.toHaveBeenCalled();
+    });
+  });
+
   it("should show proxy admin only (not team admin) - should not see Select Team dropdown unless switch is toggled", async () => {
     const mockUseAuthorized = vi.mocked(await import("@/app/(dashboard)/hooks/useAuthorized"));
     mockUseAuthorized.default.mockReturnValue(mockAuthorizedUser("proxy_admin", "user-1", true));

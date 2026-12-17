@@ -1,3 +1,4 @@
+import { STICKY_WEIGHT_FIELD, parseStickyWeight } from "@/utils/stickyWeight";
 import i18n from "@/i18n/i18n";
 import { toast } from "@/lib/toast";
 import { Model, modelCreateCall } from "../networking";
@@ -175,6 +176,12 @@ export const prepareModelAddRequest = async (formValues: Record<string, any>, ac
         ) {
           if (value !== undefined && value !== null && value !== "") {
             litellmParamsObj[key] = Number(value);
+          }
+          continue;
+        } else if (key === STICKY_WEIGHT_FIELD) {
+          const weight = parseStickyWeight(value);
+          if (weight !== null) {
+            modelInfoObj[key] = weight;
           }
           continue;
         }

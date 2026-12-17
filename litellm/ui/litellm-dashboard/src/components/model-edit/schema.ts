@@ -1,3 +1,4 @@
+import { isBlankStickyWeight, parseStickyWeight } from "@/utils/stickyWeight";
 import type { Dayjs } from "dayjs";
 import type { TFunction } from "i18next";
 import { z } from "zod";
@@ -49,6 +50,7 @@ const modelEditShape = {
   cache_read_cost: perMillionToPerToken,
   cache_write_cost: perMillionToPerToken,
   cache_write_cost_1h: perMillionToPerToken,
+  sticky_weight: scalar,
   ptu_count: scalar,
   cost_per_ptu_per_hour: scalar,
   ptu_effective_from: z.custom<Dayjs | null>().nullish(),
@@ -79,6 +81,9 @@ export const buildModelEditSchema = (
 
     if (parseModelExtraParams(values.litellm_extra_params) === null) {
       reject("litellm_extra_params", t("modelInfoEditForm.validation.invalidJson"));
+    }
+    if (!isBlankStickyWeight(values.sticky_weight) && parseStickyWeight(values.sticky_weight) === null) {
+      reject("sticky_weight", t("modelInfoEditForm.validation.stickyWeight"));
     }
 
     // antd validates only mounted fields, and the PTU block does not render when the flag is off.

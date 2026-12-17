@@ -394,6 +394,12 @@ const ModelInfoEditForm: React.FC<ModelInfoEditFormProps> = ({
               localModelData.litellm_params?.rpm,
             )}
             {numberField(
+              "sticky_weight",
+              t("modelInfoEditForm.fields.stickyWeight.label"),
+              t("modelInfoEditForm.fields.stickyWeight.placeholder"),
+              localModelData.model_info?.sticky_weight,
+            )}
+            {numberField(
               "max_retries",
               t("modelInfoEditForm.fields.maxRetries.label"),
               t("modelInfoEditForm.fields.maxRetries.placeholder"),

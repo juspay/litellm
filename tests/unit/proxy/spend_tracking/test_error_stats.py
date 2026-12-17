@@ -181,6 +181,27 @@ async def test_error_stats_filters_the_count_to_the_team_it_was_asked_about(monk
 
 
 @pytest.mark.asyncio
+async def test_error_stats_matches_the_key_alias_the_proxy_stored_not_a_substring_of_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        key_alias="prod-client",
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params[2:] == ["prod-client"]
+    assert "metadata->>'user_api_key_alias' = $3" in sql_query
+    assert "LIKE" not in sql_query
+
+
+@pytest.mark.asyncio
 async def test_error_stats_treats_success_as_success_or_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     prisma: Final = _prisma_returning([])
     monkeypatch.setattr(proxy_server, "prisma_client", prisma)

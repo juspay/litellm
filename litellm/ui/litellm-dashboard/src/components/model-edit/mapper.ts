@@ -26,6 +26,7 @@ export const toModelEditFormValues = (localModelData: any, isWildcardModel: bool
     localModelData.litellm_params?.output_cost_per_token,
     localModelData.model_info?.output_cost_per_token,
   ),
+  sticky_weight: localModelData.model_info?.sticky_weight ?? null,
   ptu_count: localModelData.model_info?.ptu_count ?? null,
   cost_per_ptu_per_hour: localModelData.model_info?.cost_per_ptu_per_hour ?? null,
   ptu_effective_from: utcIsoToPickerValue(localModelData.model_info?.ptu_effective_from),

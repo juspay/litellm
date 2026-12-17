@@ -18,6 +18,8 @@ import { FormProvider, useWatch, type UseFormReturn } from "react-hook-form";
 import { Trans, useTranslation } from "react-i18next";
 import TeamDropdown from "../common_components/team_dropdown";
 import { requiredRule } from "../common_components/formRules";
+import { Input } from "@/components/ui/input";
+import { STICKY_WEIGHT_FIELD, isBlankStickyWeight, parseStickyWeight } from "@/utils/stickyWeight";
 import { labelWithHint } from "@/components/shared/form/LabelWithHint";
 import { MountedFormProvider, type MountRegistry, type MountedFormValues } from "../common_components/MountedFormField";
 import { DeploymentMountedField as MountedFormField } from "./deployment-form/DeploymentMountedField";
@@ -414,6 +416,37 @@ const AddModelForm: React.FC<AddModelFormProps> = ({
                         </span>
                         <div className="grow border-t border-border"></div>
                       </div>
+                      <MountedFormField
+                        label={labelWithHint(
+                          t("addModel.addModelForm.stickyWeight"),
+                          t("addModel.addModelForm.stickyWeightHint"),
+                        )}
+                        name={STICKY_WEIGHT_FIELD}
+                        rules={{
+                          validate: {
+                            positive: (value) =>
+                              isBlankStickyWeight(value) ||
+                              parseStickyWeight(value) !== null ||
+                              t("addModel.addModelForm.stickyWeightPositive"),
+                          },
+                        }}
+                        className="mb-4"
+                      >
+                        {(control) => (
+                          <Input
+                            id={control.id}
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            value={(control.value as string | number | undefined) ?? ""}
+                            onChange={control.onChange}
+                            onBlur={control.onBlur}
+                            aria-invalid={control["aria-invalid"]}
+                            aria-describedby={control["aria-describedby"]}
+                            placeholder={t("addModel.addModelForm.stickyWeightPlaceholder")}
+                          />
+                        )}
+                      </MountedFormField>
                       {/* Team-only Model Switch - Only show for proxy admins, not team admins */}
                       {(isAdmin || !isTeamAdmin) && (
                         <Field className="mb-4">

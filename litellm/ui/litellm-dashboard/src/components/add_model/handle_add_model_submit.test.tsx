@@ -90,6 +90,32 @@ describe("prepareModelAddRequest", () => {
     expect(deployment.litellmParamsObj.cache_creation_input_token_cost).toBeCloseTo(0.00000375, 12);
   });
 
+  it("saves the sticky weight as a number under model_info", async () => {
+    const formValues = {
+      model_mappings: [{ public_name: "qwen", litellm_model: "hosted_vllm/qwen" }],
+      model_name: "hosted_vllm/qwen",
+      sticky_weight: "2.5",
+    };
+
+    const [deployment] = (await prepareModelAddRequest({ ...formValues }, "token", null))!;
+
+    expect(deployment.modelInfoObj.sticky_weight).toBe(2.5);
+    expect(deployment.litellmParamsObj).not.toHaveProperty("sticky_weight");
+  });
+
+  it("leaves the sticky weight unset when its field is blank, so the router uses 1", async () => {
+    const formValues = {
+      model_mappings: [{ public_name: "qwen", litellm_model: "hosted_vllm/qwen" }],
+      model_name: "hosted_vllm/qwen",
+      sticky_weight: "",
+    };
+
+    const [deployment] = (await prepareModelAddRequest({ ...formValues }, "token", null))!;
+
+    expect(deployment.modelInfoObj).not.toHaveProperty("sticky_weight");
+    expect(deployment.litellmParamsObj).not.toHaveProperty("sticky_weight");
+  });
+
   it("uses a lowercase fallback for unrecognized custom providers", async () => {
     const fallbackValues = {
       model_mappings: [

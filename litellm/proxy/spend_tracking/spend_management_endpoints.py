@@ -2793,8 +2793,8 @@ def _error_stats_sql_condition(
     alias_equality: Final = (
         (
             (
-                f"metadata::text LIKE ${3 + len(equality_predicates) + len(status_equality)}",
-                f"%{key_alias}%",
+                f"metadata->>'user_api_key_alias' = ${3 + len(equality_predicates) + len(status_equality)}",
+                key_alias,
             ),
         )
         if key_alias is not None

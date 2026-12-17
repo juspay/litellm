@@ -19221,7 +19221,11 @@
       "testConnect": "测试连接",
       "submit": "添加模型",
       "connectionTestResults": "连接测试结果",
-      "close": "关闭"
+      "close": "关闭",
+      "stickyWeight": "粘性权重",
+      "stickyWeightHint": "用于 sticky-least-busy 路由的相对硬件容量（例如 H200 为 1，B300 为 2）。权重越高，分配的会话越多，在重新均衡前可承受的负载也越高。留空则为 1。",
+      "stickyWeightPositive": "粘性权重必须大于 0",
+      "stickyWeightPlaceholder": "例如 H200 为 1，B300 为 2"
     },
     "advancedSettings": {
       "ptuCountPlaceholder": "例如 15",
@@ -20509,6 +20513,10 @@
       },
       "team": {
         "label": "团队"
+      },
+      "stickyWeight": {
+        "label": "粘性权重",
+        "placeholder": "例如 H200 为 1，B300 为 2"
       }
     },
     "validation": {
@@ -20519,7 +20527,8 @@
       "ptuPair": "PTU 数量和每 PTU 每小时成本必须同时设置",
       "ptuStartRequired": "设置 PTU 数量时，必须填写 PTU 生效时间",
       "ptuWindowOrder": "PTU 失效时间必须晚于生效时间",
-      "ptuPricing": "PTU 部署按预留容量计费，此成本必须为 0 或留空"
+      "ptuPricing": "PTU 部署按预留容量计费，此成本必须为 0 或留空",
+      "stickyWeight": "粘性权重必须是大于 0 的数字，留空则为 1"
     },
     "actions": {
       "cancel": "取消",
