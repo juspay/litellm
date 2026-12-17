@@ -8914,3 +8914,55 @@ async def test_masking_on_a_responses_stream_rewrites_the_events_the_client_read
 
     assert "".join(event.delta for event in yielded[:-1]) == "Hello <NAME>"
     assert "Hello world" not in yielded[-1].model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_the_streamed_output_is_assembled_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    import litellm.main
+
+    loop_thread = threading.get_ident()
+    assembled_on: list[int] = []
+    real = litellm.main.stream_chunk_builder
+
+    def spy(*args: object, **kwargs: object) -> object:
+        assembled_on.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(litellm.main, "stream_chunk_builder", spy)  # test-quality-ok: observes which thread assembles
+    guardrail = BedrockGuardrail(
+        guardrail_name="bedrock-stream-thread",
+        guardrailIdentifier="test-id",
+        guardrailVersion="DRAFT",
+        event_hook=GuardrailEventHooks.post_call,
+        default_on=True,
+    )
+    chunk = litellm.ModelResponseStream(
+        id="tid",
+        choices=[
+            litellm.types.utils.StreamingChoices(
+                delta=litellm.types.utils.Delta(content="Hi", role="assistant"), finish_reason="stop", index=0
+            )
+        ],
+        created=1,
+        model="gpt-4o-mini",
+        object="chat.completion.chunk",
+    )
+
+    async def stream():
+        yield chunk
+
+    minimal = {"action": "NONE", "assessments": [], "outputs": []}
+    with patch.object(guardrail, "make_bedrock_api_request", AsyncMock(return_value=minimal)):
+        out = [
+            c
+            async for c in guardrail.async_post_call_streaming_iterator_hook(
+                user_api_key_dict=UserAPIKeyAuth(),
+                response=stream(),
+                request_data={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+            )
+        ]
+
+    assert out
+    assert assembled_on and loop_thread not in assembled_on

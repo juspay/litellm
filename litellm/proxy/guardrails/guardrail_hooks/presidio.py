@@ -1863,13 +1863,16 @@ class _OPTIONAL_PresidioPIIMasking(CustomGuardrail):
     async def _mask_buffered_model_response_stream(
         self, all_chunks: Sequence[ModelResponseStream], request_data: dict
     ) -> tuple[object, ...]:
+        from litellm.litellm_core_utils.asyncify import asyncify
         from litellm.llms.base_llm.base_model_iterator import (
             convert_model_response_to_streaming,
         )
         from litellm.main import stream_chunk_builder
         from litellm.types.utils import ModelResponse
 
-        assembled: Final = stream_chunk_builder(chunks=list(all_chunks), messages=request_data.get("messages"))
+        assembled: Final = await asyncify(
+            lambda: stream_chunk_builder(chunks=list(all_chunks), messages=request_data.get("messages"))
+        )()
         if not isinstance(assembled, ModelResponse):
             return tuple(all_chunks)
         await self._process_response_for_pii(response=assembled, request_data=request_data, mode="mask")
@@ -2070,6 +2073,7 @@ class _OPTIONAL_PresidioPIIMasking(CustomGuardrail):
         request_data: dict,
     ) -> AsyncGenerator[object, None]:
         """Apply PII unmasking to streaming output (output_parse_pii=True path)."""
+        from litellm.litellm_core_utils.asyncify import asyncify
         from litellm.llms.base_llm.base_model_iterator import (
             convert_model_response_to_streaming,
         )
@@ -2114,9 +2118,9 @@ class _OPTIONAL_PresidioPIIMasking(CustomGuardrail):
             if not remaining_chunks:
                 return
 
-            assembled_model_response: Final = stream_chunk_builder(
-                chunks=remaining_chunks, messages=request_data.get("messages")
-            )
+            assembled_model_response: Final = await asyncify(
+                lambda: stream_chunk_builder(chunks=remaining_chunks, messages=request_data.get("messages"))
+            )()
 
             if not isinstance(assembled_model_response, ModelResponse):
                 for chunk in remaining_chunks:

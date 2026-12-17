@@ -7235,3 +7235,87 @@ async def test_apply_to_output_ends_a_responses_stream_cut_short_mid_tool_call_b
 
     with pytest.raises(UndeliverableStreamRewrite):
         await anext(released)
+
+
+@pytest.mark.asyncio
+async def test_a_buffered_stream_is_assembled_off_the_event_loop_before_masking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    import litellm
+    import litellm.main
+
+    loop_thread: Final = threading.get_ident()
+    assembled_on: Final[list[int]] = []  # mutable-ok: records the spy's threads
+    real: Final = litellm.main.stream_chunk_builder
+
+    def spy(*args: object, **kwargs: object) -> object:
+        assembled_on.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(litellm.main, "stream_chunk_builder", spy)  # test-quality-ok: observes which thread assembles
+    guardrail: Final = OPTIONAL_PresidioPIIMasking(mock_testing=True)
+    masked: Final[list[object]] = []  # mutable-ok: records what reached masking
+
+    async def record_masking(response: object, request_data: object, mode: str) -> None:
+        masked.append(response)
+
+    monkeypatch.setattr(guardrail, "_process_response_for_pii", record_masking)  # test-quality-ok: Presidio service boundary
+    chunk: Final = litellm.ModelResponseStream(
+        id="tid",
+        choices=[
+            litellm.types.utils.StreamingChoices(
+                delta=litellm.types.utils.Delta(content="call me at 555-0100", role="assistant"),
+                finish_reason="stop",
+                index=0,
+            )
+        ],
+        created=1,
+        model="gpt-4o-mini",
+        object="chat.completion.chunk",
+    )
+
+    out: Final = await guardrail._mask_buffered_model_response_stream([chunk], {"messages": []})
+
+    assert len(out) == 1 and len(masked) == 1
+    assert masked[0].choices[0].message.content == "call me at 555-0100"
+    assert assembled_on and loop_thread not in assembled_on
+
+
+@pytest.mark.asyncio
+async def test_a_stream_to_unmask_is_assembled_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    import litellm
+    import litellm.main
+
+    loop_thread: Final = threading.get_ident()
+    assembled_on: Final[list[int]] = []  # mutable-ok: records the spy's threads
+    real: Final = litellm.main.stream_chunk_builder
+
+    def spy(*args: object, **kwargs: object) -> object:
+        assembled_on.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(litellm.main, "stream_chunk_builder", spy)  # test-quality-ok: observes which thread assembles
+    guardrail: Final = OPTIONAL_PresidioPIIMasking(mock_testing=True)
+    chunk: Final = litellm.ModelResponseStream(
+        id="tid",
+        choices=[
+            litellm.types.utils.StreamingChoices(
+                delta=litellm.types.utils.Delta(content="hello <PERSON>", role="assistant"), finish_reason="stop", index=0
+            )
+        ],
+        created=1,
+        model="gpt-4o-mini",
+        object="chat.completion.chunk",
+    )
+
+    async def stream() -> AsyncIterator[object]:
+        yield chunk
+
+    out: Final = [c async for c in guardrail._stream_pii_unmasking(stream(), {"messages": [], "metadata": {}})]
+
+    assert out
+    assert assembled_on and loop_thread not in assembled_on
