@@ -42,8 +42,8 @@ import openai
 from openai import AsyncStream, Stream
 from openai.types.audio import TranscriptionStreamEvent
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from typing_extensions import ReadOnly, assert_never, overload
 from typing_extensions import TypedDict as ExtraItemsTypedDict
-from typing_extensions import assert_never, overload
 
 import litellm
 
@@ -9389,6 +9389,34 @@ async def aspeech(*args, **kwargs) -> HttpxBinaryResponseContent:
         )
 
 
+class _SpeechModelInfo(ExtraItemsTypedDict, total=False):
+    tts_languages: ReadOnly[Mapping[str, object]]
+
+
+_SPEECH_MODEL_INFO: Final = TypeAdapter(_SpeechModelInfo)
+
+
+def requested_speech_language(request: Mapping[str, object], model: str, custom_llm_provider: str) -> str | None:
+    """The language a multilingual speech deployment should synthesize in. A deployment lists the codes it
+    serves in model_info.tts_languages, and a request picks one with ``lang``. An unlisted code is a 400.
+    Without tts_languages the deployment is not multilingual, and ``lang`` is not forwarded."""
+    try:
+        languages: Final = _SPEECH_MODEL_INFO.validate_python(request.get("model_info") or {}).get("tts_languages")
+    except ValidationError:
+        return None
+    lang: Final = request.get("lang")
+    if languages is None or not isinstance(lang, str):
+        return None
+    language: Final = lang.strip().lower()
+    if language not in languages:
+        raise litellm.BadRequestError(
+            message=f"Unsupported speech language: {language}",
+            model=model,
+            llm_provider=custom_llm_provider,
+        )
+    return language
+
+
 @client
 def speech(
     model: str,
@@ -9552,6 +9580,9 @@ def speech(
         )
 
         headers = headers or litellm.headers
+        request: Final = _REQUEST_KWARGS_ADAPTER.validate_python(kwargs)
+        if (language := requested_speech_language(request, model, custom_llm_provider)) is not None:
+            optional_params["extra_body"] = {"lang": language}
 
         response = openai_chat_completions.audio_speech(
             model=model,
