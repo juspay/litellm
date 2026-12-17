@@ -1,9 +1,11 @@
 import copy
+from typing import Final
 
 import pytest
 
 from litellm.proxy.common_utils.openai_endpoint_utils import (
     remove_sensitive_info_from_deployment,
+    sanitize_url_credentials,
 )
 
 
@@ -35,7 +37,6 @@ from litellm.proxy.common_utils.openai_endpoint_utils import (
                 "model_name": "gpt-4",
                 "litellm_params": {
                     "model": "openai/gpt-4",
-                    "api_base": "https://api.openai.com/v1",
                     "temperature": 0.7,
                 },
                 "model_info": {"id": "test-id"},
@@ -137,3 +138,63 @@ def test_remove_sensitive_info_from_deployment_keeps_nested_nulls():
 
     assert "api_key" not in sanitized["litellm_params"]
     assert sanitized["litellm_params"]["switchyard_router_config"] == router_config
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://ops:hunter2@gpu.internal:8443/v1", "https://gpu.internal:8443/v1"),
+        ("https://gpu.internal/v1?sig=abc&region=eu", "https://gpu.internal/v1?region=eu"),
+        (
+            "https://h/v1?api_key=1&X-Amz-Signature=2&access_token=3&sas=4&secretName=5&password=6&deployment=d",
+            "https://h/v1?deployment=d",
+        ),
+        ("http://[fd00::1]:9000/v1?token=t", "http://[fd00::1]:9000/v1"),
+        ("https://plain.internal/v1", "https://plain.internal/v1"),
+        ("not a url", "not a url"),
+        ("os.environ/AZURE_API_BASE", "os.environ/AZURE_API_BASE"),
+        ("https://h:notaport/v1", "https://h:notaport/v1"),
+    ],
+)
+def test_url_credentials_are_scrubbed_and_everything_else_kept(url: str, expected: str) -> None:
+    assert sanitize_url_credentials(url) == expected
+
+
+def _deployment() -> dict[str, object]:
+    return {
+        "model_name": "m",
+        "litellm_params": {
+            "model": "openai/m",
+            "api_key": "sk-secret",
+            "azure_ad_token": "eyJ-token",
+            "api_base": "https://ops:pw@gpu.internal/v1?sig=s",
+            "base_url": "https://base.internal/v1",
+            "aws_bedrock_runtime_endpoint": "https://u:p@bedrock.internal",
+            "vertex_project": "proj-1",
+            "s3_bucket_name": "bucket-1",
+            "auto_router_config_path": "/etc/router.yaml",
+            "temperature": 0.2,
+        },
+    }
+
+
+def test_topology_is_dropped_by_default_and_credentials_always() -> None:
+    assert remove_sensitive_info_from_deployment(_deployment())["litellm_params"] == {
+        "model": "openai/m",
+        "temperature": 0.2,
+    }
+
+
+def test_kept_topology_loses_url_credentials_but_not_its_values() -> None:
+    kept: Final = remove_sensitive_info_from_deployment(_deployment(), keep_infra_metadata=True)["litellm_params"]
+
+    assert kept == {
+        "model": "openai/m",
+        "api_base": "https://gpu.internal/v1",
+        "base_url": "https://base.internal/v1",
+        "aws_bedrock_runtime_endpoint": "https://bedrock.internal",
+        "vertex_project": "proj-1",
+        "s3_bucket_name": "bucket-1",
+        "auto_router_config_path": "/etc/router.yaml",
+        "temperature": 0.2,
+    }

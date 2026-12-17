@@ -1295,6 +1295,47 @@ describe("ModelInfoView", () => {
     expect(JSON.stringify(updatePayload.litellm_params)).not.toContain("**");
   });
 
+  it("never sends back URL fields the proxy stripped of credentials unless the operator edits them", async () => {
+    mockUseModelsInfo.mockReturnValue({
+      data: {
+        data: [
+          {
+            ...defaultModelData,
+            litellm_params: {
+              model: "openai/gpt-4o",
+              api_base: "https://gpu.internal/v1",
+              base_url: "https://base.internal/v1",
+              aws_bedrock_runtime_endpoint: "https://bedrock.internal",
+              temperature: 0.2,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    });
+    const user = userEvent.setup();
+    render(<ModelInfoView {...DEFAULT_ADMIN_PROPS} />, { wrapper });
+
+    await user.click(await screen.findByRole("button", { name: /edit settings/i }));
+    await user.click(await screen.findByRole("button", { name: /save changes/i }));
+    await waitFor(() => expect(mockModelPatchUpdateCall).toHaveBeenCalledTimes(1));
+    const untouched = mockModelPatchUpdateCall.mock.calls[0][1];
+    expect(untouched.litellm_params).not.toHaveProperty("api_base");
+    expect(untouched.litellm_params).not.toHaveProperty("base_url");
+    expect(untouched.litellm_params).not.toHaveProperty("aws_bedrock_runtime_endpoint");
+    expect(untouched.litellm_params_to_remove ?? []).not.toContain("base_url");
+    expect(untouched.litellm_params.temperature).toBe(0.2);
+
+    await user.click(await screen.findByRole("button", { name: /edit settings/i }));
+    const apiBase = await screen.findByDisplayValue("https://gpu.internal/v1");
+    await user.clear(apiBase);
+    await user.type(apiBase, "https://moved.internal/v1");
+    await user.click(await screen.findByRole("button", { name: /save changes/i }));
+    await waitFor(() => expect(mockModelPatchUpdateCall).toHaveBeenCalledTimes(2));
+    expect(mockModelPatchUpdateCall.mock.calls[1][1].litellm_params.api_base).toBe("https://moved.internal/v1");
+  });
+
   it("should display health check model field for wildcard models", async () => {
     const wildcardModelData = {
       ...defaultModelData,
@@ -1833,8 +1874,8 @@ describe("ModelInfoView", () => {
       expect(payload).toEqual({
         model_name: "GPT-4",
         litellm_params: {
+          // api_base is left out unless edited: the proxy returns it stripped of embedded credentials
           model: "gpt-4",
-          api_base: "https://api.openai.com/v1",
           custom_llm_provider: "openai",
           tags: [],
           guardrails: [],

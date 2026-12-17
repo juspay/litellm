@@ -17521,6 +17521,7 @@ def _enrich_model_info_with_litellm_data(
     debug: bool = False,
     llm_router: Router | None = None,
     caller_aliases: CallerAliases = GLOBAL_ALIASES_ONLY,
+    keep_infra_metadata: bool = False,
 ) -> dict[str, object]:
     """
     Enrich a model dictionary with litellm model info (pricing, context window, etc.)
@@ -17531,6 +17532,8 @@ def _enrich_model_info_with_litellm_data(
         debug: Whether to include debug information like openai_client
         llm_router: Optional router instance for debug info
         caller_aliases: The caller's alias maps, applied before deciding which model a wildcard row prices as
+        keep_infra_metadata: Keep deployment topology such as api_base; only for callers that passed
+            _caller_gets_infra_metadata
 
     Returns:
         Enriched model dictionary with sensitive info removed
@@ -17619,8 +17622,17 @@ def _enrich_model_info_with_litellm_data(
     )
     # don't return the api key / vertex credentials
     # don't return the llm credentials
-    model = remove_sensitive_info_from_deployment(model, excluded_keys={"litellm_credential_name"})
+    model = remove_sensitive_info_from_deployment(
+        model, excluded_keys={"litellm_credential_name"}, keep_infra_metadata=keep_infra_metadata
+    )
     return model
+
+
+def _caller_gets_infra_metadata(user_api_key_dict: UserAPIKeyAuth) -> bool:
+    """Whether a model/info payload may carry deployment topology (api_base, cloud role/project ids, bucket
+    names) for this caller. Only the full proxy admin: PROXY_ADMIN_VIEW_ONLY is a reduced role and does not get
+    internal endpoints. Kept URL fields are still scrubbed of embedded credentials."""
+    return user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
 
 
 async def _get_caller_byok_team_scope(
@@ -18487,7 +18499,9 @@ async def model_info_v2(
     Paginated model metadata for proxy deployments (pricing, provider, team access).
 
     Returns configured router deployments with enriched `model_info` (costs, provider,
-    context window, etc.). Sensitive fields such as API keys and api_base are omitted.
+    context window, etc.). Credentials such as API keys are always omitted. Deployment topology (api_base,
+    cloud role and project ids, bucket names, router config) is returned only to proxy admins, with credentials
+    embedded in URLs removed. A key or team limited to some models sees only those, `modelId` included.
 
     Query parameters:
         model: Filter to a single public `model_name`.
@@ -18557,6 +18571,14 @@ async def model_info_v2(
     await proxy_config.get_config()
 
     allowed_team_ids: Final = await _get_caller_byok_team_scope(user_api_key_dict, prisma_client)
+    # The same key/team model allowlist /v1/model/info applies; None for a caller with no model restriction
+    allowed_model_names: Final = await _get_v1_model_info_allowed_model_names_with_access_groups(
+        user_api_key_dict=user_api_key_dict,
+        llm_router=llm_router,
+        prisma_client=prisma_client,
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=proxy_logging_obj,
+    )
 
     # If modelId is provided, search for the specific model
     if modelId is not None:
@@ -18568,11 +18590,14 @@ async def model_info_v2(
             proxy_config=proxy_config,
         )
         all_models, search_total_count = (
-            [
-                m
-                for m in matched_models[0]
-                if not _byok_row_outside_caller_teams(m.get("model_info", {}), allowed_team_ids)
-            ],
+            _filter_v1_model_info_deployments(
+                all_models=[
+                    m
+                    for m in matched_models[0]
+                    if not _byok_row_outside_caller_teams(m.get("model_info", {}), allowed_team_ids)
+                ],
+                allowed_model_names=allowed_model_names,
+            ),
             matched_models[1],
         )
     else:
@@ -18583,6 +18608,7 @@ async def model_info_v2(
             for m in map(_LITELLM_PARAMS_COPY.validate_python, registry_rows)
             if not _byok_row_outside_caller_teams(m.get("model_info", {}), allowed_team_ids)
         ]
+        all_models = await _rows_in_model_allowlist(all_models, llm_router, allowed_model_names)
 
         if user_model is not None:
             # if user does not use a config.yaml, https://github.com/BerriAI/litellm/issues/2061
@@ -18628,6 +18654,7 @@ async def model_info_v2(
             model=_model,
             debug=debug if debug is not None else False,
             llm_router=llm_router,
+            keep_infra_metadata=_caller_gets_infra_metadata(user_api_key_dict),
         )
 
     # Apply teamId filter if provided
@@ -19196,6 +19223,28 @@ async def _get_v1_model_info_allowed_model_names_with_access_groups(
     )
 
 
+async def _rows_in_model_allowlist(
+    all_models: list[dict[str, object]],  # mutable-ok: the listing rows later steps enrich in place
+    llm_router: Router,
+    allowed_model_names: frozenset[str] | None,
+) -> list[dict[str, object]]:  # mutable-ok: the same rows, handed back to the listing
+    """The rows a caller limited to `allowed_model_names` may see; every row when it is None. A restricted key
+    names concrete models, so wildcard rows are expanded before they are matched."""
+    if allowed_model_names is None:
+        return all_models
+    return _filter_v1_model_info_deployments(
+        all_models=await run_model_listing(
+            partial(
+                expand_wildcard_deployments_for_model_info,
+                all_models,
+                llm_router,
+                allowed_model_names=allowed_model_names,
+            )
+        ),
+        allowed_model_names=allowed_model_names,
+    )
+
+
 def _filter_v1_model_info_deployments(
     all_models: list[dict[str, object]],
     allowed_model_names: Collection[str] | None,
@@ -19233,10 +19282,12 @@ def _translate_model_name_for_response(model: dict) -> dict[str, object]:
 
 
 def _get_proxy_model_info(
-    model: dict[str, object], caller_aliases: CallerAliases = GLOBAL_ALIASES_ONLY
+    model: dict[str, object], caller_aliases: CallerAliases = GLOBAL_ALIASES_ONLY, keep_infra_metadata: bool = False
 ) -> dict[str, object]:
     return _translate_model_name_for_response(
-        _enrich_model_info_with_litellm_data(model=model, llm_router=llm_router, caller_aliases=caller_aliases)
+        _enrich_model_info_with_litellm_data(
+            model=model, llm_router=llm_router, caller_aliases=caller_aliases, keep_infra_metadata=keep_infra_metadata
+        )
     )
 
 
@@ -19271,7 +19322,9 @@ async def model_info_v1(
     healthy_only: bool | None = False,
 ):
     """
-    Provides more info about each model in /models, including config.yaml descriptions (except api key and api base)
+    Provides more info about each model in /models, including config.yaml descriptions. API keys are always omitted;
+    api_base and other deployment topology are returned only to proxy admins. A key limited to some models gets
+    "not found" for any other `litellm_model_id`.
 
     Parameters:
         litellm_model_id: Optional[str] = None (this is the value of `x-litellm-model-id` returned in response headers)
@@ -19341,6 +19394,7 @@ async def model_info_v1(
         _deployment_info_dict = remove_sensitive_info_from_deployment(
             deployment_dict=_deployment_info_dict,
             excluded_keys={"litellm_credential_name"},
+            keep_infra_metadata=_caller_gets_infra_metadata(user_api_key_dict),
         )
         return _model_info_json_response(_deployment_info_dict)
 
@@ -19384,9 +19438,28 @@ async def model_info_v1(
                 status_code=400,
                 detail={"error": f"Model id = {litellm_model_id} not found on litellm proxy"},
             )
+        deployment_row: Final = deployment_info.model_dump(exclude_none=True)
+        id_lookup_allowlist: Final = await _get_v1_model_info_allowed_model_names_with_access_groups(
+            user_api_key_dict=user_api_key_dict,
+            llm_router=llm_router,
+            prisma_client=prisma_client,
+            user_api_key_cache=user_api_key_cache,
+            proxy_logging_obj=proxy_logging_obj,
+        )
+        if id_lookup_allowlist is not None and not _deployment_matches_allowed_model_names(
+            deployment_row, id_lookup_allowlist
+        ):
+            # Same answer as an unknown id, so a model id seen in a response header is not confirmed to exist
+            if include_team_models:
+                return _model_info_json_response([])
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"Model id = {litellm_model_id} not found on litellm proxy"},
+            )
         _deployment_info_dict = _get_proxy_model_info(
-            model=deployment_info.model_dump(exclude_none=True),
+            model=deployment_row,
             caller_aliases=await request_caller_aliases(user_api_key_dict),
+            keep_infra_metadata=_caller_gets_infra_metadata(user_api_key_dict),
         )
         single_model_list: list[dict] = [_deployment_info_dict]
         if prisma_client is not None:
@@ -19467,7 +19540,12 @@ async def model_info_v1(
     caller_aliases: Final = await request_caller_aliases(user_api_key_dict)
     all_models = [
         _translate_model_name_for_response(
-            _enrich_model_info_with_litellm_data(model=model, llm_router=llm_router, caller_aliases=caller_aliases)
+            _enrich_model_info_with_litellm_data(
+                model=model,
+                llm_router=llm_router,
+                caller_aliases=caller_aliases,
+                keep_infra_metadata=_caller_gets_infra_metadata(user_api_key_dict),
+            )
         )
         for model in all_models
     ]

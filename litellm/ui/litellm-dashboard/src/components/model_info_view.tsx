@@ -18,7 +18,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { copyToClipboard as utilCopyToClipboard } from "../utils/dataUtils";
 import { stripMaskedSecrets } from "../utils/maskedSecretUtils";
-import { editableModelExtraParams, parseModelExtraParams } from "../utils/modelEditParams";
+import { editableModelExtraParams, editedApiBase, parseModelExtraParams } from "../utils/modelEditParams";
 import { truncateString } from "../utils/textUtils";
 import AutoRouterConnectionTest from "./add_model/auto_router_connection_test";
 import { buildSavedJevConnectionTestRequest } from "./add_model/build_auto_router_routing_test_request";
@@ -277,7 +277,7 @@ export default function ModelInfoView({
       const updatedLitellmParams: Record<string, unknown> = {
         ...editableModelExtraParams(parsedExtraParams),
         model: values.litellm_model_name,
-        api_base: values.api_base,
+        ...editedApiBase(values.api_base, localModelData?.litellm_params?.api_base),
         custom_llm_provider: values.custom_llm_provider,
         organization: values.organization,
         tpm: values.tpm,

@@ -11353,7 +11353,9 @@ export interface paths {
         };
         /**
          * Model Info V1
-         * @description Provides more info about each model in /models, including config.yaml descriptions (except api key and api base)
+         * @description Provides more info about each model in /models, including config.yaml descriptions. API keys are always omitted;
+         *     api_base and other deployment topology are returned only to proxy admins. A key limited to some models gets
+         *     "not found" for any other `litellm_model_id`.
          *
          *     Parameters:
          *         litellm_model_id: Optional[str] = None (this is the value of `x-litellm-model-id` returned in response headers)
@@ -23542,7 +23544,9 @@ export interface paths {
         };
         /**
          * Model Info V1
-         * @description Provides more info about each model in /models, including config.yaml descriptions (except api key and api base)
+         * @description Provides more info about each model in /models, including config.yaml descriptions. API keys are always omitted;
+         *     api_base and other deployment topology are returned only to proxy admins. A key limited to some models gets
+         *     "not found" for any other `litellm_model_id`.
          *
          *     Parameters:
          *         litellm_model_id: Optional[str] = None (this is the value of `x-litellm-model-id` returned in response headers)
@@ -25999,7 +26003,9 @@ export interface paths {
          * @description Paginated model metadata for proxy deployments (pricing, provider, team access).
          *
          *     Returns configured router deployments with enriched `model_info` (costs, provider,
-         *     context window, etc.). Sensitive fields such as API keys and api_base are omitted.
+         *     context window, etc.). Credentials such as API keys are always omitted. Deployment topology (api_base,
+         *     cloud role and project ids, bucket names, router config) is returned only to proxy admins, with credentials
+         *     embedded in URLs removed. A key or team limited to some models sees only those, `modelId` included.
          *
          *     Query parameters:
          *         model: Filter to a single public `model_name`.

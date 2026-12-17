@@ -402,7 +402,7 @@ def configured_router(monkeypatch):
     monkeypatch.setattr(proxy_server, "llm_router", router)
     monkeypatch.setattr(proxy_server, "llm_model_list", [{"model_name": "gpt-4"}])
     monkeypatch.setattr(proxy_server, "user_model", None)
-    monkeypatch.setattr(proxy_server, "_get_proxy_model_info", lambda model, caller_aliases: model)
+    monkeypatch.setattr(proxy_server, "_get_proxy_model_info", lambda model, caller_aliases, keep_infra_metadata=False: model)
     yield router
 
 
@@ -2507,3 +2507,119 @@ def test_v2_model_info_access_group_paginates_over_the_filtered_set(client, auth
     assert _model_names(payload) == ["openai/*"]
     assert payload["total_count"] == 2
     assert payload["total_pages"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Deployment topology and caller scope on /v1/model/info and /v2/model/info
+# ---------------------------------------------------------------------------
+
+_INTERNAL_BASE: Final = "https://ops:hunter2@gpu.internal:8443/v1?sig=abc&region=eu"
+
+
+@pytest.fixture
+def scoped_models(monkeypatch: pytest.MonkeyPatch, mock_prisma: MagicMock) -> litellm.Router:
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "public-gpt",
+                "litellm_params": {
+                    "model": "openai/gpt-4o",
+                    "api_base": _INTERNAL_BASE,
+                    "api_key": "sk-public-secret",
+                    "aws_role_name": "arn:aws:iam::123:role/inference",
+                },
+                "model_info": {"id": "public-id"},
+            },
+            {
+                "model_name": "private-gpt",
+                "litellm_params": {
+                    "model": "openai/gpt-4o-mini",
+                    "api_base": "https://other.internal/v1",
+                    "api_key": "sk-private-secret",
+                },
+                "model_info": {"id": "private-id"},
+            },
+        ]
+    )
+    monkeypatch.setattr(proxy_server, "llm_router", router)
+    monkeypatch.setattr(proxy_server, "llm_model_list", router.get_model_list())
+    monkeypatch.setattr(proxy_server, "user_model", None)
+    monkeypatch.setattr(proxy_server, "prisma_client", mock_prisma)
+    return router
+
+
+def _rows(response: httpx.Response) -> dict[str, dict[str, object]]:
+    assert response.status_code == 200, response.text
+    return {row["model_info"]["id"]: row["litellm_params"] for row in response.json()["data"]}
+
+
+@pytest.mark.parametrize("path", ["/v1/model/info", "/v2/model/info"])
+def test_only_a_proxy_admin_sees_deployment_topology_and_never_its_url_credentials(
+    client: TestClient, auth_as: Callable[..., AbstractContextManager[object]], scoped_models: litellm.Router, path: str
+) -> None:
+    from litellm.proxy._types import LitellmUserRoles
+
+    with auth_as(LitellmUserRoles.PROXY_ADMIN):
+        admin: Final = _rows(client.get(path))
+    assert admin["public-id"]["api_base"] == "https://gpu.internal:8443/v1?region=eu"
+    assert admin["public-id"]["aws_role_name"] == "arn:aws:iam::123:role/inference"
+    assert "api_key" not in admin["public-id"]
+
+    for role in (LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, LitellmUserRoles.INTERNAL_USER):
+        with auth_as(role):
+            others: Final = _rows(client.get(path))
+        assert set(others) == {"public-id", "private-id"}
+        for params in others.values():
+            assert not {"api_base", "aws_role_name", "api_key"} & params.keys(), (role, params)
+
+
+def test_a_key_limited_to_some_models_lists_only_those_on_v2(
+    client: TestClient, auth_as: Callable[..., AbstractContextManager[object]], scoped_models: litellm.Router
+) -> None:
+    from litellm.proxy._types import LitellmUserRoles
+
+    with auth_as(LitellmUserRoles.INTERNAL_USER, models=["public-gpt"]):
+        assert set(_rows(client.get("/v2/model/info"))) == {"public-id"}
+
+
+def test_a_key_limited_to_some_models_cannot_look_up_another_models_id(
+    client: TestClient, auth_as: Callable[..., AbstractContextManager[object]], scoped_models: litellm.Router
+) -> None:
+    from litellm.proxy._types import LitellmUserRoles
+
+    with auth_as(LitellmUserRoles.INTERNAL_USER, models=["public-gpt"]):
+        assert set(_rows(client.get("/v2/model/info", params={"modelId": "public-id"}))) == {"public-id"}
+        assert _rows(client.get("/v2/model/info", params={"modelId": "private-id"})) == {}
+        assert set(_rows(client.get("/v1/model/info", params={"litellm_model_id": "public-id"}))) == {"public-id"}
+        hidden: Final = client.get("/v1/model/info", params={"litellm_model_id": "private-id"})
+        unknown: Final = client.get("/v1/model/info", params={"litellm_model_id": "no-such-id"})
+    assert hidden.status_code == unknown.status_code == 400
+    assert hidden.text.replace("private-id", "<id>") == unknown.text.replace("no-such-id", "<id>")
+
+
+def test_a_key_limited_to_a_model_behind_a_wildcard_sees_that_model_on_v2(
+    client: TestClient,
+    auth_as: Callable[..., AbstractContextManager[object]],
+    monkeypatch: pytest.MonkeyPatch,
+    mock_prisma: MagicMock,
+) -> None:
+    from litellm.proxy._types import LitellmUserRoles
+
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "openai/*",
+                "litellm_params": {"model": "openai/*", "api_key": "sk-wildcard-secret"},
+                "model_info": {"id": "wildcard-id"},
+            }
+        ]
+    )
+    monkeypatch.setattr(proxy_server, "llm_router", router)
+    monkeypatch.setattr(proxy_server, "llm_model_list", router.get_model_list())
+    monkeypatch.setattr(proxy_server, "user_model", None)
+    monkeypatch.setattr(proxy_server, "prisma_client", mock_prisma)
+
+    with auth_as(LitellmUserRoles.INTERNAL_USER, models=["openai/gpt-4o-mini"]):
+        response: Final = client.get("/v2/model/info")
+    assert response.status_code == 200, response.text
+    assert [row["model_name"] for row in response.json()["data"]] == ["openai/gpt-4o-mini"]

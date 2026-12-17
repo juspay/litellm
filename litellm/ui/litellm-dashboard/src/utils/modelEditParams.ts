@@ -22,8 +22,21 @@ const FORM_PARAMS = new Set([
   "tags",
 ]);
 
+// The proxy returns these URL fields with embedded credentials removed (userinfo, credential query parameters).
+// Sending one back unedited would overwrite the stored authenticated URL with the stripped one.
+const SERVER_SANITIZED_PARAMS: ReadonlySet<string> = new Set(["api_base", "base_url", "aws_bedrock_runtime_endpoint"]);
+
 export const editableModelExtraParams = (params: Record<string, unknown>): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(params).filter(([key, value]) => !FORM_PARAMS.has(key) && !isMaskedSecret(value)));
+  Object.fromEntries(
+    Object.entries(params).filter(
+      ([key, value]) => !FORM_PARAMS.has(key) && !SERVER_SANITIZED_PARAMS.has(key) && !isMaskedSecret(value),
+    ),
+  );
+
+// api_base belongs in the save payload only when the operator changed it: the stored value may carry credentials the
+// form never saw, and callers without topology access get no api_base to start from.
+export const editedApiBase = (submitted: string | undefined, loaded: unknown): { api_base?: string } =>
+  (submitted ?? "") === (typeof loaded === "string" ? loaded : "") ? {} : { api_base: submitted };
 
 export const parseModelExtraParams = (value: string | undefined): Record<string, unknown> | null => {
   try {
