@@ -2775,7 +2775,9 @@ async def test_post_call_failure_hook_settles_reservation_at_a_billed_image_refu
     ("first_hop_error", "first_hop_usage", "first_hop_tokens"),
     [
         (
-            litellm.InternalServerError(message="upstream outage", llm_provider="gemini", model="gemini-3.1-flash-image"),
+            litellm.InternalServerError(
+                message="upstream outage", llm_provider="gemini", model="gemini-3.1-flash-image"
+            ),
             None,
             0,
         ),
@@ -4388,7 +4390,11 @@ async def test_failed_mcp_tool_calls_keep_their_requests_parallel_slot_and_reser
     for tool_call_id in ("call_1", "call_2"):
         if tools_reached_their_pre_calls:
             await pre_call(
-                {"model": "MCP: add", "messages": [{"role": "user", "content": "Tool: add"}], "mcp_server_name": "math"},
+                {
+                    "model": "MCP: add",
+                    "messages": [{"role": "user", "content": "Tool: add"}],
+                    "mcp_server_name": "math",
+                },
                 CallTypes.call_mcp_tool.value,
             )
         with nested_tool_call_failure():
@@ -4769,6 +4775,45 @@ async def test_post_call_failure_hook_releases_parallel_slot_v3():
         cache=local_cache,
         data={"model": "gpt-3.5-turbo"},
         call_type="",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_through_frees_its_slot_after_the_spend_logger_rebuilds_its_metadata() -> None:
+    """
+    Regression for the fork's #143 incident. A pass-through request keeps its metadata under
+    litellm_params, and the spend logger's failure hook, which runs before the limiter's, rebuilds that
+    metadata. The fork kept the slot's lease id there, lost it, and wedged the key at its limit with
+    429s. A key allowed one parallel request must take a new request after such a failure.
+    """
+    from litellm.proxy.hooks.proxy_track_cost_callback import _ProxyDBLogger
+
+    api_key: Final = hash_token("sk-pass-through")
+    local_cache: Final = DualCache()
+    handler: Final = _PROXY_MaxParallelRequestsHandler(internal_usage_cache=InternalUsageCache(local_cache))
+    key: Final = UserAPIKeyAuth(api_key=api_key, max_parallel_requests=1)
+    failed: Final[dict[str, Any]] = {
+        "litellm_call_id": "pass-through-call",
+        "litellm_params": {"metadata": {"user_api_key_hash": api_key, "tags": ["pass-through"]}},
+    }
+    await handler.async_pre_call_hook(
+        user_api_key_dict=key, cache=local_cache, data=failed, call_type="pass_through_endpoint"
+    )
+    upstream_error: Final = HTTPException(status_code=500, detail="upstream failed")
+
+    await _ProxyDBLogger().async_post_call_failure_hook(
+        request_data=failed, original_exception=upstream_error, user_api_key_dict=key
+    )
+    await handler.async_post_call_failure_hook(
+        request_data=failed, original_exception=upstream_error, user_api_key_dict=key
+    )
+
+    assert _gauge_in_flight(handler, _local(handler, RateLimitScope("api_key", api_key).gauge)) == 0
+    await handler.async_pre_call_hook(
+        user_api_key_dict=key,
+        cache=local_cache,
+        data={"litellm_call_id": "next-call"},
+        call_type="pass_through_endpoint",
     )
 
 
