@@ -129,9 +129,12 @@ def sticky_key(messages: object, user_id: str | None) -> str | None:
     return hashlib.sha256(anchored.encode("utf-8")).hexdigest()
 
 
-def sticky_index(policy: StickyPolicy, deployment_ids: Sequence[str], loads: Sequence[int], key: str) -> int | None:
-    """The index of ``key``'s deployment while its load is under ``imbalance_threshold`` times the
-    reference load, the mean of the average and the minimum (floored at 1), else None."""
-    preferred: Final = deployment_ids.index(ring_owner(deployment_ids, policy.virtual_nodes, key))
+def preferred_index(policy: StickyPolicy, deployment_ids: Sequence[str], key: str) -> int:
+    return deployment_ids.index(ring_owner(deployment_ids, policy.virtual_nodes, key))
+
+
+def overloaded(policy: StickyPolicy, loads: Sequence[int], index: int) -> bool:
+    """Whether ``index`` carries at least ``imbalance_threshold`` times the reference load, the mean
+    of the group's average and minimum load, floored at 1."""
     reference: Final = max((sum(loads) / len(loads) + min(loads)) / 2, 1.0)
-    return preferred if loads[preferred] < policy.imbalance_threshold * reference else None
+    return loads[index] >= policy.imbalance_threshold * reference

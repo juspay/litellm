@@ -14,8 +14,9 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.router_strategy.least_busy import LeastBusyLoggingHandler
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
+    overloaded,
+    preferred_index,
     ring_owner,
-    sticky_index,
     sticky_key,
     user_identity,
 )
@@ -139,7 +140,8 @@ def test_a_conversation_stays_until_its_deployment_passes_the_threshold(
     policy: Final = StickyPolicy(imbalance_threshold=threshold, virtual_nodes=20)
     key: Final = next(f"k{index}" for index in range(1000) if ring_owner(IDS, 20, f"k{index}") == "dep-a")
 
-    assert sticky_index(policy, IDS, loads, key) == (0 if stays else None)
+    assert preferred_index(policy, IDS, key) == 0
+    assert overloaded(policy, loads, 0) is not stays
 
 
 def _key_owned_by(deployment_id: str, virtual_nodes: int = 150) -> str:
