@@ -479,6 +479,28 @@ def _sort_processed_sets(original: object, processed: object) -> object:
     return processed
 
 
+def _redacted_within_limit(text: str, limit: int) -> str:
+    """Redact `text`, then bound it to `limit` (0 means unbounded).
+
+    A text far past the limit is redacted only in the head and tail windows the bound keeps. A provider error that
+    echoes the whole request (tens of MB) otherwise holds the event loop in the secret regexes for seconds before
+    all but a few KB is thrown away. Each window is twice the limit, so the kept head and tail were redacted with
+    the surrounding text present, and a secret cut at a window edge never reaches the output.
+    """
+    window: Final = 2 * limit
+    if not 0 < limit < len(text) or len(text) <= 2 * window:
+        scrubbed: Final = python_redact_string(text)
+        return _truncate_for_stdout_log(scrubbed, limit) if 0 < limit < len(scrubbed) else scrubbed
+    kept_chars: Final = limit - len(_stdout_truncation_marker(len(text)))
+    if kept_chars <= 0:
+        return python_redact_string(text[:window])[:limit]
+    head_chars: Final = kept_chars // 2
+    tail_chars: Final = kept_chars - head_chars
+    head: Final = python_redact_string(text[:window])[:head_chars]
+    tail: Final = python_redact_string(text[-window:])[-tail_chars:]
+    return f"{head}{_stdout_truncation_marker(len(text) - kept_chars)}{tail}"
+
+
 def _python_process_diagnostic(
     message: str,
     exception: str | None,
@@ -490,8 +512,9 @@ def _python_process_diagnostic(
 ) -> tuple[str, str | None, str | None, tuple[str, ...], bool]:
     def process_text(text: str) -> str:
         collapsed: Final = _collapse_base64_runs(text, base64_limit) if base64_limit > 0 else text
-        scrubbed: Final = python_redact_string(collapsed) if redact else collapsed
-        return _truncate_for_stdout_log(scrubbed, text_limit) if 0 < text_limit < len(scrubbed) else scrubbed
+        if redact:
+            return _redacted_within_limit(collapsed, text_limit)
+        return _truncate_for_stdout_log(collapsed, text_limit) if 0 < text_limit < len(collapsed) else collapsed
 
     processed_message: Final = process_text(message)
     processed_exception: Final = process_text(exception) if exception is not None else None

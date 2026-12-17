@@ -2191,3 +2191,86 @@ def test_print_startup_message_blank_spacer_emits_no_json_record(
     print_startup_message("\n\033[0m\n")
 
     assert capfd.readouterr() == ("", "")
+
+
+_SECRET: Final = "sk-" + "proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
+
+
+def _giant_provider_error(size: int) -> str:
+    filler: Final = 'input_value={"role": "user", "content": "summarise section 4.2 of the attached contract"} '
+    middle: Final = filler * (size // len(filler))
+    return f"validation error key={_SECRET} {middle} trailing key={_SECRET}"
+
+
+def _redaction_input_sizes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from litellm import _logging
+
+    sizes: Final[list[int]] = []  # mutable-ok: records what the spy sees
+    real: Final = _logging.python_redact_string
+
+    def spy(text: str) -> str:
+        sizes.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(_logging, "python_redact_string", spy)  # test-quality-ok: observes the redaction boundary
+    return sizes
+
+
+def test_a_giant_error_is_redacted_only_in_the_part_the_log_line_keeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm._logging import _python_process_diagnostic
+
+    sizes: Final = _redaction_input_sizes(monkeypatch)
+    text: Final = _giant_provider_error(5_000_000)
+
+    message, _, _, _, changed = _python_process_diagnostic(text, None, None, (), True, 0, 4096)
+
+    assert changed
+    assert max(sizes) <= 2 * 4096
+    assert _SECRET not in message
+    assert message.startswith("validation error key=REDACTED")
+    assert message.endswith("trailing key=REDACTED")
+    assert LITELLM_TRUNCATED_PAYLOAD_FIELD in message
+    assert len(message) <= 4096
+
+
+def test_bounded_redaction_gives_what_full_redaction_gave_for_text_near_the_limit() -> None:
+    from litellm._logging import _redacted_within_limit, _truncate_for_stdout_log
+    from litellm.litellm_core_utils.secret_redaction import python_redact_string
+
+    def skipped_count_free(text: str) -> str:
+        return re.sub(r"skipped \d+ chars", "skipped N chars", text)
+
+    for size in (100, 4096, 3 * 4096, 4 * 4096, 40 * 4096):
+        text = _giant_provider_error(size)
+        expected = python_redact_string(text)
+        if 4096 < len(expected):
+            expected = _truncate_for_stdout_log(expected, 4096)
+        bounded = _redacted_within_limit(text, 4096)
+        # Past four times the limit the marker counts the chars skipped in the original text, not the redacted one
+        assert (bounded if len(text) <= 4 * 4096 else skipped_count_free(bounded)) == (
+            expected if len(text) <= 4 * 4096 else skipped_count_free(expected)
+        ), size
+
+
+def test_a_secret_on_the_edge_of_the_kept_head_is_still_redacted() -> None:
+    from litellm._logging import _redacted_within_limit, _stdout_truncation_marker
+
+    text: Final = _giant_provider_error(1_000_000)
+    head_chars: Final = (4096 - len(_stdout_truncation_marker(len(text) + len(_SECRET)))) // 2
+    straddling: Final = f"{text[: head_chars - 10]}key={_SECRET}{text[head_chars - 10 :]}"
+
+    bounded: Final = _redacted_within_limit(straddling, 4096)
+
+    assert "sk-proj" not in bounded
+    assert _SECRET[:20] not in bounded
+
+
+def test_debug_lines_stay_unbounded_and_fully_redacted() -> None:
+    from litellm._logging import _redacted_within_limit
+
+    text: Final = _giant_provider_error(100_000)
+
+    unbounded: Final = _redacted_within_limit(text, 0)
+
+    assert _SECRET not in unbounded
+    assert len(unbounded) > 100_000
