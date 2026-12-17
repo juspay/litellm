@@ -23,6 +23,7 @@ from urllib.parse import urlparse, urlunparse
 import httpx
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from litellm import _crash_marks
 from litellm._logging import verbose_router_logger
 from litellm.caching.redis_cache import RedisCircuitBreakerOpenError
 
@@ -274,7 +275,9 @@ class ObservedLoadSync:
         """Scrape every live backend if this pod holds the lease. Returns how many were published."""
         if not await self._leads():
             return 0
-        results: Final = await asyncio.gather(*(self._sync(key, base) for key, base in self.backends()))
+        backends: Final = self.backends()
+        _crash_marks.mark(f"observed_load_sync backends={len(backends)}")
+        results: Final = await asyncio.gather(*(self._sync(key, base) for key, base in backends))
         return sum(results)
 
     async def _sync(self, load_key: str, api_base: str) -> int:

@@ -1521,6 +1521,9 @@ def run_server(
     prometheus_metrics_port: int | None,
     control_plane: bool,
 ):
+    from litellm.proxy import crash_diagnostics
+
+    _ = crash_diagnostics.install()
     dependencies: Final = ctx.find_object(CliDependencies) or CliDependencies()
     if cli_args:
         if cli_args == ("xai-oauth", "login"):
