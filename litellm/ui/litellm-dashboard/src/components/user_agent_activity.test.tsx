@@ -12,6 +12,7 @@ vi.mock("./networking", () => ({
   tagWauCall: vi.fn(),
   tagMauCall: vi.fn(),
   tagDistinctCall: vi.fn(),
+  leaderboardCall: vi.fn(),
   perUserAnalyticsCall: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ describe("UserAgentActivity", () => {
   const mockTagMauCall = vi.mocked(networking.tagMauCall);
   const mockTagDistinctCall = vi.mocked(networking.tagDistinctCall);
   const mockPerUserAnalyticsCall = vi.mocked(networking.perUserAnalyticsCall);
+  const mockLeaderboardCall = vi.mocked(networking.leaderboardCall);
 
   const mockDistinctTagsData = {
     results: [{ tag: "User-Agent: Chrome/1.0" }, { tag: "User-Agent: Firefox/2.0" }, { tag: "User-Agent: Safari/3.0" }],
@@ -101,12 +103,14 @@ describe("UserAgentActivity", () => {
     mockTagMauCall.mockClear();
     mockTagDistinctCall.mockClear();
     mockPerUserAnalyticsCall.mockClear();
+    mockLeaderboardCall.mockClear();
 
     mockTagDistinctCall.mockResolvedValue(mockDistinctTagsData);
     mockUserAgentSummaryCall.mockResolvedValue(mockSummaryData);
     mockTagDauCall.mockResolvedValue(mockDauData);
     mockTagWauCall.mockResolvedValue(mockWauData);
     mockTagMauCall.mockResolvedValue(mockMauData);
+    mockLeaderboardCall.mockResolvedValue({ results: [] });
     mockPerUserAnalyticsCall.mockResolvedValue({
       results: [],
       total_count: 0,
@@ -200,7 +204,7 @@ describe("UserAgentActivity", () => {
     );
 
     await waitFor(() => {
-      expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.any(Date), undefined, selectedTags);
+      expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expect.objectContaining({ tagFilters: selectedTags }));
     });
     fireEvent.click(await screen.findByRole("button", { name: "Clear user agent filter" }));
 
@@ -365,5 +369,55 @@ describe("UserAgentActivity", () => {
     });
 
     expectStackedTwoCategoryChart(chartForTitle("Monthly Active Users - Last 7 Months"), "Month 1");
+  });
+
+  it("ranks the most active users with their email when one exists", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: [
+        { user_id: "user-1", user_email: "one@example.com", request_count: 4000 },
+        { user_id: "user-2", user_email: null, request_count: 900 },
+      ],
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    expect(await screen.findByText("one@example.com")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Top Active Users" })).toBeInTheDocument();
+    // A user without an email is still identifiable, so the id stands in for it.
+    expect(screen.getByText("user-2")).toBeInTheDocument();
+    expect(screen.getByText("4K")).toBeInTheDocument();
+  });
+
+  it("says so when nobody has used the proxy in the window", async () => {
+    render(<UserAgentActivity {...defaultProps} />);
+
+    expect(await screen.findByText("No user activity in this period")).toBeInTheDocument();
+  });
+
+  it("narrows every analytics call to the self-hosted provider once the toggle is on", async () => {
+    const user = userEvent.setup();
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await waitFor(() => expect(mockTagDauCall).toHaveBeenCalled());
+    mockTagDauCall.mockClear();
+    mockTagWauCall.mockClear();
+    mockTagMauCall.mockClear();
+    mockUserAgentSummaryCall.mockClear();
+    mockLeaderboardCall.mockClear();
+
+    await user.click(screen.getByRole("switch", { name: "Self-hosted models only" }));
+
+    await waitFor(() => expect(mockLeaderboardCall).toHaveBeenCalled());
+    const expected = expect.objectContaining({ customLlmProvider: "hosted_vllm" });
+    expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
+    expect(mockTagWauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
+    expect(mockTagMauCall).toHaveBeenCalledWith("test-token", expect.any(Date), expected);
+    expect(mockUserAgentSummaryCall).toHaveBeenCalledWith(
+      "test-token",
+      expect.any(Date),
+      expect.any(Date),
+      expected,
+    );
+    expect(mockLeaderboardCall).toHaveBeenCalledWith(expect.objectContaining({ customLlmProvider: "hosted_vllm" }));
   });
 });

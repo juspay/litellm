@@ -16778,7 +16778,8 @@
         "label": "按用户代理筛选",
         "placeholder": "所有用户代理",
         "clear": "清除用户代理筛选",
-        "empty": "未找到用户代理"
+        "empty": "未找到用户代理",
+        "selfHostedOnly": "仅限自托管模型"
       },
       "activity": {
         "activeUsersTitle": "各智能体的 DAU、WAU 与 MAU",
@@ -16787,6 +16788,16 @@
         "perUserSubtitle": "各终端用户的用量",
         "periodLabel": "活跃用户统计周期",
         "viewLabel": "活动视图"
+      },
+      "leaderboard": {
+        "title": "活跃用户排行",
+        "subtitle": "按请求数统计的最近 7 天最活跃用户",
+        "empty": "该时间段内没有用户活动",
+        "columns": {
+          "rank": "排名",
+          "user": "用户",
+          "requests": "请求数"
+        }
       }
     },
     "customerSelect": {

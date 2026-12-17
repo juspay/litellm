@@ -13,10 +13,13 @@ user metrics from tag activity data and return time series for dashboard visuali
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final, Protocol, TypeVar, overload
+from itertools import groupby
+from operator import itemgetter
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, Final, Protocol, TypeVar, overload
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import TypeAdapter
+from pydantic import ConfigDict, TypeAdapter
 
 from litellm.types.llms.base import LiteLLMBaseModel
 
@@ -163,6 +166,14 @@ async def _query_raw(prisma_client: "PrismaClient", sql_query: str, *params: obj
     return await query_raw_rows(prisma_client.db, sql_query, *params)
 
 
+def _provider_filter(custom_llm_provider: str | None, params: list[str]) -> str:
+    """The AND clause matching one custom_llm_provider, appending its placeholder value to params."""
+    if custom_llm_provider is None:
+        return ""
+    params.append(custom_llm_provider)
+    return f" AND dts.custom_llm_provider = ${len(params)}"
+
+
 @router.get(
     "/tag/distinct",
     response_model=DistinctTagsResponse,
@@ -229,6 +240,10 @@ async def get_daily_active_users(
         default=None,
         description="Filter by multiple specific tags (optional, takes precedence over tag_filter)",
     ),
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -264,8 +279,11 @@ async def get_daily_active_users(
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
         params: Final = [start_date, end_date]
+        where_clause = (
+            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
+            + _provider_filter(custom_llm_provider, params)
+        )
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -276,8 +294,8 @@ async def get_daily_active_users(
                 params.append(tag)
             where_clause += f" AND ({' OR '.join(tag_conditions)})"
         elif tag_filter:
-            where_clause += " AND dts.tag ILIKE $3"
             params.append(f"%{tag_filter}%")
+            where_clause += f" AND dts.tag ILIKE ${len(params)}"
 
         sql_query: Final = f"""
         SELECT 
@@ -321,6 +339,10 @@ async def get_weekly_active_users(
         default=None,
         description="Filter by multiple specific tags (optional, takes precedence over tag_filter)",
     ),
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -361,8 +383,11 @@ async def get_weekly_active_users(
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
         params: Final = [start_date, end_date]
+        where_clause = (
+            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
+            + _provider_filter(custom_llm_provider, params)
+        )
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -373,8 +398,8 @@ async def get_weekly_active_users(
                 params.append(tag)
             where_clause += f" AND ({' OR '.join(tag_conditions)})"
         elif tag_filter:
-            where_clause += " AND dts.tag ILIKE $3"
             params.append(f"%{tag_filter}%")
+            where_clause += f" AND dts.tag ILIKE ${len(params)}"
 
         # Use window function to group by weeks with clear week numbering
         sql_query: Final = f"""
@@ -442,6 +467,10 @@ async def get_monthly_active_users(
         default=None,
         description="Filter by multiple specific tags (optional, takes precedence over tag_filter)",
     ),
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -482,8 +511,11 @@ async def get_monthly_active_users(
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
         params: Final = [start_date, end_date]
+        where_clause = (
+            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
+            + _provider_filter(custom_llm_provider, params)
+        )
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -494,8 +526,8 @@ async def get_monthly_active_users(
                 params.append(tag)
             where_clause += f" AND ({' OR '.join(tag_conditions)})"
         elif tag_filter:
-            where_clause += " AND dts.tag ILIKE $3"
             params.append(f"%{tag_filter}%")
+            where_clause += f" AND dts.tag ILIKE ${len(params)}"
 
         # Use window function to group by months (30-day periods) with clear month numbering
         sql_query: Final = f"""
@@ -565,6 +597,10 @@ async def get_tag_summary(
         default=None,
         description="Filter by multiple specific tags (optional, takes precedence over tag_filter)",
     ),
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -593,8 +629,11 @@ async def get_tag_summary(
         datetime.strptime(end_date, "%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2"
         params: Final = [start_date, end_date]
+        where_clause = (
+            "WHERE dts.date >= $1 AND dts.date <= $2"
+            + _provider_filter(custom_llm_provider, params)
+        )
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -605,8 +644,8 @@ async def get_tag_summary(
                 params.append(tag)
             where_clause += f" AND ({' OR '.join(tag_conditions)})"
         elif tag_filter:
-            where_clause += " AND dts.tag ILIKE $3"
             params.append(f"%{tag_filter}%")
+            where_clause += f" AND dts.tag ILIKE ${len(params)}"
 
         sql_query: Final = f"""
         SELECT 
@@ -670,6 +709,10 @@ async def get_per_user_analytics(
     ),
     page: int = Query(default=1, description="Page number for pagination", ge=1),
     page_size: int = Query(default=50, description="Items per page", ge=1, le=1000),
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -802,4 +845,108 @@ async def get_per_user_analytics(
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch per-user analytics: {e}",
+        )
+
+
+class LeaderboardUser(LiteLLMBaseModel):
+    """One user's request count over the leaderboard window"""
+
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str
+    user_email: str | None = None
+    request_count: int
+
+
+class LeaderboardResponse(LiteLLMBaseModel):
+    """Response for the user leaderboard"""
+
+    model_config = ConfigDict(frozen=True)
+
+    results: list[LeaderboardUser]
+
+
+def _request_counts_by_user(
+    tag_records: Sequence["PrismaDailyTagSpendRow"],
+    api_key_records: Sequence["PrismaVerificationTokenRow"],
+) -> Mapping[str, int]:
+    api_key_to_user_id: Final = {
+        record.token: record.user_id for record in api_key_records if record.token and record.user_id
+    }
+    pairs: Final = sorted(
+        (api_key_to_user_id[record.api_key], int(record.api_requests or 0))
+        for record in tag_records
+        if record.api_key in api_key_to_user_id
+    )
+    return MappingProxyType({user_id: sum(count for _, count in group) for user_id, group in groupby(pairs, key=itemgetter(0))})
+
+
+@router.get(
+    "/user/analytics/leaderboard",
+    response_model=LeaderboardResponse,
+    tags=["user agent analytics"],
+    dependencies=[Depends(user_api_key_auth)],
+)
+async def get_user_leaderboard(
+    limit: Annotated[int, Query(ge=1, le=100, description="Maximum number of users to return")] = 10,
+    custom_llm_provider: Annotated[
+        str | None,
+        Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
+    ] = None,
+) -> LeaderboardResponse:
+    """
+    Get the users with the most requests over the last 7 days.
+
+    Requests are counted per user, summing across every key that user owns, and the
+    result is sorted by request count descending before the limit is applied.
+    """
+    from datetime import timezone
+
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": CommonProxyErrors.db_not_connected_error.value},
+        )
+
+    try:
+        end_dt: Final = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) + timedelta(days=1)
+        start_dt: Final = end_dt - timedelta(days=7)
+        where_clause: Final[Mapping[str, object]] = {
+            "date": {"gte": start_dt.strftime("%Y-%m-%d"), "lte": end_dt.strftime("%Y-%m-%d")},
+            **({"custom_llm_provider": custom_llm_provider} if custom_llm_provider is not None else {}),
+        }
+
+        tag_records: Final = await _typed_table(DailyTagSpendRepository(prisma_client)).find_many(where=where_clause)
+        api_keys: Final = sorted({record.api_key for record in tag_records if record.api_key})
+        if not api_keys:
+            return LeaderboardResponse(results=[])
+
+        api_key_records: Final = await _typed_table(VerificationTokenRepository(prisma_client)).find_many(
+            where={"token": {"in": api_keys}}
+        )
+        counts: Final = _request_counts_by_user(tag_records, api_key_records)
+        if not counts:
+            return LeaderboardResponse(results=[])
+
+        user_records: Final = await _typed_table(UserRepository(prisma_client)).find_many(
+            where={"user_id": {"in": sorted(counts)}}
+        )
+        emails: Final = {record.user_id: record.user_email for record in user_records}
+
+        ranked: Final = sorted(counts.items(), key=itemgetter(1), reverse=True)[:limit]
+        return LeaderboardResponse(
+            results=[
+                LeaderboardUser(user_id=user_id, user_email=emails.get(user_id), request_count=count)
+                for user_id, count in ranked
+            ]
+        )
+
+    except Exception as e:  # noqa: BLE001  # mirrors the sibling endpoints, which map any query failure to a 500
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to fetch user leaderboard: {e}",
         )

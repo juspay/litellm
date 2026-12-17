@@ -16778,7 +16778,8 @@
         "label": "Filter by User Agents",
         "placeholder": "All User Agents",
         "clear": "Clear user agent filter",
-        "empty": "No user agents found"
+        "empty": "No user agents found",
+        "selfHostedOnly": "Self-hosted models only"
       },
       "activity": {
         "activeUsersTitle": "DAU, WAU & MAU per Agent",
@@ -16787,6 +16788,16 @@
         "perUserSubtitle": "Usage per end user",
         "periodLabel": "Active users period",
         "viewLabel": "Activity view"
+      },
+      "leaderboard": {
+        "title": "Top Active Users",
+        "subtitle": "Most active users in the last 7 days by request count",
+        "empty": "No user activity in this period",
+        "columns": {
+          "rank": "Rank",
+          "user": "User",
+          "requests": "Requests"
+        }
       }
     },
     "customerSelect": {

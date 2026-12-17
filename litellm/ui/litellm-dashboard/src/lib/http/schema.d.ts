@@ -20322,6 +20322,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/user/analytics/leaderboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get User Leaderboard
+         * @description Get the users with the most requests over the last 7 days.
+         *
+         *     Requests are counted per user, summing across every key that user owns, and the
+         *     result is sorted by request count descending before the limit is applied.
+         */
+        get: operations["get_user_leaderboard_user_analytics_leaderboard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user/available_roles": {
         parameters: {
             query?: never;
@@ -20931,6 +20954,39 @@ export interface paths {
          *         - budget_limits: Optional[list] - Budget windows the user carries at the same time. Each window has a budget_duration and a max_budget, and whichever window runs out first blocks the user. Example - [{"budget_duration": "1h", "max_budget": 1.0}, {"budget_duration": "1mo", "max_budget": 100.0}].
          */
         post: operations["user_update_user_update_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/update/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch Update User Budgets
+         * @description Set one budget, or reset spend to 0, for every user in a target set. Proxy admins only.
+         *
+         *     - `target_type: "all"` targets every user.
+         *     - `target_type: "users"` targets the users whose email is in `user_emails`.
+         *     - `target_type: "team"` targets the users who belong to any team in `team_ids`.
+         *
+         *     Without `reset_spend`, `budget_limit` sets `max_budget` and the optional `budget_duration` sets the reset
+         *     period and the next reset time. With `reset_spend: true` only spend changes, and the users' spend counters
+         *     are cleared so enforcement sees the reset at once. Unlike `/user/bulk_update` there is no cap on how many
+         *     users one call can change.
+         *
+         *     ```bash
+         *     curl --location 'http://0.0.0.0:4000/user/update/batch'     --header "Authorization: Bearer $LITELLM_MASTER_KEY"     --header 'Content-Type: application/json'     --data '{"target_type": "team", "team_ids": ["team-123"], "budget_limit": 75.0, "budget_duration": "30d"}'
+         *     ```
+         */
+        post: operations["batch_update_user_budgets_user_update_batch_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -30154,6 +30210,57 @@ export interface components {
         /** BaseModel */
         BaseModel: Record<string, never>;
         /**
+         * BatchUpdateUserBudgetRequest
+         * @description Body of `POST /user/update/batch`: one budget change, or a spend reset, applied to a set of users.
+         *
+         *     `target_type` picks the set: every user (`all`), users by email (`users`, with `user_emails`), or users who
+         *     belong to any of `team_ids` (`team`). With `reset_spend` the users' spend is set to 0 and the budget fields
+         *     are ignored; otherwise `budget_limit` is required and `budget_duration` is optional.
+         */
+        BatchUpdateUserBudgetRequest: {
+            /** Budget Duration */
+            budget_duration?: string | null;
+            /** Budget Limit */
+            budget_limit?: number | null;
+            /**
+             * Reset Spend
+             * @default false
+             */
+            reset_spend: boolean;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "all" | "users" | "team";
+            /** Team Ids */
+            team_ids?: string[] | null;
+            /** User Emails */
+            user_emails?: string[] | null;
+        };
+        /**
+         * BatchUpdateUserBudgetResponse
+         * @description Result of `POST /user/update/batch`. `affected_rows` counts the users the change was written to.
+         */
+        BatchUpdateUserBudgetResponse: {
+            /** Affected Rows */
+            affected_rows: number;
+            /** Budget Duration */
+            budget_duration?: string | null;
+            /** Budget Limit */
+            budget_limit?: number | null;
+            /** Message */
+            message: string;
+            /** Reset Spend */
+            reset_spend: boolean;
+            /** Success */
+            success: boolean;
+            /**
+             * Target Type
+             * @enum {string}
+             */
+            target_type: "all" | "users" | "team";
+        };
+        /**
          * BedrockChecksConfigModel
          * @description Inline `checks` config for the resource-less Bedrock InvokeGuardrailChecks API.
          *
@@ -37856,6 +37963,26 @@ export interface components {
             release_url: string;
             /** Version */
             version: string;
+        };
+        /**
+         * LeaderboardResponse
+         * @description Response for the user leaderboard
+         */
+        LeaderboardResponse: {
+            /** Results */
+            results: components["schemas"]["LeaderboardUser"][];
+        };
+        /**
+         * LeaderboardUser
+         * @description One user's request count over the leaderboard window
+         */
+        LeaderboardUser: {
+            /** Request Count */
+            request_count: number;
+            /** User Email */
+            user_email?: string | null;
+            /** User Id */
+            user_id: string;
         };
         /** ListAccessGroupsResponse */
         ListAccessGroupsResponse: {
@@ -46589,6 +46716,11 @@ export interface components {
             response_format: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Return Token Ids
+             * @default null
+             */
+            return_token_ids: boolean | null;
             /**
              * Seed
              * @default null
@@ -61249,6 +61381,11 @@ export interface operations {
                         [key: string]: unknown;
                     } | null;
                     /**
+                     * Return Token Ids
+                     * @default null
+                     */
+                    return_token_ids?: boolean | null;
+                    /**
                      * Seed
                      * @default null
                      */
@@ -65783,6 +65920,11 @@ export interface operations {
                     response_format?: {
                         [key: string]: unknown;
                     } | null;
+                    /**
+                     * Return Token Ids
+                     * @default null
+                     */
+                    return_token_ids?: boolean | null;
                     /**
                      * Seed
                      * @default null
@@ -75529,6 +75671,11 @@ export interface operations {
                         [key: string]: unknown;
                     } | null;
                     /**
+                     * Return Token Ids
+                     * @default null
+                     */
+                    return_token_ids?: boolean | null;
+                    /**
                      * Seed
                      * @default null
                      */
@@ -83670,6 +83817,8 @@ export interface operations {
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
                 tag_filters?: string[] | null;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
             };
             header?: never;
             path?: never;
@@ -83824,6 +83973,8 @@ export interface operations {
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
                 tag_filters?: string[] | null;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
             };
             header?: never;
             path?: never;
@@ -83895,6 +84046,8 @@ export interface operations {
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
                 tag_filters?: string[] | null;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
             };
             header?: never;
             path?: never;
@@ -83966,6 +84119,8 @@ export interface operations {
                 page?: number;
                 /** @description Items per page */
                 page_size?: number;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
             };
             header?: never;
             path?: never;
@@ -84000,6 +84155,8 @@ export interface operations {
                 tag_filter?: string | null;
                 /** @description Filter by multiple specific tags (optional, takes precedence over tag_filter) */
                 tag_filters?: string[] | null;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
             };
             header?: never;
             path?: never;
@@ -86312,6 +86469,40 @@ export interface operations {
             };
         };
     };
+    get_user_leaderboard_user_analytics_leaderboard_get: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of users to return */
+                limit?: number;
+                /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
+                custom_llm_provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaderboardResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     ui_get_available_role_user_available_roles_get: {
         parameters: {
             query?: never;
@@ -87054,6 +87245,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_update_user_budgets_user_update_batch_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The litellm-changed-by header enables tracking of actions performed by authorized users on behalf of other users, providing an audit trail for accountability */
+                "litellm-changed-by"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchUpdateUserBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchUpdateUserBudgetResponse"];
                 };
             };
             /** @description Validation Error */
@@ -88270,6 +88497,11 @@ export interface operations {
                     response_format?: {
                         [key: string]: unknown;
                     } | null;
+                    /**
+                     * Return Token Ids
+                     * @default null
+                     */
+                    return_token_ids?: boolean | null;
                     /**
                      * Seed
                      * @default null

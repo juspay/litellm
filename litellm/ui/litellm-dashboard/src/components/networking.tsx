@@ -6589,10 +6589,17 @@ export const searchToolQueryCall = async (
 };
 
 // New endpoint functions for DAU, WAU, MAU
-export const tagDauCall = async (accessToken: string, endDate: Date, tagFilter?: string, tagFilters?: string[]) => {
+export interface UserAgentFilterOptions {
+  tagFilter?: string;
+  tagFilters?: string[];
+  customLlmProvider?: string;
+}
+
+export const tagDauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
   /**
    * Get Daily Active Users (DAU) for last 7 days ending on endDate
    */
+  const { tagFilter, tagFilters, customLlmProvider } = filters;
   try {
     const formatDate = (date: Date) => {
       const year = date.getFullYear();
@@ -6608,6 +6615,7 @@ export const tagDauCall = async (accessToken: string, endDate: Date, tagFilter?:
         end_date: formatDate(endDate),
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
+        custom_llm_provider: customLlmProvider || undefined,
       },
     });
   } catch (error) {
@@ -6616,10 +6624,11 @@ export const tagDauCall = async (accessToken: string, endDate: Date, tagFilter?:
   }
 };
 
-export const tagWauCall = async (accessToken: string, endDate: Date, tagFilter?: string, tagFilters?: string[]) => {
+export const tagWauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
   /**
    * Get Weekly Active Users (WAU) for last 7 weeks ending on endDate
    */
+  const { tagFilter, tagFilters, customLlmProvider } = filters;
   try {
     const formatDate = (date: Date) => {
       const year = date.getFullYear();
@@ -6635,6 +6644,7 @@ export const tagWauCall = async (accessToken: string, endDate: Date, tagFilter?:
         end_date: formatDate(endDate),
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
+        custom_llm_provider: customLlmProvider || undefined,
       },
     });
   } catch (error) {
@@ -6643,10 +6653,11 @@ export const tagWauCall = async (accessToken: string, endDate: Date, tagFilter?:
   }
 };
 
-export const tagMauCall = async (accessToken: string, endDate: Date, tagFilter?: string, tagFilters?: string[]) => {
+export const tagMauCall = async (accessToken: string, endDate: Date, filters: UserAgentFilterOptions = {}) => {
   /**
    * Get Monthly Active Users (MAU) for last 7 months ending on endDate
    */
+  const { tagFilter, tagFilters, customLlmProvider } = filters;
   try {
     const formatDate = (date: Date) => {
       const year = date.getFullYear();
@@ -6662,6 +6673,7 @@ export const tagMauCall = async (accessToken: string, endDate: Date, tagFilter?:
         end_date: formatDate(endDate),
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
+        custom_llm_provider: customLlmProvider || undefined,
       },
     });
   } catch (error) {
@@ -6687,8 +6699,9 @@ export const userAgentSummaryCall = async (
   accessToken: string,
   startTime: Date,
   endTime: Date,
-  tagFilters?: string[],
+  filters: UserAgentFilterOptions = {},
 ) => {
+  const { tagFilters, customLlmProvider } = filters;
   /**
    * Get user agent summary statistics
    */
@@ -6706,6 +6719,7 @@ export const userAgentSummaryCall = async (
         start_date: formatDate(startTime),
         end_date: formatDate(endTime),
         tag_filters: tagFilters && tagFilters.length > 0 ? tagFilters : undefined,
+        custom_llm_provider: customLlmProvider || undefined,
       },
     });
   } catch (error) {
@@ -6734,6 +6748,30 @@ export const perUserAnalyticsCall = async (
     });
   } catch (error) {
     console.error("Failed to fetch per-user analytics:", error);
+    throw error;
+  }
+};
+
+interface LeaderboardQuery {
+  accessToken: string;
+  limit?: number;
+  customLlmProvider?: string;
+}
+
+export const leaderboardCall = async ({ accessToken, limit, customLlmProvider }: LeaderboardQuery) => {
+  /**
+   * Get top active users by request count in the last 7 days
+   */
+  try {
+    return await apiClient.get(`/user/analytics/leaderboard`, {
+      accessToken,
+      query: {
+        limit: limit ? limit.toString() : undefined,
+        custom_llm_provider: customLlmProvider || undefined,
+      },
+    });
+  } catch (error) {
+    console.error("Failed to fetch leaderboard:", error);
     throw error;
   }
 };

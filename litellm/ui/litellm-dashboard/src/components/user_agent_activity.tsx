@@ -16,9 +16,11 @@ import {
   useComboboxAnchor,
 } from "@/components/ui/combobox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Switch } from "@/components/ui/switch";
 import { BarChart, STACKED_USAGE_PALETTE } from "@/components/shared/charts";
 import { ChartSkeleton, Panel, Segmented } from "@/app/(dashboard)/usage/_components/components/overview/Primitives";
-import { userAgentSummaryCall, tagDauCall, tagWauCall, tagMauCall, tagDistinctCall } from "./networking";
+import { userAgentSummaryCall, tagDauCall, tagWauCall, tagMauCall, tagDistinctCall, leaderboardCall } from "./networking";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, NUMERIC_CELL_CLASS } from "@/components/ui/table";
 import PerUserUsage from "./per_user_usage";
 import type { DateRangePickerValue } from "@/components/shared/date_picker_types";
 
@@ -37,6 +39,10 @@ const PERIOD_OPTIONS = [
 ] as const satisfies readonly { value: ActivePeriod; label: string }[];
 
 const SUMMARY_SLOTS = 4;
+
+const SELF_HOSTED_PROVIDER = "hosted_vllm";
+
+const LEADERBOARD_LIMIT = 100;
 
 // New interfaces for the updated API response
 interface TagActiveUsersResponse {
@@ -67,6 +73,54 @@ interface TagSummaryResponse {
 
 interface DistinctTagResponse {
   tag: string;
+}
+
+interface LeaderboardUser {
+  user_id: string;
+  user_email: string | null;
+  request_count: number;
+}
+
+interface LeaderboardResponse {
+  results: LeaderboardUser[];
+}
+
+const LEADERBOARD_COLUMNS = ["rank", "user", "requests"] as const;
+
+function LeaderboardTable({ users, loading }: { users: LeaderboardUser[]; loading: boolean }) {
+  const { t } = useTranslation();
+  if (loading) return <ChartSkeleton className="h-32" />;
+  if (users.length === 0) {
+    return (
+      <div className="flex h-32 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
+        {t("usage.userAgentActivity.leaderboard.empty")}
+      </div>
+    );
+  }
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {LEADERBOARD_COLUMNS.map((column) => (
+            <TableHead key={column} className={column === "requests" ? "text-right" : undefined}>
+              {t(`usage.userAgentActivity.leaderboard.columns.${column}`)}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {users.map((user, index) => (
+          <TableRow key={user.user_id}>
+            <TableCell className="w-16 tabular-nums">{index + 1}</TableCell>
+            <TableCell className="max-w-0 truncate" title={user.user_email ?? user.user_id}>
+              {user.user_email ?? user.user_id}
+            </TableCell>
+            <TableCell className={NUMERIC_CELL_CLASS}>{formatAbbreviatedNumber(user.request_count)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
 }
 
 // Helper function to extract user agent from tag
@@ -171,6 +225,11 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
   const [mauLoading, setMauLoading] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
+  const [leaderboardData, setLeaderboardData] = useState<LeaderboardResponse>({ results: [] });
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [selfHostedOnly, setSelfHostedOnly] = useState(false);
+  const providerFilter = selfHostedOnly ? SELF_HOSTED_PROVIDER : undefined;
+
   const [activityView, setActivityView] = useState<ActivityView>("active-users");
   const [period, setPeriod] = useState<ActivePeriod>("dau");
 
@@ -196,12 +255,11 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setDauLoading(true);
     try {
-      const data = await tagDauCall(
-        accessToken,
-        today,
-        userAgentFilter || undefined,
-        selectedTags.length > 0 ? [...selectedTags] : undefined,
-      );
+      const data = await tagDauCall(accessToken, today, {
+        tagFilter: userAgentFilter || undefined,
+        tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
+        customLlmProvider: providerFilter,
+      });
       setDauData(data);
     } catch (error) {
       console.error("Failed to fetch DAU data:", error);
@@ -215,12 +273,11 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setWauLoading(true);
     try {
-      const data = await tagWauCall(
-        accessToken,
-        today,
-        userAgentFilter || undefined,
-        selectedTags.length > 0 ? [...selectedTags] : undefined,
-      );
+      const data = await tagWauCall(accessToken, today, {
+        tagFilter: userAgentFilter || undefined,
+        tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
+        customLlmProvider: providerFilter,
+      });
       setWauData(data);
     } catch (error) {
       console.error("Failed to fetch WAU data:", error);
@@ -234,12 +291,11 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setMauLoading(true);
     try {
-      const data = await tagMauCall(
-        accessToken,
-        today,
-        userAgentFilter || undefined,
-        selectedTags.length > 0 ? [...selectedTags] : undefined,
-      );
+      const data = await tagMauCall(accessToken, today, {
+        tagFilter: userAgentFilter || undefined,
+        tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
+        customLlmProvider: providerFilter,
+      });
       setMauData(data);
     } catch (error) {
       console.error("Failed to fetch MAU data:", error);
@@ -253,17 +309,33 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setSummaryLoading(true);
     try {
-      const summary = await userAgentSummaryCall(
-        accessToken,
-        dateValue.from,
-        dateValue.to,
-        selectedTags.length > 0 ? [...selectedTags] : undefined,
-      );
+      const summary = await userAgentSummaryCall(accessToken, dateValue.from, dateValue.to, {
+        tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
+        customLlmProvider: providerFilter,
+      });
       setSummaryData(summary);
     } catch (error) {
       console.error("Failed to fetch user agent summary data:", error);
     } finally {
       setSummaryLoading(false);
+    }
+  };
+
+  const fetchLeaderboardData = async () => {
+    if (!accessToken) return;
+
+    setLeaderboardLoading(true);
+    try {
+      const data = await leaderboardCall({
+        accessToken,
+        limit: LEADERBOARD_LIMIT,
+        customLlmProvider: providerFilter,
+      });
+      setLeaderboardData(data);
+    } catch (error) {
+      console.error("Failed to fetch leaderboard data:", error);
+    } finally {
+      setLeaderboardLoading(false);
     }
   };
 
@@ -283,7 +355,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, userAgentFilter, selectedTags]);
+  }, [accessToken, userAgentFilter, selectedTags, providerFilter]);
 
   // Effect for summary data (depends on date picker)
   useEffect(() => {
@@ -294,7 +366,18 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, dateValue, selectedTags]);
+  }, [accessToken, dateValue, selectedTags, providerFilter]);
+
+  // Effect for leaderboard data
+  useEffect(() => {
+    if (!accessToken) return;
+
+    const timeoutId = setTimeout(() => {
+      fetchLeaderboardData();
+    }, 50);
+
+    return () => clearTimeout(timeoutId);
+  }, [accessToken, providerFilter]);
 
   // Helper function to truncate user agent name (used with Ant Design Tooltip)
   const truncateUserAgent = (userAgent: string): string => {
@@ -469,10 +552,22 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         title={t("usage.userAgentActivity.summary.title")}
         subtitle={t("usage.userAgentActivity.summary.subtitle")}
         action={
-          <div className="flex w-full items-center gap-2 sm:w-96">
-            <label className="shrink-0 text-xs text-muted-foreground">
-              {t("usage.userAgentActivity.filter.label")}
-            </label>
+          <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-4">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="self-hosted-only"
+                checked={selfHostedOnly}
+                onCheckedChange={setSelfHostedOnly}
+                size="sm"
+              />
+              <label htmlFor="self-hosted-only" className="whitespace-nowrap text-xs text-muted-foreground">
+                {t("usage.userAgentActivity.filter.selfHostedOnly")}
+              </label>
+            </div>
+            <div className="flex w-full items-center gap-2 sm:w-96">
+              <label className="shrink-0 text-xs text-muted-foreground">
+                {t("usage.userAgentActivity.filter.label")}
+              </label>
             <Combobox multiple items={availableTags} value={[...selectedTags]} onValueChange={updateSelectedTags}>
               <ComboboxChips render={<div ref={anchor} />} className="min-w-0 flex-1" aria-busy={tagsLoading}>
                 <ComboboxValue>
@@ -504,6 +599,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
                 </ComboboxList>
               </ComboboxContent>
             </Combobox>
+            </div>
           </div>
         }
       >
@@ -549,6 +645,14 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
             ))}
           </div>
         )}
+      </Panel>
+
+      <Panel
+        icon={Users}
+        title={t("usage.userAgentActivity.leaderboard.title")}
+        subtitle={t("usage.userAgentActivity.leaderboard.subtitle")}
+      >
+        <LeaderboardTable users={leaderboardData.results} loading={leaderboardLoading} />
       </Panel>
 
       {/* DAU/WAU/MAU vs Per User Usage. Every view stays mounted so switching does not reset its state. */}
