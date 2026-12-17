@@ -690,6 +690,7 @@ class LiteLLMRoutes(enum.Enum):
             "/management/v1/users/bulk",
             "/user/update",
             "/user/bulk_update",
+            "/user/update/batch",
             "/user/delete",
             "/management/v1/users/bulk_delete",
             "/user/info",

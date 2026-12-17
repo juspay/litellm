@@ -1,8 +1,8 @@
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
-from pydantic import ConfigDict, Field, ValidationInfo, field_validator
-from typing_extensions import ReadOnly, TypedDict
+from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from typing_extensions import ReadOnly, Self, TypedDict
 
 from litellm.types.llms.base import LiteLLMBaseModel
 from litellm.types.proxy.management_endpoints.management_v1 import ResourceResponse
@@ -90,6 +90,48 @@ class BulkUpdateUserResponse(LiteLLMBaseModel):
     total_requested: int
     successful_updates: int
     failed_updates: int
+
+
+class BatchUpdateUserBudgetRequest(LiteLLMBaseModel):
+    """Body of `POST /user/update/batch`: one budget change, or a spend reset, applied to a set of users.
+
+    `target_type` picks the set: every user (`all`), users by email (`users`, with `user_emails`), or users who
+    belong to any of `team_ids` (`team`). With `reset_spend` the users' spend is set to 0 and the budget fields
+    are ignored; otherwise `budget_limit` is required and `budget_duration` is optional.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    target_type: Literal["all", "users", "team"]
+    reset_spend: bool = False
+    budget_limit: float | None = Field(default=None, ge=0)
+    budget_duration: str | None = None
+    user_emails: tuple[str, ...] | None = None
+    team_ids: tuple[str, ...] | None = None
+
+    @model_validator(mode="after")
+    def _check_target_and_change(self) -> Self:
+        if not self.reset_spend and self.budget_limit is None:
+            raise ValueError("budget_limit is required when reset_spend is False")
+        if self.target_type == "users" and not self.user_emails:
+            raise ValueError("user_emails is required when target_type is 'users'")
+        if self.target_type == "team" and not self.team_ids:
+            raise ValueError("team_ids is required when target_type is 'team'")
+        return self
+
+
+class BatchUpdateUserBudgetResponse(LiteLLMBaseModel):
+    """Result of `POST /user/update/batch`. `affected_rows` counts the users the change was written to."""
+
+    model_config = ConfigDict(frozen=True)
+
+    success: bool
+    message: str
+    affected_rows: int
+    budget_limit: float | None = None
+    budget_duration: str | None = None
+    target_type: Literal["all", "users", "team"]
+    reset_spend: bool
 
 
 class BulkDeleteUserRequest(LiteLLMBaseModel):

@@ -19,7 +19,7 @@ import traceback
 from collections.abc import Awaitable, Mapping, Sequence
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Final, Literal, Protocol, cast, overload
+from typing import Annotated, Final, Literal, Protocol, cast, overload
 
 import fastapi
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -129,6 +129,8 @@ from litellm.types.proxy.management_endpoints.common_daily_activity import (
     SpendAnalyticsPaginatedResponse,
 )
 from litellm.types.proxy.management_endpoints.internal_user_endpoints import (
+    BatchUpdateUserBudgetRequest,
+    BatchUpdateUserBudgetResponse,
     BulkUpdateUserRequest,
     BulkUpdateUserResponse,
     UserListResponse,
@@ -2429,6 +2431,132 @@ async def bulk_user_update(
         users_to_update=cast(list[UpdateUserRequest], users_to_update),
         user_api_key_dict=user_api_key_dict,
         litellm_changed_by=litellm_changed_by,
+    )
+
+
+def _batch_budget_target_where(data: BatchUpdateUserBudgetRequest) -> Mapping[str, object]:
+    if data.target_type == "users":
+        return MappingProxyType({"user_email": {"in": list(data.user_emails or ())}})
+    if data.target_type == "team":
+        return MappingProxyType({"teams": {"hasSome": list(data.team_ids or ())}})
+    return MappingProxyType({})
+
+
+def _batch_budget_values(data: BatchUpdateUserBudgetRequest) -> Mapping[str, object]:
+    if data.reset_spend:
+        return MappingProxyType({"spend": 0.0})
+    if data.budget_duration:
+        validate_budget_duration(data.budget_duration)
+        return MappingProxyType(
+            {
+                "max_budget": data.budget_limit,
+                "budget_duration": data.budget_duration,
+                "budget_reset_at": get_budget_reset_time(budget_duration=data.budget_duration),
+            }
+        )
+    return MappingProxyType({"max_budget": data.budget_limit})
+
+
+@router.post(
+    "/user/update/batch",
+    tags=["Internal User management"],
+    dependencies=[Depends(user_api_key_auth)],
+    response_model=BatchUpdateUserBudgetResponse,
+)
+@management_endpoint_wrapper
+async def batch_update_user_budgets(
+    data: BatchUpdateUserBudgetRequest,
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+    litellm_changed_by: str | None = Header(
+        None,
+        description="The litellm-changed-by header enables tracking of actions performed by authorized users on behalf of other users, providing an audit trail for accountability",
+    ),
+) -> BatchUpdateUserBudgetResponse:
+    """
+    Set one budget, or reset spend to 0, for every user in a target set. Proxy admins only.
+
+    - `target_type: "all"` targets every user.
+    - `target_type: "users"` targets the users whose email is in `user_emails`.
+    - `target_type: "team"` targets the users who belong to any team in `team_ids`.
+
+    Without `reset_spend`, `budget_limit` sets `max_budget` and the optional `budget_duration` sets the reset
+    period and the next reset time. With `reset_spend: true` only spend changes, and the users' spend counters
+    are cleared so enforcement sees the reset at once. Unlike `/user/bulk_update` there is no cap on how many
+    users one call can change.
+
+    ```bash
+    curl --location 'http://0.0.0.0:4000/user/update/batch' \
+    --header "Authorization: Bearer $LITELLM_MASTER_KEY" \
+    --header 'Content-Type: application/json' \
+    --data '{"target_type": "team", "team_ids": ["team-123"], "budget_limit": 75.0, "budget_duration": "30d"}'
+    ```
+    """
+    from litellm.proxy.proxy_server import litellm_proxy_admin_name, prisma_client, user_api_key_cache
+
+    if prisma_client is None:
+        raise HTTPException(status_code=500, detail={"error": "Database not connected"})
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN.value:
+        raise HTTPException(status_code=403, detail={"error": "Only proxy admins can perform batch user updates"})
+
+    values: Final = _batch_budget_values(data)
+    try:
+        async with prisma_client.tx() as transaction:
+            _ = await transaction.query_raw(_LOCK_ALL_USERS_SQL)
+            targets: Final = await user_tx_db(transaction).find_many(where=dict(_batch_budget_target_where(data)))
+            if values.keys() & ROLLOVER_BUDGET_FIELDS:
+                for stored_user in targets:
+                    validate_rollover_budget_patch(
+                        values,
+                        {
+                            "max_budget": stored_user.max_budget,
+                            "rollover_max_budget": stored_user.rollover_max_budget,
+                            "budget_duration": stored_user.budget_duration,
+                        },
+                    )
+            affected_rows: Final = await update_many_in(
+                user_tx_db(transaction),
+                "user_id",
+                (user.user_id for user in targets),
+                data=values,
+                atomicity="caller_transaction",
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        verbose_proxy_logger.exception("Batch user budget update failed: %s", e)
+        raise HTTPException(status_code=500, detail={"error": f"Failed to update users: {e}"}) from e
+
+    for start in range(0, len(targets), _USER_CACHE_INVALIDATION_BATCH_SIZE):
+        batch = targets[start : start + _USER_CACHE_INVALIDATION_BATCH_SIZE]
+        _ = await asyncio.gather(
+            *(evict_and_broadcast(cache_keys=(user.user_id,), user_api_key_cache=user_api_key_cache) for user in batch),
+            *(_invalidate_user_spend_counter_if_changed({**values, "user_id": user.user_id}) for user in batch),
+        )
+
+    _ = asyncio.create_task(
+        UserManagementEventHooks.create_internal_user_audit_log(
+            user_id=user_api_key_dict.user_id or "",
+            action="updated",
+            litellm_changed_by=litellm_changed_by or user_api_key_dict.user_id,
+            user_api_key_dict=user_api_key_dict,
+            litellm_proxy_admin_name=litellm_proxy_admin_name,
+            before_value=f"Batch updated {affected_rows} users ({data.target_type})",
+            after_value=json.dumps(dict(values), default=str),
+        )
+    )
+
+    return BatchUpdateUserBudgetResponse(
+        success=True,
+        message=(
+            f"Successfully reset spend for {affected_rows} users"
+            if data.reset_spend
+            else f"Successfully updated budgets for {affected_rows} users"
+        ),
+        affected_rows=affected_rows,
+        budget_limit=data.budget_limit,
+        budget_duration=data.budget_duration,
+        target_type=data.target_type,
+        reset_spend=data.reset_spend,
     )
 
 
