@@ -362,7 +362,7 @@ def _prepare_request_data_and_content(
 
 
 # Cache for SSL contexts to avoid creating duplicate contexts with the same configuration
-_ssl_context_cache: Final[dict[tuple[str | None, str | None, str | None, bool], ssl.SSLContext]] = {}
+_ssl_context_cache: Final[dict[tuple[str | None, str | None, str | None, bool, str | None], ssl.SSLContext]] = {}
 _rsa_key_exchange_and_chacha20_excluded: Final = threading.Event()
 
 
@@ -407,7 +407,7 @@ def exclude_rsa_key_exchange_and_chacha20(excluded: bool) -> None:
         _rsa_key_exchange_and_chacha20_excluded.set()
     else:
         _rsa_key_exchange_and_chacha20_excluded.clear()
-    for (_, ssl_security_level, _, _), context in list(_ssl_context_cache.items()):
+    for (_, ssl_security_level, _, _, _), context in list(_ssl_context_cache.items()):
         _set_ciphers(context, ssl_security_level, excluded)
 
 
@@ -488,6 +488,36 @@ def get_ssl_verify(
     return ssl_verify if ssl_verify is not None else True
 
 
+class SSLCertificateError(ValueError):
+    """The configured mutual TLS client certificate could not be loaded. Raised on every call until the file is
+    fixed, so a broken certificate never silently degrades to one-way TLS."""
+
+
+def client_certificate() -> str | None:
+    """The PEM file LiteLLM presents to servers that require mutual TLS: SSL_CERTIFICATE, else
+    litellm.ssl_certificate. It holds the certificate and its private key."""
+    configured: Final = os.getenv("SSL_CERTIFICATE", litellm.ssl_certificate)
+    return configured or None
+
+
+def _context_with_client_certificate(context: ssl.SSLContext, certificate: str | None) -> ssl.SSLContext:
+    if certificate is None:
+        return context
+    if not os.path.isfile(certificate):
+        raise SSLCertificateError(
+            f"SSL_CERTIFICATE is configured at '{certificate}' but the file does not exist. Fix the mount path so the "
+            "mTLS client identity is present, or unset SSL_CERTIFICATE/litellm.ssl_certificate."
+        )
+    try:
+        context.load_cert_chain(certfile=certificate)
+    except (OSError, ssl.SSLError) as e:
+        raise SSLCertificateError(
+            f"Failed to load the configured mTLS client certificate from '{certificate}': {e}. The PEM must contain "
+            "both the certificate and its unencrypted private key, and the file must be readable."
+        ) from e
+    return context
+
+
 def get_ssl_configuration(
     ssl_verify: VerifyTypes | None = None,
     http2: bool = False,
@@ -520,8 +550,8 @@ def get_ssl_configuration(
         Union[bool, str, ssl.SSLContext]: Appropriate SSL configuration
     """
     if isinstance(ssl_verify, ssl.SSLContext):
-        # If ssl_verify is already an SSLContext, return it directly
-        return ssl_verify
+        # A caller's own context also presents the configured client certificate, on every transport
+        return _context_with_client_certificate(ssl_verify, client_certificate())
 
     # Get resolved ssl_verify
     ssl_verify = get_ssl_verify(ssl_verify=ssl_verify)
@@ -540,15 +570,17 @@ def get_ssl_configuration(
             cafile = certifi.where()
 
     if ssl_verify is not False:
-        # Create cache key from configuration parameters
-        cache_key: Final = (cafile, ssl_security_level, ssl_ecdh_curve, http2)
+        certificate: Final = client_certificate()
+        cache_key: Final = (cafile, ssl_security_level, ssl_ecdh_curve, http2, certificate)
 
-        # Check if we have a cached SSL context for this configuration
         if cache_key not in _ssl_context_cache:
-            _ssl_context_cache[cache_key] = _create_ssl_context(
-                cafile=cafile,
-                ssl_security_level=ssl_security_level,
-                ssl_ecdh_curve=ssl_ecdh_curve,
+            _ssl_context_cache[cache_key] = _context_with_client_certificate(
+                _create_ssl_context(
+                    cafile=cafile,
+                    ssl_security_level=ssl_security_level,
+                    ssl_ecdh_curve=ssl_ecdh_curve,
+                ),
+                certificate,
             )
 
         # Return the cached SSL context
@@ -884,9 +916,7 @@ class AsyncHTTPHandler:
         # Get unified SSL configuration
         ssl_config: Final = get_ssl_configuration(ssl_verify, http2=use_http2)
 
-        # An SSL certificate used by the requested host to authenticate the client.
-        # /path/to/client.pem
-        cert: Final = os.getenv("SSL_CERTIFICATE", litellm.ssl_certificate)
+        cert: Final = None if isinstance(ssl_config, ssl.SSLContext) else client_certificate()
 
         if timeout is None:
             timeout = _DEFAULT_TIMEOUT
@@ -1677,7 +1707,7 @@ class HTTPHandler:
         timeout: float | httpx.Timeout | None = None,
         concurrent_limit: object = None,  # Kept for backward compatibility, but ignored (no limits)
         client: httpx.Client | None = None,
-        ssl_verify: bool | str | None = None,
+        ssl_verify: VerifyTypes | None = None,
         disable_default_headers: bool
         | None = False,  # arize phoenix returns different API responses when user agent header in request
         follow_redirects: bool = True,
@@ -1697,9 +1727,7 @@ class HTTPHandler:
         # Get unified SSL configuration
         ssl_config: Final = get_ssl_configuration(self.ssl_verify, http2=use_http2)
 
-        # An SSL certificate used by the requested host to authenticate the client.
-        # /path/to/client.pem
-        cert: Final = os.getenv("SSL_CERTIFICATE", litellm.ssl_certificate)
+        cert: Final = None if isinstance(ssl_config, ssl.SSLContext) else client_certificate()
 
         # Get default headers (User-Agent, overridable via LITELLM_USER_AGENT)
         default_headers: Final = get_default_headers() if not self.disable_default_headers else None
