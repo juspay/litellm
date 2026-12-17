@@ -18,7 +18,7 @@ def _group() -> str:
 
 
 def _key_owned_by(deployment_id: str) -> str:
-    return next(f"key-{index}" for index in range(1000) if ring_owner(IDS, 150, f"key-{index}") == deployment_id)
+    return next(f"key-{index}" for index in range(1000) if ring_owner(IDS, (150,) * 3, f"key-{index}") == deployment_id)
 
 
 def _decisions(group: str, deployment_id: str, decision: str) -> float:
@@ -126,3 +126,47 @@ def test_plain_least_busy_does_not_count_a_sticky_fallback() -> None:
     _ = LeastBusyLoggingHandler(router_cache=cache).get_available_deployments(group, HEALTHY)
 
     assert REGISTRY.get_sample_value("litellm_sticky_routing_fallback_total", labels) is None
+
+
+def _weighted_value(name: str, labels: dict[str, str]) -> float | None:
+    return REGISTRY.get_sample_value(name, labels)
+
+
+def test_a_weighted_pick_publishes_under_the_weighted_names_with_what_it_compared() -> None:
+    group: Final = _group()
+    handler: Final = LeastBusyLoggingHandler(
+        router_cache=DualCache(), stickiness=StickyPolicy(weighted=True), choose=lambda indexes: indexes[0]
+    )
+    deployments: Final = [
+        {"model_info": {"id": deployment_id, "sticky_weight": weight}}
+        for deployment_id, weight in zip(IDS, (2, 1, 1), strict=True)
+    ]
+    for call in range(4):
+        _start(handler, group, "dep-a", f"call-{call}")
+
+    _ = handler.get_available_deployments(group, deployments, sticky_key=None)
+
+    per_deployment: Final = {"model_group": group, "deployment_id": "dep-a"}
+    assert _weighted_value("litellm_sticky_weighted_deployment_weight", per_deployment) == 2
+    assert _weighted_value("litellm_sticky_weighted_normalized_load", per_deployment) == 2
+    assert _weighted_value("litellm_sticky_weighted_routing_redis_count", per_deployment) == 4
+    assert _weighted_value("litellm_sticky_weighted_reference_load", {"model_group": group}) == (2 / 3) / 2
+    assert _weighted_value("litellm_sticky_weighted_threshold_load", {"model_group": group}) == 1.5
+    assert _weighted_value("litellm_sticky_weighted_effective_imbalance_threshold", {"model_group": group}) == 1.5
+    assert _weighted_value("litellm_sticky_weighted_healthy_deployments_count", {"model_group": group}) == 3
+    decision: Final = {
+        **per_deployment,
+        "deployment_id": "dep-b",
+        "decision": "least_busy",
+        "strategy": "consistent_hashing",
+    }
+    assert _weighted_value("litellm_sticky_weighted_routing_decisions_total", decision) == 1
+    assert _decisions(group, "dep-b", "least_busy") == 0
+
+
+def test_unweighted_sticky_publishes_no_weighted_metrics() -> None:
+    group: Final = _group()
+
+    _ = _sticky().get_available_deployments(group, HEALTHY, sticky_key=None)
+
+    assert _weighted_value("litellm_sticky_weighted_healthy_deployments_count", {"model_group": group}) is None

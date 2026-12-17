@@ -14,6 +14,7 @@ from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.router_strategy.least_busy import LeastBusyLoggingHandler
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
+    deployment_weights,
     overloaded,
     preferred_index,
     ring_owner,
@@ -109,13 +110,13 @@ def test_the_callers_key_wins_over_their_user_id_and_the_user_field() -> None:
 
 @pytest.mark.parametrize("key", [f"conversation-{index}" for index in range(40)])
 def test_placement_matches_the_forks_ring(key: str) -> None:
-    assert ring_owner(IDS, 20, key) == _fork_ring_owner(IDS, 20, key)
+    assert ring_owner(IDS, (20,) * 3, key) == _fork_ring_owner(IDS, 20, key)
 
 
 def test_removing_a_deployment_moves_only_the_conversations_it_held() -> None:
     keys: Final = [f"conversation-{index}" for index in range(300)]
-    before: Final = {key: ring_owner(IDS, 150, key) for key in keys}
-    after: Final = {key: ring_owner(IDS[:2], 150, key) for key in keys}
+    before: Final = {key: ring_owner(IDS, (150,) * 3, key) for key in keys}
+    after: Final = {key: ring_owner(IDS[:2], (150,) * 2, key) for key in keys}
 
     moved: Final = {key for key in keys if before[key] != after[key]}
     assert moved == {key for key in keys if before[key] == "dep-c"}
@@ -138,9 +139,9 @@ def test_a_conversation_stays_until_its_deployment_passes_the_threshold(
     loads: tuple[int, int, int], threshold: float, stays: bool
 ) -> None:
     policy: Final = StickyPolicy(imbalance_threshold=threshold, virtual_nodes=20)
-    key: Final = next(f"k{index}" for index in range(1000) if ring_owner(IDS, 20, f"k{index}") == "dep-a")
+    key: Final = next(f"k{index}" for index in range(1000) if ring_owner(IDS, (20,) * 3, f"k{index}") == "dep-a")
 
-    assert preferred_index(policy, IDS, key) == 0
+    assert preferred_index(policy, IDS, (1.0,) * 3, key) == 0
     assert overloaded(policy, loads, 0) is not stays
 
 
@@ -148,7 +149,7 @@ def _key_owned_by(deployment_id: str, virtual_nodes: int = 150) -> str:
     return next(
         key
         for key in (sticky_key([{"role": "user", "content": f"q{index}"}], None) for index in range(1000))
-        if key is not None and ring_owner(IDS, virtual_nodes, key) == deployment_id
+        if key is not None and ring_owner(IDS, (virtual_nodes,) * 3, key) == deployment_id
     )
 
 
@@ -236,7 +237,7 @@ async def test_a_sticky_router_keeps_a_conversation_and_spreads_different_ones()
 @pytest.mark.asyncio
 async def test_a_sticky_router_completes_on_the_conversations_deployment() -> None:
     router: Final = _router({"virtual_nodes": 20})
-    expected: Final = ring_owner(IDS, 20, sticky_key(_conversation("hello", 0), None) or "")
+    expected: Final = ring_owner(IDS, (20,) * 3, sticky_key(_conversation("hello", 0), None) or "")
 
     async def turn(turns: int) -> str:
         response = await router.acompletion(model=GROUP, messages=_conversation("hello", turns))
@@ -254,3 +255,114 @@ async def test_a_sticky_router_completes_on_the_conversations_deployment() -> No
 def test_an_invalid_threshold_is_rejected() -> None:
     with pytest.raises(ValueError, match="imbalance_threshold"):
         _ = _router({"imbalance_threshold": 0})
+
+
+WEIGHTED: Final = StickyPolicy(weighted=True)
+
+
+def _weighted_deployments(*weights: object) -> list[dict[str, object]]:
+    return [
+        {"model_info": {"id": deployment_id, "sticky_weight": weight}}
+        for deployment_id, weight in zip(IDS, weights, strict=True)
+    ]
+
+
+def test_a_heavier_deployment_owns_a_proportional_share_of_conversations() -> None:
+    keys: Final = [f"conversation-{index}" for index in range(900)]
+    owners: Final = Counter(IDS[preferred_index(WEIGHTED, IDS, (2.0, 1.0, 1.0), key)] for key in keys)
+
+    assert owners["dep-a"] > 1.6 * max(owners["dep-b"], owners["dep-c"])
+
+
+def test_raising_a_weight_only_pulls_conversations_toward_that_deployment() -> None:
+    keys: Final = [f"conversation-{index}" for index in range(300)]
+    before: Final = {key: preferred_index(WEIGHTED, IDS, (1.0, 1.0, 1.0), key) for key in keys}
+    after: Final = {key: preferred_index(WEIGHTED, IDS, (2.0, 1.0, 1.0), key) for key in keys}
+
+    moved: Final = {key for key in keys if before[key] != after[key]}
+    assert moved
+    assert {after[key] for key in moved} == {0}
+
+
+def test_an_unweighted_policy_ignores_configured_weights() -> None:
+    deployments: Final = _weighted_deployments(4, 2, 1)
+
+    assert deployment_weights(StickyPolicy(), deployments) == (1.0, 1.0, 1.0)
+    assert deployment_weights(WEIGHTED, deployments) == (4.0, 2.0, 1.0)
+
+
+@pytest.mark.parametrize("weight", ["heavy", 0, -2, None], ids=["text", "zero", "negative", "null"])
+def test_a_weight_that_is_not_a_positive_number_counts_as_one(weight: object) -> None:
+    assert deployment_weights(WEIGHTED, _weighted_deployments(weight, 3, 1)) == (1.0, 3.0, 1.0)
+
+
+def test_a_tiny_weight_still_keeps_one_ring_point() -> None:
+    assert WEIGHTED.virtual_nodes_for(0.0001) == 1
+    assert WEIGHTED.virtual_nodes_for(2.5) == 375
+
+
+def test_a_deployment_with_more_capacity_tolerates_more_load_before_rebalancing() -> None:
+    key: Final = _key_owned_by("dep-a")
+
+    def first_pick(policy: StickyPolicy, deployments: list[dict[str, object]]) -> str:
+        handler = LeastBusyLoggingHandler(router_cache=DualCache(), stickiness=policy, choose=lambda found: found[0])
+        _start(handler, "dep-a", "call-1")
+        _start(handler, "dep-a", "call-2")
+        return _picked_id(handler.get_available_deployments(GROUP, deployments, sticky_key=key))
+
+    assert first_pick(WEIGHTED, _weighted_deployments(2, 1, 1)) == "dep-a"
+    assert first_pick(StickyPolicy(), _weighted_deployments(2, 1, 1)) == "dep-b"
+
+
+def test_rebalancing_picks_the_lowest_load_per_unit_of_capacity() -> None:
+    handler: Final = LeastBusyLoggingHandler(
+        router_cache=DualCache(), stickiness=WEIGHTED, choose=lambda found: found[0]
+    )
+    for call in range(3):
+        _start(handler, "dep-a", f"a-{call}")
+    _start(handler, "dep-b", "b-0")
+    _start(handler, "dep-c", "c-0")
+
+    picked: Final = handler.get_available_deployments(GROUP, _weighted_deployments(4, 1, 1), sticky_key=None)
+
+    assert _picked_id(picked) == "dep-a"
+
+
+@pytest.mark.parametrize(
+    ("thresholds", "stays"),
+    [({}, False), ({"3": 3.0}, True), ({"2": 3.0}, False)],
+    ids=["default", "for-three-deployments", "for-another-size"],
+)
+def test_a_group_size_can_carry_its_own_imbalance_threshold(thresholds: dict[str, float], stays: bool) -> None:
+    policy: Final = StickyPolicy.model_validate({"dynamic_imbalance_thresholds": thresholds})
+
+    assert overloaded(policy, (2, 0, 0), 0) is not stays
+
+
+@pytest.mark.parametrize("thresholds", [{"3": 0}, {"0": 2.0}, {"three": 2.0}], ids=["zero", "no-size", "not-a-size"])
+def test_an_invalid_group_size_threshold_is_rejected(thresholds: dict[str, float]) -> None:
+    with pytest.raises(ValueError, match="dynamic_imbalance_thresholds"):
+        _ = StickyPolicy.model_validate({"dynamic_imbalance_thresholds": thresholds})
+
+
+@pytest.mark.asyncio
+async def test_a_weighted_router_sends_more_conversations_to_the_heavier_deployment() -> None:
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": GROUP,
+                "litellm_params": {"model": "openai/m", "api_key": "sk-test", "mock_response": deployment_id},
+                "model_info": {"id": deployment_id, "sticky_weight": weight},
+            }
+            for deployment_id, weight in zip(IDS, (3, 1, 1), strict=True)
+        ],
+        routing_strategy="sticky-least-busy-weighted",
+    )
+
+    async def picked(index: int) -> str:
+        messages = _conversation(f"question {index}", 0)
+        return _picked_id(await router.async_get_available_deployment(GROUP, messages=messages, request_kwargs={}))
+
+    spread: Final = Counter([await picked(index) for index in range(300)])
+
+    assert spread["dep-a"] > 2 * max(spread["dep-b"], spread["dep-c"])

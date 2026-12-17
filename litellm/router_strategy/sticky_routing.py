@@ -10,21 +10,64 @@ from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from itertools import chain
+from types import MappingProxyType
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, TypeAdapter, ValidationError
 from typing_extensions import ReadOnly, TypedDict
 
 _SKIPPED_ROLES: Final = frozenset({"system", "developer"})
 
 
 class StickyPolicy(BaseModel):
-    """``routing_strategy_args`` of ``sticky-least-busy``."""
+    """``routing_strategy_args`` of ``sticky-least-busy`` and ``sticky-least-busy-weighted``. ``weighted``
+    comes from the strategy name: each deployment's ``model_info.sticky_weight`` then scales its share
+    of the ring and divides its load. ``dynamic_imbalance_thresholds`` overrides the threshold for a
+    group with that many healthy deployments."""
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     imbalance_threshold: float = Field(default=1.5, gt=0)
     virtual_nodes: int = Field(default=150, ge=1, le=10_000)
+    dynamic_imbalance_thresholds: Mapping[PositiveInt, PositiveFloat] = Field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    weighted: bool = False
+
+    def threshold_for(self, deployment_count: int) -> float:
+        return self.dynamic_imbalance_thresholds.get(deployment_count, self.imbalance_threshold)
+
+    def virtual_nodes_for(self, weight: float) -> int:
+        """Per-mille integer math, so every pod derives the same ring for the same weights."""
+        return max(1, (self.virtual_nodes * round(weight * 1000)) // 1000)
+
+
+class _WeightedModelInfo(TypedDict, total=False):
+    sticky_weight: ReadOnly[object]
+
+
+class _WeightedDeployment(TypedDict, total=False):
+    model_info: ReadOnly[_WeightedModelInfo | None]
+
+
+_WEIGHTED_DEPLOYMENT: Final = TypeAdapter(_WeightedDeployment)
+_WEIGHT: Final[TypeAdapter[float]] = TypeAdapter(PositiveFloat)
+
+
+def _weight(deployment: Mapping[str, object]) -> float:
+    try:
+        model_info: Final = _WEIGHTED_DEPLOYMENT.validate_python(deployment).get("model_info") or _WeightedModelInfo()
+        return _WEIGHT.validate_python(model_info.get("sticky_weight", 1.0))
+    except ValidationError:
+        return 1.0
+
+
+def deployment_weights(policy: StickyPolicy, deployments: Sequence[Mapping[str, object]]) -> tuple[float, ...]:
+    """Each deployment's ``model_info.sticky_weight`` when weighted, 1 when unweighted or not a positive
+    number. It must come from static config so every pod builds the same ring."""
+    if not policy.weighted:
+        return (1.0,) * len(deployments)
+    return tuple(_weight(deployment) for deployment in deployments)
 
 
 def _hash(text: str) -> int:
@@ -36,16 +79,15 @@ def _points(deployment_id: str, virtual_nodes: int) -> tuple[tuple[int, str], ..
 
 
 @lru_cache(maxsize=256)
-def _ring(deployment_ids: frozenset[str], virtual_nodes: int) -> tuple[tuple[int, ...], tuple[str, ...]]:
-    points: Final = sorted(
-        chain.from_iterable(_points(deployment_id, virtual_nodes) for deployment_id in deployment_ids)
-    )
+def _ring(node_counts: frozenset[tuple[str, int]]) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    points: Final = sorted(chain.from_iterable(_points(deployment_id, count) for deployment_id, count in node_counts))
     return tuple(point for point, _ in points), tuple(owner for _, owner in points)
 
 
-def ring_owner(deployment_ids: Sequence[str], virtual_nodes: int, key: str) -> str:
-    """The deployment whose ring point comes first at or after ``key``'s hash, wrapping around."""
-    hashes, owners = _ring(frozenset(deployment_ids), virtual_nodes)
+def ring_owner(deployment_ids: Sequence[str], node_counts: Sequence[int], key: str) -> str:
+    """The deployment whose ring point comes first at or after ``key``'s hash, wrapping around. A
+    deployment's points are ``{id}:0`` up to its node count, so a higher weight only adds points."""
+    hashes, owners = _ring(frozenset(zip(deployment_ids, node_counts, strict=True)))
     position: Final = bisect_left(hashes, _hash(key))
     return owners[position % len(owners)]
 
@@ -129,12 +171,16 @@ def sticky_key(messages: object, user_id: str | None) -> str | None:
     return hashlib.sha256(anchored.encode("utf-8")).hexdigest()
 
 
-def preferred_index(policy: StickyPolicy, deployment_ids: Sequence[str], key: str) -> int:
-    return deployment_ids.index(ring_owner(deployment_ids, policy.virtual_nodes, key))
+def preferred_index(policy: StickyPolicy, deployment_ids: Sequence[str], weights: Sequence[float], key: str) -> int:
+    node_counts: Final = tuple(policy.virtual_nodes_for(weight) for weight in weights)
+    return deployment_ids.index(ring_owner(deployment_ids, node_counts, key))
 
 
-def overloaded(policy: StickyPolicy, loads: Sequence[int], index: int) -> bool:
-    """Whether ``index`` carries at least ``imbalance_threshold`` times the reference load, the mean
-    of the group's average and minimum load, floored at 1."""
-    reference: Final = max((sum(loads) / len(loads) + min(loads)) / 2, 1.0)
-    return loads[index] >= policy.imbalance_threshold * reference
+def reference_load(loads: Sequence[float]) -> float:
+    """The mean of the group's average and minimum load, which a few busy outliers cannot inflate."""
+    return (sum(loads) / len(loads) + min(loads)) / 2
+
+
+def overloaded(policy: StickyPolicy, loads: Sequence[float], index: int) -> bool:
+    """Whether ``index`` carries at least the group's threshold times the reference load, floored at 1."""
+    return loads[index] >= policy.threshold_for(len(loads)) * max(reference_load(loads), 1.0)

@@ -22,8 +22,19 @@ from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.attempt_settlement import current_attempt_id, release_in_background, released
 from litellm.litellm_core_utils.batch_utils import is_batch_retrieve_call_type
 from litellm.redis.stores.router_usage import ROUTER_USAGE_TARGET
-from litellm.router_strategy.sticky_metrics import record_decision, record_unreadable_shared_counts
-from litellm.router_strategy.sticky_routing import StickyPolicy, overloaded, preferred_index
+from litellm.router_strategy.sticky_metrics import (
+    Snapshot,
+    record_decision,
+    record_unreadable_shared_counts,
+    record_weighted_snapshot,
+)
+from litellm.router_strategy.sticky_routing import (
+    StickyPolicy,
+    deployment_weights,
+    overloaded,
+    preferred_index,
+    reference_load,
+)
 from litellm.types.utils import CallTypes
 
 IN_FLIGHT_COUNT_TTL_SECONDS: Final = 60 * 60
@@ -196,7 +207,7 @@ def _least_busy_index(counts: tuple[int, ...]) -> int:
     return min(range(len(counts)), key=lambda index: counts[index])
 
 
-def _least_busy_indexes(counts: tuple[int, ...]) -> tuple[int, ...]:
+def _least_busy_indexes(counts: tuple[float, ...]) -> tuple[int, ...]:
     lowest: Final = min(counts)
     return tuple(index for index, count in enumerate(counts) if count == lowest)
 
@@ -366,21 +377,53 @@ class LeastBusyLoggingHandler(CustomLogger):
         _put(self._reservations, _picked_deployments_key(call_id), picked, SELECTION_RESERVATION_TTL_SECONDS)
 
     def _place(
-        self, model_group: str, deployment_ids: tuple[str, ...], loads: tuple[int, ...], sticky_key: str | None
+        self,
+        model_group: str,
+        healthy_deployments: Sequence[Mapping[str, object]],
+        deployment_ids: tuple[str, ...],
+        loads: tuple[int, ...],
+        sticky_key: str | None,
     ) -> int:
         """Least busy, first configured on a tie. With stickiness, the conversation's own deployment
-        unless it is overloaded, and otherwise least busy with ties broken at random."""
-        if self.stickiness is None:
+        unless it is overloaded, and otherwise least busy with ties broken at random. Weighted, both
+        the ring share and the load comparisons scale with each deployment's weight."""
+        policy: Final = self.stickiness
+        if policy is None:
             return _least_busy_index(loads)
-        preferred: Final = None if sticky_key is None else preferred_index(self.stickiness, deployment_ids, sticky_key)
-        if preferred is not None and not overloaded(self.stickiness, loads, preferred):
-            record_decision(model_group, deployment_ids, loads, preferred, "sticky")
+        weights: Final = deployment_weights(policy, healthy_deployments)
+        normalized: Final = tuple(load / weight for load, weight in zip(loads, weights, strict=True))
+        if policy.weighted:
+            self._record_weighted(model_group, deployment_ids, weights, normalized)
+        preferred: Final = None if sticky_key is None else preferred_index(policy, deployment_ids, weights, sticky_key)
+        if preferred is not None and not overloaded(policy, normalized, preferred):
+            record_decision(policy.weighted, model_group, deployment_ids, loads, preferred, "sticky")
             return preferred
         if preferred is not None:
-            record_decision(model_group, deployment_ids, loads, preferred, "override")
-        index: Final = self._choose(_least_busy_indexes(loads))
-        record_decision(model_group, deployment_ids, loads, index, "least_busy")
+            record_decision(policy.weighted, model_group, deployment_ids, loads, preferred, "override")
+        index: Final = self._choose(_least_busy_indexes(normalized))
+        record_decision(policy.weighted, model_group, deployment_ids, loads, index, "least_busy")
         return index
+
+    def _record_weighted(
+        self,
+        model_group: str,
+        deployment_ids: tuple[str, ...],
+        weights: tuple[float, ...],
+        normalized: tuple[float, ...],
+    ) -> None:
+        policy: Final = self.stickiness
+        if policy is None:
+            return
+        reference: Final = reference_load(normalized)
+        threshold: Final = policy.threshold_for(len(normalized))
+        snapshot: Final = Snapshot(
+            weights=weights,
+            normalized_loads=normalized,
+            reference_load=reference,
+            threshold_load=threshold * max(reference, 1.0),
+            effective_threshold=threshold,
+        )
+        record_weighted_snapshot(model_group, deployment_ids, snapshot)
 
     def _select(
         self,
@@ -402,7 +445,7 @@ class LeastBusyLoggingHandler(CustomLogger):
             )
             live: Final = tuple(self._live_reservations(deployment_id, now) for deployment_id in deployment_ids)
             loads: Final = tuple(count + len(r) for count, r in zip(counts, live, strict=True))
-            index: Final = self._place(model_group, deployment_ids, loads, sticky_key)
+            index: Final = self._place(model_group, healthy_deployments, deployment_ids, loads, sticky_key)
             if reserve:
                 tag: Final = call_id if call_id is not None else _PICK_OWNER.get()
                 self._store_reservations(deployment_ids[index], (*live[index], (now, tag)))
@@ -511,7 +554,7 @@ class LeastBusyLoggingHandler(CustomLogger):
             except Exception as e:
                 _warn_unreadable(model_group, e)
                 if self.stickiness is not None:
-                    record_unreadable_shared_counts(model_group)
+                    record_unreadable_shared_counts(self.stickiness.weighted, model_group)
             else:
                 return self._select(
                     model_group, healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key
@@ -536,7 +579,7 @@ class LeastBusyLoggingHandler(CustomLogger):
             except Exception as e:
                 _warn_unreadable(model_group, e)
                 if self.stickiness is not None:
-                    record_unreadable_shared_counts(model_group)
+                    record_unreadable_shared_counts(self.stickiness.weighted, model_group)
             else:
                 return self._select(
                     model_group, healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key
