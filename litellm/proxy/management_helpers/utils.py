@@ -281,11 +281,12 @@ def initial_budget_windows_json(raw_windows: object) -> str:
 
 def get_new_internal_user_defaults(user_id: str, user_email: str | None = None) -> dict[str, object]:
     user_info: Final = litellm.default_internal_user_params or {}
+    budget_duration: Final = user_info.get("budget_duration", litellm.internal_user_budget_duration)
 
     returned_dict: Final[SSOUserDefinedValues] = {
         "models": user_info.get("models") or [],
         "max_budget": user_info.get("max_budget", litellm.max_internal_user_budget),
-        "budget_duration": user_info.get("budget_duration", litellm.internal_user_budget_duration),
+        "budget_duration": budget_duration,
         "user_email": user_email or user_info.get("user_email", None),
         "user_id": user_id,
         "user_role": "internal_user",
@@ -297,6 +298,7 @@ def get_new_internal_user_defaults(user_id: str, user_email: str | None = None) 
             non_null_dict[k] = v
     return {
         **non_null_dict,
+        **({"budget_reset_at": get_budget_reset_time(budget_duration=budget_duration)} if isinstance(budget_duration, str) else {}),
         **(
             {"budget_limits": initial_budget_windows_json(user_info["budget_limits"])}
             if "budget_limits" in user_info

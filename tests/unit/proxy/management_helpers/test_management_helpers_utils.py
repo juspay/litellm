@@ -1673,3 +1673,29 @@ async def test_add_new_member_gives_a_new_user_the_default_budget_windows(new_me
         in (resets_before_call[window["budget_duration"]], resets_after_call[window["budget_duration"]])
         for window in windows
     )
+
+
+def test_a_default_budget_duration_sets_its_reset_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user created through team/member_add gets the default budget duration, so it must get the
+    matching reset time too. Without it the window never resets and the user stays capped."""
+    from litellm.proxy.common_utils.timezone_utils import get_budget_reset_time
+    from litellm.proxy.management_helpers.utils import get_new_internal_user_defaults
+
+    monkeypatch.setattr(litellm, "default_internal_user_params", {"budget_duration": "1d"}, raising=False)
+
+    defaults: Final = get_new_internal_user_defaults("member-1")
+
+    assert defaults["budget_duration"] == "1d"
+    assert defaults["budget_reset_at"] == get_budget_reset_time(budget_duration="1d")
+
+
+def test_no_reset_time_without_a_budget_duration(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.management_helpers.utils import get_new_internal_user_defaults
+
+    monkeypatch.setattr(litellm, "default_internal_user_params", None, raising=False)
+    monkeypatch.setattr(litellm, "internal_user_budget_duration", None, raising=False)
+
+    defaults: Final = get_new_internal_user_defaults("member-2")
+
+    assert "budget_reset_at" not in defaults
+    assert "budget_duration" not in defaults
