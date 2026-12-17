@@ -507,3 +507,21 @@ describe("diffSSOSettingsPayload", () => {
     });
   });
 });
+
+describe("internal_user__view_team_admin role mapping", () => {
+  it("sends the groups mapped to the view team admin role and accepts it as the default role", () => {
+    const formValues = {
+      sso_provider: "generic",
+      use_role_mappings: true,
+      group_claim: "groups",
+      default_role: "internal_user__view_team_admin",
+      internal_user__view_team_admin_teams: "viewers, auditors",
+    };
+
+    const result = processSSOSettingsPayload(formValues);
+
+    expect(result.role_mappings.default_role).toBe("internal_user__view_team_admin");
+    expect(result.role_mappings.roles.internal_user__view_team_admin).toEqual(["viewers", "auditors"]);
+    expect(result).not.toHaveProperty("internal_user__view_team_admin_teams");
+  });
+});

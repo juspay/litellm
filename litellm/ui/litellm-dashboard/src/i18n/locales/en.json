@@ -5536,6 +5536,7 @@
       },
       "roles": {
         "internalUserViewer": "Internal User Viewer",
+        "internalViewTeamAdmin": "Internal User View Team Admin",
         "internalUser": "Internal User",
         "proxyAdminViewer": "Proxy Admin Viewer",
         "proxyAdmin": "Proxy Admin"
@@ -5557,6 +5558,7 @@
           "adminViewerTeams": "Proxy Admin Viewer Teams",
           "internalUserTeams": "Internal User Teams",
           "internalViewerTeams": "Internal User Viewer Teams",
+          "internalViewTeamAdminTeams": "Internal User View Team Admin Teams",
           "teamIdsJwtField": "Team IDs JWT Field",
           "googleClientId": "Google Client ID",
           "googleClientSecret": "Google Client Secret",
@@ -5581,6 +5583,7 @@
         },
         "defaultRoles": {
           "internalUserViewer": "Internal User Viewer",
+          "internalViewTeamAdmin": "Internal User View Team Admin",
           "internalUser": "Internal User",
           "proxyAdminViewer": "Proxy Admin Viewer",
           "proxyAdmin": "Proxy Admin"
@@ -9770,6 +9773,7 @@
       "orgAdmin": "Org Admin",
       "internalUser": "Internal User",
       "internalViewer": "Internal User Viewer",
+      "internalViewTeamAdmin": "Internal User View Team Admin",
       "appUser": "App User",
       "unknownRole": "Unknown Role"
     },
@@ -17014,7 +17018,8 @@
         "roles": {
           "orgAdmin": "Can add and remove members, and change their roles.",
           "internalUser": "Can view/create keys for themselves within organization.",
-          "internalUserViewer": "Can only view their keys within organization."
+          "internalUserViewer": "Can only view their keys within organization.",
+          "internalViewTeamAdmin": "Can only view their keys within organization."
         }
       },
       "editMember": {
@@ -17022,7 +17027,8 @@
         "roles": {
           "orgAdmin": "Org Admin",
           "internalUser": "Internal User",
-          "internalUserViewer": "Internal User Viewer"
+          "internalUserViewer": "Internal User Viewer",
+          "internalViewTeamAdmin": "Internal User View Team Admin"
         }
       }
     },
@@ -20810,7 +20816,7 @@
       "templateColumns": {
         "title": "Template Column Names",
         "email": "User's email address (required)",
-        "role": "User's role (one of: \"proxy_admin\", \"proxy_admin_viewer\", \"internal_user\", \"internal_user_viewer\")",
+        "role": "User's role (one of: \"proxy_admin\", \"proxy_admin_viewer\", \"internal_user\", \"internal_user_viewer\", \"internal_user__view_team_admin\")",
         "teams": "Comma-separated team IDs (e.g., \"team-1,team-2\")",
         "maxBudget": "Maximum budget as a number (e.g., \"100\")",
         "budgetDuration": "Budget reset period (e.g., \"30d\", \"1mo\")",

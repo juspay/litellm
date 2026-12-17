@@ -5536,6 +5536,7 @@
       },
       "roles": {
         "internalUserViewer": "内部用户（只读）",
+        "internalViewTeamAdmin": "内部用户（团队管理只读）",
         "internalUser": "内部用户",
         "proxyAdminViewer": "代理管理员（只读）",
         "proxyAdmin": "代理管理员"
@@ -5557,6 +5558,7 @@
           "adminViewerTeams": "代理管理员（只读）团队",
           "internalUserTeams": "内部用户团队",
           "internalViewerTeams": "内部用户（只读）团队",
+          "internalViewTeamAdminTeams": "内部用户（团队管理只读）团队",
           "teamIdsJwtField": "团队 ID 的 JWT 字段",
           "googleClientId": "Google 客户端 ID",
           "googleClientSecret": "Google 客户端密钥",
@@ -5581,6 +5583,7 @@
         },
         "defaultRoles": {
           "internalUserViewer": "内部用户（只读）",
+          "internalViewTeamAdmin": "内部用户（团队管理只读）",
           "internalUser": "内部用户",
           "proxyAdminViewer": "代理管理员（只读）",
           "proxyAdmin": "代理管理员"
@@ -9770,6 +9773,7 @@
       "orgAdmin": "组织管理员",
       "internalUser": "内部用户",
       "internalViewer": "内部用户（只读）",
+      "internalViewTeamAdmin": "内部用户（团队管理只读）",
       "appUser": "应用用户",
       "unknownRole": "未知角色"
     },
@@ -17014,7 +17018,8 @@
         "roles": {
           "orgAdmin": "可添加和移除成员，并更改其角色。",
           "internalUser": "可在组织内查看和创建自己的密钥。",
-          "internalUserViewer": "只能查看自己在组织内的密钥。"
+          "internalUserViewer": "只能查看自己在组织内的密钥。",
+          "internalViewTeamAdmin": "只能查看自己在组织内的密钥。"
         }
       },
       "editMember": {
@@ -17022,7 +17027,8 @@
         "roles": {
           "orgAdmin": "组织管理员",
           "internalUser": "内部用户",
-          "internalUserViewer": "内部用户（只读）"
+          "internalUserViewer": "内部用户（只读）",
+          "internalViewTeamAdmin": "内部用户（团队管理只读）"
         }
       }
     },
@@ -20809,7 +20815,7 @@
       "templateColumns": {
         "title": "模板列名",
         "email": "用户邮箱（必填）",
-        "role": "用户角色（可选值为 \"proxy_admin\"、\"proxy_admin_viewer\"、\"internal_user\"、\"internal_user_viewer\"）",
+        "role": "用户角色（可选值为 \"proxy_admin\"、\"proxy_admin_viewer\"、\"internal_user\"、\"internal_user_viewer\"、\"internal_user__view_team_admin\"）",
         "teams": "团队 ID，用英文逗号分隔（例如 \"team-1,team-2\"）",
         "maxBudget": "预算上限，填写数字（例如 \"100\"）",
         "budgetDuration": "预算重置周期（例如 \"30d\"、\"1mo\"）",

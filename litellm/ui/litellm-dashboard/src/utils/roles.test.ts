@@ -3,6 +3,8 @@ import {
   all_admin_roles,
   availableRoleDisplayLabel,
   effectiveSessionRole,
+  formatUserRole,
+  internalUserRoles,
   hasProxyWideSpendView,
   isAdminRole,
   spendScopeUserId,
@@ -299,6 +301,16 @@ describe("roles", () => {
     it("returns Undefined Role for a missing role", () => {
       expect(effectiveSessionRole(undefined)).toBe("Undefined Role");
       expect(effectiveSessionRole("")).toBe("Undefined Role");
+    });
+  });
+
+  describe("internal_user__view_team_admin", () => {
+    it("is a view-only internal user role with its own label", () => {
+      expect(isViewOnlySessionRole("internal_user__view_team_admin")).toBe(true);
+      expect(internalUserRoles).toContain("internal_user__view_team_admin");
+      expect(internalUserRoles).toContain(formatUserRole("internal_user__view_team_admin"));
+      expect(formatUserRole("internal_user__view_team_admin")).toBe("Internal User View Team Admin");
+      expect(rolesWithWriteAccess).not.toContain(formatUserRole("internal_user__view_team_admin"));
     });
   });
 

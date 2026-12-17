@@ -22,6 +22,7 @@ export const ssoProviderDisplayNames: Record<string, (t: TFunction) => string> =
 
 export const defaultRoleDisplayNames: Record<string, ParseKeys> = {
   internal_user_viewer: "adminPanel.ssoSettings.roles.internalUserViewer",
+  internal_user__view_team_admin: "adminPanel.ssoSettings.roles.internalViewTeamAdmin",
   internal_user: "adminPanel.ssoSettings.roles.internalUser",
   proxy_admin_viewer: "adminPanel.ssoSettings.roles.proxyAdminViewer",
   proxy_admin: "adminPanel.ssoSettings.roles.proxyAdmin",

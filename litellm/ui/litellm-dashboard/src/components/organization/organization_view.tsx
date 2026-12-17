@@ -418,6 +418,11 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
             value: "internal_user_viewer",
             description: t("organizations.view.addMember.roles.internalUserViewer"),
           },
+          {
+            label: t("organizations.view.editMember.roles.internalViewTeamAdmin"),
+            value: "internal_user__view_team_admin",
+            description: t("organizations.view.addMember.roles.internalViewTeamAdmin"),
+          },
         ]}
         defaultRole="internal_user"
       />
@@ -435,6 +440,10 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
             { label: t("organizations.view.editMember.roles.orgAdmin"), value: "org_admin" },
             { label: t("organizations.view.editMember.roles.internalUser"), value: "internal_user" },
             { label: t("organizations.view.editMember.roles.internalUserViewer"), value: "internal_user_viewer" },
+            {
+              label: t("organizations.view.editMember.roles.internalViewTeamAdmin"),
+              value: "internal_user__view_team_admin",
+            },
           ],
         }}
       />

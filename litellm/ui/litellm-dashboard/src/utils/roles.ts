@@ -15,7 +15,14 @@ export const old_admin_roles = ["Admin", "Admin Viewer"];
 export const v2_admin_role_names = ["proxy_admin", "proxy_admin_viewer", "org_admin"];
 export const all_admin_roles = [...old_admin_roles, ...v2_admin_role_names];
 
-export const internalUserRoles = ["Internal User", "Internal Viewer", "internal_user", "internal_user_viewer"];
+export const internalUserRoles = [
+  "Internal User",
+  "Internal Viewer",
+  "Internal User View Team Admin",
+  "internal_user",
+  "internal_user_viewer",
+  "internal_user__view_team_admin",
+];
 export const rolesWithWriteAccess = ["Internal User", "Admin", "proxy_admin"];
 // Admin-tier read parity: Admin Viewer sees Models + Endpoints, Agents, and
 // other pages whose primary purpose is configuration/management read-only.
@@ -100,6 +107,8 @@ export const formatUserRole = (userRole: string): string => {
     case "internal_user_viewer":
     case "internal_viewer": // TODO:remove if deprecated
       return "Internal Viewer";
+    case "internal_user__view_team_admin":
+      return "Internal User View Team Admin";
     case "app_user":
       return "App User";
     default:
@@ -115,6 +124,7 @@ const USER_ROLE_LABELS: Record<string, ParseKeys> = {
   "Org Admin": "utils.roles.orgAdmin",
   "Internal User": "utils.roles.internalUser",
   "Internal Viewer": "utils.roles.internalViewer",
+  "Internal User View Team Admin": "utils.roles.internalViewTeamAdmin",
   "App User": "utils.roles.appUser",
   "Unknown Role": "utils.roles.unknownRole",
 };
@@ -129,6 +139,7 @@ const AVAILABLE_ROLE_LABELS: Record<string, ParseKeys> = {
   internal_user: "utils.roles.internalUser",
   internal_user_viewer: "utils.roles.internalViewer",
   internal_viewer: "utils.roles.internalViewer",
+  internal_user__view_team_admin: "utils.roles.internalViewTeamAdmin",
   app_owner: "utils.roles.appOwner",
   demo_app_owner: "utils.roles.appOwner",
   app_user: "utils.roles.appUser",
@@ -140,7 +151,12 @@ export const availableRoleDisplayLabel = (role: string, backendLabel?: string): 
 export const isOrgAdminSessionRole = (userRole?: string | null): boolean =>
   userRole === ORG_ADMIN_MEMBERSHIP_ROLE || userRole === formatUserRole(ORG_ADMIN_MEMBERSHIP_ROLE);
 
-const viewOnlyRawRoles = ["proxy_admin_viewer", "internal_user_viewer", "internal_viewer"];
+const viewOnlyRawRoles = [
+  "proxy_admin_viewer",
+  "internal_user_viewer",
+  "internal_viewer",
+  "internal_user__view_team_admin",
+];
 
 export const effectiveSessionRole = (rawUserRole?: string): string => {
   if (rawUserRole?.toLowerCase() === "proxy_admin_viewer") {

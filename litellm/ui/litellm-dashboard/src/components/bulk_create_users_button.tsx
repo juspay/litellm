@@ -201,7 +201,13 @@ const BulkCreateUsersButton = ({ accessToken, teams, possibleUIRoles, onUsersCre
                 errors.push(t("users.bulkCreate.validation.roleRequired"));
               } else {
                 // Validate user role
-                const validRoles = ["proxy_admin", "proxy_admin_viewer", "internal_user", "internal_user_viewer"];
+                const validRoles = [
+                  "proxy_admin",
+                  "proxy_admin_viewer",
+                  "internal_user",
+                  "internal_user_viewer",
+                  "internal_user__view_team_admin",
+                ];
                 if (!validRoles.includes(user.user_role)) {
                   errors.push(
                     t("users.bulkCreate.validation.roleInvalid", {

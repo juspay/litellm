@@ -44,6 +44,7 @@ export interface SSOSettingsFormValues {
   admin_viewer_teams?: string;
   internal_user_teams?: string;
   internal_viewer_teams?: string;
+  internal_user__view_team_admin_teams?: string;
   use_team_mappings?: boolean;
   team_ids_jwt_field?: string;
 }
@@ -188,6 +189,7 @@ const ROLE_MAPPING_TEAM_FIELDS = [
   "admin_viewer_teams",
   "internal_user_teams",
   "internal_viewer_teams",
+  "internal_user__view_team_admin_teams",
 ] as const;
 
 const supportsMappings = (provider: string | undefined): boolean => provider === "okta" || provider === "generic";
@@ -489,6 +491,7 @@ export const GroupClaimField = () => {
 
 const DEFAULT_ROLE_OPTIONS: ReadonlyArray<{ value: string; label: ParseKeys }> = [
   { value: "internal_user_viewer", label: "adminPanel.ssoSettings.form.defaultRoles.internalUserViewer" },
+  { value: "internal_user__view_team_admin", label: "adminPanel.ssoSettings.form.defaultRoles.internalViewTeamAdmin" },
   { value: "internal_user", label: "adminPanel.ssoSettings.form.defaultRoles.internalUser" },
   { value: "proxy_admin_viewer", label: "adminPanel.ssoSettings.form.defaultRoles.proxyAdminViewer" },
   { value: "proxy_admin", label: "adminPanel.ssoSettings.form.defaultRoles.proxyAdmin" },
@@ -561,6 +564,14 @@ export const RoleMappingTeamFields = () => {
         control={control}
         name="internal_viewer_teams"
         label={t("adminPanel.ssoSettings.form.fields.internalViewerTeams")}
+      >
+        {({ ref, value, ...rest }) => <Input ref={ref} value={(value as string) ?? ""} {...rest} />}
+      </FormField>
+
+      <FormField
+        control={control}
+        name="internal_user__view_team_admin_teams"
+        label={t("adminPanel.ssoSettings.form.fields.internalViewTeamAdminTeams")}
       >
         {({ ref, value, ...rest }) => <Input ref={ref} value={(value as string) ?? ""} {...rest} />}
       </FormField>
