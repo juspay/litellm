@@ -26,6 +26,9 @@ _RUNTIME_ARN: Final = re.compile(
 )
 _INVOCATIONS_PATH: Final = re.compile(r"\A/runtimes/(?P<arn>[^/]+)/invocations\Z")
 _RUNTIME_ERROR_STATUS: Final = MappingProxyType({"bad_request": 400, "invalid_request": 400, "loading": 503})
+# A self-hosted SystemOne wrapper may be configured by its complete endpoint URL: the classification endpoint, or the
+# /v1/generate extraction endpoint of an extraction deployment. Such a URL is used as given.
+_COMPLETE_ENDPOINT_PATHS: Final = ("/v1/systemone", "/v1/generate")
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +113,10 @@ class StrandsDeciderDecisionsConfig(BaseDecisionsConfig):
 
     def get_complete_url(self, api_base: str, model: str) -> str:
         runtime: Final = agentcore_runtime(api_base)
-        return super().get_complete_url(api_base, model) if runtime is None else runtime.invocations_url
+        if runtime is not None:
+            return runtime.invocations_url
+        trimmed: Final = api_base.rstrip("/")
+        return trimmed if trimmed.endswith(_COMPLETE_ENDPOINT_PATHS) else super().get_complete_url(api_base, model)
 
     def signs_with_aws(self, api_base: str) -> bool:
         return agentcore_runtime(api_base) is not None

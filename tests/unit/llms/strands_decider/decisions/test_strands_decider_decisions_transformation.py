@@ -254,3 +254,22 @@ def test_runtime_reply_that_is_not_an_error_envelope_keeps_the_unexpected_respon
 
     assert raised.value.status_code == 500
     assert raised.value.message.startswith("Decisions provider 'strands_decider' returned an unexpected response")
+
+
+@pytest.mark.parametrize(
+    ("api_base", "expected"),
+    [
+        ("http://xor.internal:8000/v1/systemone", "http://xor.internal:8000/v1/systemone"),
+        ("http://xor.internal:8000/v1/systemone/", "http://xor.internal:8000/v1/systemone"),
+        ("http://extract.internal:8000/v1/generate", "http://extract.internal:8000/v1/generate"),
+        ("http://xor.internal:8000/v1", "http://xor.internal:8000/v1/systemone"),
+        ("http://xor.internal:8000/v1/generate-batch", "http://xor.internal:8000/v1/generate-batch/v1/systemone"),
+    ],
+)
+def test_a_self_hosted_wrapper_configured_by_its_complete_endpoint_url_is_called_there(
+    api_base: str, expected: str
+) -> None:
+    assert (
+        StrandsDeciderDecisionsConfig(aws=_RecordingAWS()).get_complete_url(api_base=api_base, model="jev-trained")
+        == expected
+    )
