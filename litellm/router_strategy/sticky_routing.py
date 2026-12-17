@@ -54,6 +54,54 @@ _WEIGHTED_DEPLOYMENT: Final = TypeAdapter(_WeightedDeployment)
 _WEIGHT: Final[TypeAdapter[float]] = TypeAdapter(PositiveFloat)
 
 
+class _BackendModelInfo(TypedDict, total=False):
+    sticky_load_key: ReadOnly[object]
+    capacity_pool_id: ReadOnly[object]
+    load_key: ReadOnly[object]
+
+
+class _BackendParams(TypedDict, total=False):
+    model: ReadOnly[object]
+    api_base: ReadOnly[object]
+
+
+class _BackendDeployment(TypedDict, total=False):
+    model_info: ReadOnly[_BackendModelInfo | None]
+    litellm_params: ReadOnly[_BackendParams | None]
+
+
+_BACKEND_DEPLOYMENT: Final = TypeAdapter(_BackendDeployment)
+
+
+def _key_part(value: object) -> str | None:
+    text: Final = "" if value is None else str(value).strip().rstrip("/")
+    return text or None
+
+
+def load_key(deployment: Mapping[str, object], deployment_id: str) -> str:
+    """The capacity a deployment draws on, so deployments in different model groups that reach one
+    backend share one in-flight count. An explicit ``sticky_load_key``, ``capacity_pool_id`` or
+    ``load_key`` in ``model_info`` wins, then the backend's model and ``api_base``, then the id."""
+    try:
+        parsed: Final = _BACKEND_DEPLOYMENT.validate_python(deployment)
+    except ValidationError:
+        return f"deployment:{deployment_id}"
+    model_info: Final = parsed.get("model_info") or _BackendModelInfo()
+    params: Final = parsed.get("litellm_params") or _BackendParams()
+    explicit: Final = (
+        _key_part(model_info.get("sticky_load_key"))
+        or _key_part(model_info.get("capacity_pool_id"))
+        or _key_part(model_info.get("load_key"))
+    )
+    if explicit is not None:
+        return f"explicit:{explicit}"
+    model: Final = _key_part(params.get("model"))
+    api_base: Final = _key_part(params.get("api_base"))
+    if model is not None and api_base is not None:
+        return f"backend:{hashlib.sha256(f'{model}|{api_base}'.encode()).hexdigest()}"
+    return f"deployment:{deployment_id}"
+
+
 def _weight(deployment: Mapping[str, object]) -> float:
     try:
         model_info: Final = _WEIGHTED_DEPLOYMENT.validate_python(deployment).get("model_info") or _WeightedModelInfo()

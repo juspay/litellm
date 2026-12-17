@@ -31,6 +31,7 @@ from litellm.router_strategy.sticky_metrics import (
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
     deployment_weights,
+    load_key,
     overloaded,
     preferred_index,
     reference_load,
@@ -148,6 +149,14 @@ def _deployment_ref(kwargs: Mapping[str, object]) -> tuple[str, str] | None:
     return model_group, str(deployment_id)
 
 
+SHARED_LOAD_SCOPE: Final = "sticky_lb_weighted_load"
+_LOAD_KEY_MEMO: Final[TypeAdapter[tuple[str] | None]] = TypeAdapter(tuple[str] | None)
+
+
+def _load_key_memo_key(deployment_id: str) -> str:
+    return f"least_busy_load_key:{deployment_id}"
+
+
 def _reservation_key(deployment_id: str) -> str:
     return f"least_busy_reservations:{deployment_id}"
 
@@ -173,10 +182,6 @@ def _deployment_ids(healthy_deployments: Sequence[Mapping[str, object]]) -> tupl
     return tuple(
         str(deployment["model_info"]["id"]) for deployment in _DEPLOYMENTS.validate_python(healthy_deployments)
     )
-
-
-def _request_count_keys(model_group: str, deployment_ids: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(_request_count_key(model_group, deployment_id) for deployment_id in deployment_ids)
 
 
 def _as_counts(values: Sequence[float | None]) -> tuple[int, ...]:
@@ -425,11 +430,41 @@ class LeastBusyLoggingHandler(CustomLogger):
         )
         record_weighted_snapshot(model_group, deployment_ids, snapshot)
 
+    @property
+    def shares_backends(self) -> bool:
+        """The weighted sticky strategy counts in-flight requests per backend (``load_key``), so a
+        backend reached through several model groups is judged by its whole load."""
+        return self.stickiness is not None and self.stickiness.weighted
+
+    def _counted(
+        self, model_group: str, healthy_deployments: Sequence[Mapping[str, object]], deployment_ids: tuple[str, ...]
+    ) -> tuple[tuple[str, str], ...]:
+        """What each deployment's in-flight count is kept under. A shared backend's key is remembered
+        for the deployment, so the call's start and end count under the key the pick read."""
+        if not self.shares_backends:
+            return tuple((model_group, deployment_id) for deployment_id in deployment_ids)
+        members: Final = tuple(
+            load_key(deployment, deployment_id)
+            for deployment, deployment_id in zip(healthy_deployments, deployment_ids, strict=True)
+        )
+        with _RESERVATIONS_LOCK:
+            for deployment_id, member in zip(deployment_ids, members, strict=True):
+                _put(self._reservations, _load_key_memo_key(deployment_id), (member,), IN_FLIGHT_COUNT_TTL_SECONDS)
+        return tuple((SHARED_LOAD_SCOPE, member) for member in members)
+
+    def _ref(self, kwargs: Mapping[str, object]) -> tuple[str, str] | None:
+        ref: Final = _deployment_ref(kwargs)
+        if ref is None or not self.shares_backends:
+            return ref
+        remembered: Final = _LOAD_KEY_MEMO.validate_python(self._reservations.get_cache(_load_key_memo_key(ref[1])))
+        return SHARED_LOAD_SCOPE, remembered[0] if remembered else f"deployment:{ref[1]}"
+
     def _select(
         self,
         model_group: str,
         healthy_deployments: Sequence[Mapping[str, object]],
         deployment_ids: tuple[str, ...],
+        members: tuple[str, ...],
         keys: tuple[str, ...],
         shared: tuple[int, ...] | None,
         reserve: bool,
@@ -443,14 +478,14 @@ class LeastBusyLoggingHandler(CustomLogger):
             counts: Final = (
                 self._this_workers_counts(keys) if shared is None else self._at_least_this_workers(keys, shared)
             )
-            live: Final = tuple(self._live_reservations(deployment_id, now) for deployment_id in deployment_ids)
+            live: Final = tuple(self._live_reservations(member, now) for member in members)
             loads: Final = tuple(count + len(r) for count, r in zip(counts, live, strict=True))
             index: Final = self._place(model_group, healthy_deployments, deployment_ids, loads, sticky_key)
             if reserve:
                 tag: Final = call_id if call_id is not None else _PICK_OWNER.get()
-                self._store_reservations(deployment_ids[index], (*live[index], (now, tag)))
+                self._store_reservations(members[index], (*live[index], (now, tag)))
                 if tag is not None:
-                    self._record_pick(tag, deployment_ids[index])
+                    self._record_pick(tag, members[index])
         return healthy_deployments[index]
 
     def _start_attempt(self, ref: tuple[str, str], call_id: str | None) -> None:
@@ -498,7 +533,7 @@ class LeastBusyLoggingHandler(CustomLogger):
 
     @with_service_target(ROUTER_USAGE_TARGET)
     def log_pre_api_call(self, model: str, messages: object, kwargs: Mapping[str, object]) -> None:
-        ref: Final = _deployment_ref(kwargs)
+        ref: Final = self._ref(kwargs)
         if ref is None:
             return
         self._start_attempt(ref, call_id_of(kwargs))
@@ -546,7 +581,9 @@ class LeastBusyLoggingHandler(CustomLogger):
         sticky_key: str | None = None,
     ) -> Mapping[str, object] | None:
         deployment_ids: Final = _deployment_ids(healthy_deployments)
-        keys: Final = _request_count_keys(model_group, deployment_ids)
+        counted: Final = self._counted(model_group, healthy_deployments, deployment_ids)
+        members: Final = tuple(member for _, member in counted)
+        keys: Final = tuple(_request_count_key(*ref) for ref in counted)
         redis_cache: Final = self.router_cache.redis_cache
         if redis_cache is not None:
             try:
@@ -557,9 +594,19 @@ class LeastBusyLoggingHandler(CustomLogger):
                     record_unreadable_shared_counts(self.stickiness.weighted, model_group)
             else:
                 return self._select(
-                    model_group, healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key
+                    model_group,
+                    healthy_deployments,
+                    deployment_ids,
+                    members,
+                    keys,
+                    shared,
+                    reserve,
+                    call_id,
+                    sticky_key,
                 )
-        return self._select(model_group, healthy_deployments, deployment_ids, keys, None, reserve, call_id, sticky_key)
+        return self._select(
+            model_group, healthy_deployments, deployment_ids, members, keys, None, reserve, call_id, sticky_key
+        )
 
     @with_service_target(ROUTER_USAGE_TARGET)
     async def async_get_available_deployments(
@@ -571,7 +618,9 @@ class LeastBusyLoggingHandler(CustomLogger):
         sticky_key: str | None = None,
     ) -> Mapping[str, object] | None:
         deployment_ids: Final = _deployment_ids(healthy_deployments)
-        keys: Final = _request_count_keys(model_group, deployment_ids)
+        counted: Final = self._counted(model_group, healthy_deployments, deployment_ids)
+        members: Final = tuple(member for _, member in counted)
+        keys: Final = tuple(_request_count_key(*ref) for ref in counted)
         redis_cache: Final = self.router_cache.redis_cache
         if redis_cache is not None:
             try:
@@ -582,18 +631,28 @@ class LeastBusyLoggingHandler(CustomLogger):
                     record_unreadable_shared_counts(self.stickiness.weighted, model_group)
             else:
                 return self._select(
-                    model_group, healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key
+                    model_group,
+                    healthy_deployments,
+                    deployment_ids,
+                    members,
+                    keys,
+                    shared,
+                    reserve,
+                    call_id,
+                    sticky_key,
                 )
-        return self._select(model_group, healthy_deployments, deployment_ids, keys, None, reserve, call_id, sticky_key)
+        return self._select(
+            model_group, healthy_deployments, deployment_ids, members, keys, None, reserve, call_id, sticky_key
+        )
 
     def _settle(self, kwargs: Mapping[str, object]) -> None:
-        ref: Final = _deployment_ref(kwargs)
+        ref: Final = self._ref(kwargs)
         ended: Final = None if ref is None else self._end_attempt(ref, call_id_of(kwargs))
         if ended is not None:
             self._count_shared(_request_count_key(*ended), -1)
 
     async def _async_settle(self, kwargs: Mapping[str, object]) -> None:
-        ref: Final = _deployment_ref(kwargs)
+        ref: Final = self._ref(kwargs)
         ended: Final = None if ref is None else self._end_attempt(ref, call_id_of(kwargs))
         if ended is not None:
             await released(

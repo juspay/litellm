@@ -10,11 +10,13 @@ from typing_extensions import ReadOnly, TypedDict
 
 from litellm import Router
 from litellm.caching.caching import DualCache
+from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.router_strategy.least_busy import LeastBusyLoggingHandler
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
     deployment_weights,
+    load_key,
     overloaded,
     preferred_index,
     ring_owner,
@@ -408,3 +410,95 @@ async def test_a_fork_router_config_still_loads_and_keeps_conversations_sticky(
         return _picked_id(await router.async_get_available_deployment(GROUP, messages=messages, request_kwargs={}))
 
     assert len({await picked(turns) for turns in range(4)}) == 1
+
+
+@pytest.mark.parametrize(
+    ("model_info", "params", "expected"),
+    [
+        ({"sticky_load_key": " pool-1/ ", "capacity_pool_id": "p", "load_key": "l"}, {}, "explicit:pool-1"),
+        ({"capacity_pool_id": "gpu-pool", "load_key": "l"}, {}, "explicit:gpu-pool"),
+        ({"load_key": "legacy"}, {"model": "m", "api_base": "http://a"}, "explicit:legacy"),
+        ({"sticky_load_key": "  "}, {}, "deployment:dep-a"),
+        ({}, {"model": "hosted_vllm/qwen"}, "deployment:dep-a"),
+    ],
+    ids=["sticky-load-key", "capacity-pool", "load-key", "blank", "no-api-base"],
+)
+def test_a_load_key_prefers_explicit_pools_then_the_backend_then_the_deployment(
+    model_info: dict[str, object], params: dict[str, object], expected: str
+) -> None:
+    assert load_key({"model_info": model_info, "litellm_params": params}, "dep-a") == expected
+
+
+def test_deployments_reaching_one_backend_share_a_load_key_whatever_their_group() -> None:
+    first: Final = load_key({"litellm_params": {"model": "hosted_vllm/qwen", "api_base": "http://vllm:8000/v1/"}}, "a")
+    alias: Final = load_key({"litellm_params": {"model": "hosted_vllm/qwen", "api_base": "http://vllm:8000/v1"}}, "b")
+    other: Final = load_key({"litellm_params": {"model": "hosted_vllm/qwen", "api_base": "http://vllm-2:8000/v1"}}, "c")
+
+    assert first == alias
+    assert first.startswith("backend:")
+    assert other != first
+
+
+class _SharedRedis:
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}  # mutable-ok: the fake Redis keyspace
+
+    def increment_with_floor(self, key: str, value: int, ttl: int) -> int:
+        self.counts[key] = max(0, self.counts.get(key, 0) + value)
+        return self.counts[key]
+
+    async def async_increment_with_floor(self, key: str, value: int, ttl: int) -> int:
+        return self.increment_with_floor(key, value, ttl)
+
+    def batch_get_counts(self, key_list: list[str]) -> tuple[int | None, ...]:
+        return tuple(self.counts.get(key) for key in key_list)
+
+    async def async_batch_get_counts(self, key_list: list[str]) -> tuple[int | None, ...]:
+        return self.batch_get_counts(key_list)
+
+
+def _backend(deployment_id: str, api_base: str) -> dict[str, object]:
+    return {"model_info": {"id": deployment_id}, "litellm_params": {"model": "hosted_vllm/qwen", "api_base": api_base}}
+
+
+def _pod(redis: _SharedRedis, policy: StickyPolicy) -> LeastBusyLoggingHandler:
+    cache: Final = DualCache(in_memory_cache=InMemoryCache(), redis_cache=redis)  # pyright: ignore[reportArgumentType]  # duck-typed Redis double
+    return LeastBusyLoggingHandler(router_cache=cache, stickiness=policy, choose=lambda found: found[0])
+
+
+def _call(group: str, deployment_id: str) -> dict[str, object]:
+    return {
+        "litellm_params": {"metadata": {"model_group": group}, "model_info": {"id": deployment_id}},
+        "litellm_call_id": f"{group}-{deployment_id}",
+    }
+
+
+@pytest.mark.parametrize(("policy", "shares"), [(WEIGHTED, True), (StickyPolicy(), False)], ids=["weighted", "plain"])
+def test_a_backend_busy_through_another_group_counts_against_it_on_every_pod(
+    policy: StickyPolicy, shares: bool
+) -> None:
+    redis: Final = _SharedRedis()
+    serving_pod: Final = _pod(redis, policy)
+    picking_pod: Final = _pod(redis, policy)
+    _ = serving_pod.get_available_deployments("group-a", [_backend("a1", "http://vllm-x:8000")])
+    serving_pod.log_pre_api_call(model="m", messages=[], kwargs=_call("group-a", "a1"))
+
+    group_b: Final = [_backend("b1", "http://vllm-x:8000/"), _backend("b2", "http://vllm-y:8000")]
+    busy: Final = picking_pod.get_available_deployments("group-b", group_b, sticky_key=None)
+
+    assert _picked_id(busy) == ("b2" if shares else "b1")
+
+    serving_pod.log_success_event(_call("group-a", "a1"), None, None, None)
+
+    assert _picked_id(picking_pod.get_available_deployments("group-b", group_b, sticky_key=None)) == "b1"
+
+
+def test_a_pick_held_for_another_group_counts_against_the_shared_backend() -> None:
+    handler: Final = _pod(_SharedRedis(), WEIGHTED)
+    _ = handler.get_available_deployments(
+        "group-a", [_backend("a1", "http://vllm-x:8000")], reserve=True, call_id="held-call"
+    )
+
+    group_b: Final = [_backend("b1", "http://vllm-x:8000"), _backend("b2", "http://vllm-y:8000")]
+
+    assert _picked_id(handler.get_available_deployments("group-b", group_b, sticky_key=None)) == "b2"
