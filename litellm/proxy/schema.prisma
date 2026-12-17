@@ -935,6 +935,7 @@ model LiteLLM_SpendLogs {
   total_tokens        Int     @default(0)
   prompt_tokens       Int     @default(0)
   completion_tokens   Int     @default(0)
+  cache_read_input_tokens Int?
   startTime           DateTime // Assuming start_time is a DateTime field
   endTime             DateTime // Assuming end_time is a DateTime field
   request_duration_ms Int?
@@ -2523,4 +2524,62 @@ model LiteLLM_PerformanceAlertState {
   start_after  String    @default("") @client.VarChar(1024)
   completed_at DateTime?
   updated_at   DateTime  @default(now()) @updatedAt
+}
+
+// Fork tables kept so the database a v1.92.0 fork deployment built is not dropped by the boot-time drift check
+model LiteLLM_DailyUserRequestDuration {
+  id                        String   @id @default(uuid())
+  user_id                   String
+  date                      String   // YYYY-MM-DD
+  total_request_duration_ms BigInt   @default(0)
+  api_requests              BigInt   @default(0)
+  created_at                DateTime @default(now())
+  updated_at                DateTime @updatedAt
+
+  @@unique([user_id, date])
+  @@index([date])
+  @@index([user_id, date])
+}
+
+model LiteLLM_BenchRun {
+  bench_run_id      String   @id @default(uuid())
+  model_name        String   // litellm model name (litellm_params.model), required
+  deployment_server String?  // "vllm" | "sglang"
+  bench_type        String?  // "random" | "multi-turn"
+  input_tokens      Int?
+  output_tokens     Int?
+  max_concurrency   Int?
+  // Server-launch config (vLLM serve flags, manually entered)
+  max_num_batched_tokens  Int?
+  tensor_parallel_size    Int?
+  pipeline_parallel_size  Int?
+  data_parallel_size      Int?
+  kv_cache_dtype          String?  // "auto" | "fp8" | "fp8_e4m3" | "fp8_e5m2" | ...
+  // Speculative decoding
+  speculative_draft_model String?  // litellm model name of the draft model
+  num_speculative_tokens  Int?
+  raw_command       String?  // raw `vllm bench serve ...` command text
+  raw_results       String?  // raw "Serving Benchmark Result" stdout block
+  created_at        DateTime @default(now()) @map("created_at")
+  created_by        String?
+  updated_at        DateTime @default(now()) @updatedAt @map("updated_at")
+  updated_by        String?
+
+  @@index([model_name])
+}
+
+model LiteLLM_ServiceAccountTable {
+  user_id                      String   @id
+  owner_ids                    String[] @default([])
+  name                         String?
+  requested_models             String[] @default([])
+  use_case                     String?
+  requested_rpm_limit          Int?
+  requested_parallel_requests_limit Int?
+  is_active                    Boolean  @default(false)
+  is_key_rotation_requested    Boolean  @default(false)
+  public_key                   String?  // requester's ASCII-armored OpenPGP public key (used to encrypt the issued key)
+  requester                    String?  // user_id of the user who filed the creation request (Slack DM recipient)
+  created_at                   DateTime @default(now()) @map("created_at")
+  updated_at                   DateTime @default(now()) @updatedAt @map("updated_at")
 }
