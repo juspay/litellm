@@ -542,11 +542,25 @@ def _get_router_zero_cost_cache(llm_router: RegistryReader) -> dict[str, bool] |
     return cache if isinstance(cache, dict) else None
 
 
+FREE_MODELS_ENV: Final = "FREE_MODELS"
+
+
+def free_models_from_env() -> frozenset[str]:
+    """Model names the operator lists in ``FREE_MODELS`` (comma separated) as exempt from every budget check.
+
+    Read on each call so an operator can change the list without restarting the router. Spend is still
+    tracked for these models; only the budget refusal is waived.
+    """
+    return frozenset(name.strip() for name in os.getenv(FREE_MODELS_ENV, "").split(",") if name.strip())
+
+
 def is_model_cost_zero(model: str | Sequence[str] | None, llm_router: RegistryReader | None) -> bool:
     """
     Check if a model has zero cost (no configured pricing).
 
-    Uses the router registry's group info to get pricing information.
+    Uses the router registry's group info to get pricing information. A model named in ``FREE_MODELS``
+    counts as zero cost whatever its configured price, so it bypasses budgets on every path that waives
+    them for zero-cost models, and is refused as a fallback target for a paid model like any other.
 
     Args:
         model: The model name or list of model names
@@ -555,15 +569,23 @@ def is_model_cost_zero(model: str | Sequence[str] | None, llm_router: RegistryRe
     Returns:
         bool: True if all costs for the model are zero, False otherwise
     """
-    if model is None or llm_router is None:
+    if model is None:
         return False
 
     # Handle list of models
     model_list: Final = [model] if isinstance(model, str) else model
+    free_models: Final = free_models_from_env()
+    priced_models: Final = [model_name for model_name in model_list if model_name not in free_models]
+    if len(priced_models) < len(model_list):
+        verbose_proxy_logger.debug("Budget checks waived for FREE_MODELS entries in %s", model_list)
+    if model_list and not priced_models:
+        return True
+    if llm_router is None:
+        return False
 
     zero_cost_cache: Final = _get_router_zero_cost_cache(llm_router)
 
-    for model_name in model_list:
+    for model_name in priced_models:
         if zero_cost_cache is not None:
             cached = zero_cost_cache.get(model_name)
             if cached is not None:
