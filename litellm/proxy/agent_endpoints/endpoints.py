@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 import litellm
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.litellm_core_utils.litellm_logging import _get_masked_values
 from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
 from litellm.proxy._types import CommonProxyErrors, LitellmUserRoles, UserAPIKeyAuth
@@ -468,7 +469,7 @@ async def create_agent(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error adding agent to db: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -552,7 +553,7 @@ async def get_agent_by_id(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error getting agent from db: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.put(
@@ -654,7 +655,7 @@ async def update_agent(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error updating agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.patch(
@@ -757,7 +758,7 @@ async def patch_agent(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error updating agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -812,7 +813,7 @@ async def delete_agent(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error deleting agent: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -920,7 +921,7 @@ async def make_agent_public(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error making agent public: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -1026,7 +1027,7 @@ async def make_agents_public(
         raise
     except Exception as e:
         verbose_proxy_logger.exception(f"Error making agent public: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(

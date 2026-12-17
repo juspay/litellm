@@ -5209,8 +5209,8 @@ def verify_password(password: str, stored: str) -> bool:
             verbose_proxy_logger.error(
                 "User row has an unsalted SHA-256 password hash and the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS "
                 "migration window is not open; rejecting the login. Migrate the user by resetting their password, "
-                "or set the env var to 'true' or an ISO date (e.g. '2027-03-01') to accept unsalted hashes during "
-                "a bounded migration window."
+                "or set the env var to a hard ISO deadline date (e.g. '2027-03-01') to accept unsalted hashes "
+                "during a bounded migration window that cannot be extended by a boolean."
             )
             return False
         verbose_proxy_logger.warning(
@@ -5225,16 +5225,21 @@ def verify_password(password: str, stored: str) -> bool:
 def _legacy_sha256_window_open() -> bool:
     """Whether the legacy unsalted SHA-256 verification fallback is enabled.
 
-    Accepts ``true`` (open-ended) or an ISO date (``YYYY-MM-DD``): the window
-    is open through the end of that UTC day and hard-fails afterwards, so the
-    weak algorithm cannot stay reachable indefinitely. Anything else (unset,
-    ``false``, garbage) means closed.
+    Accepts only an ISO date (``YYYY-MM-DD``): the window is open through the
+    end of that UTC day and hard-fails afterwards, so the weak algorithm
+    cannot stay reachable indefinitely. ``true`` is deliberately not accepted:
+    an open-ended boolean window cannot guarantee the migration ever closes.
+    Anything else (unset, ``false``, garbage, ``true``) means closed.
     """
     import datetime as _datetime
 
     value = os.getenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "false").strip()
     if value.lower() == "true":
-        return True
+        verbose_proxy_logger.error(
+            "LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS=true is not accepted: set a hard ISO deadline "
+            "(e.g. '2027-03-01') so the unsalted SHA-256 migration window cannot stay open indefinitely."
+        )
+        return False
     try:
         deadline = _datetime.date.fromisoformat(value)
     except ValueError:

@@ -291,7 +291,13 @@ def _should_strip_caller_authorization(
       not supply an explicit admission header.  In the anonymous /
       pass-through cold-start case (RFC 9728) the bearer in
       ``Authorization`` is the upstream OAuth token and must be
-      forwarded, so we keep it.
+      forwarded, so we keep it — but only when the server explicitly
+      opted in via ``delegate_auth_to_upstream=true``.  An anonymous
+      bearer against a server that did not opt in is stripped: the
+      function cannot distinguish an upstream OAuth token from a
+      LiteLLM virtual key from its inputs alone, so it fails closed
+      rather than forwarding proxy key material to a third-party
+      endpoint.
     """
     if mcp_server.auth_type == MCPAuth.oauth2_token_exchange:
         # OBO: the inbound Authorization is the subject token. It is exchanged at the IdP and only the
@@ -315,9 +321,19 @@ def _should_strip_caller_authorization(
         and bool(getattr(user_api_key_auth, "api_key", None))
         and not has_explicit_litellm_admission_header
     )
-    return admission_consumed_authorization_as_litellm_key or (
-        user_api_key_auth is None and not has_explicit_litellm_admission_header
-    )
+    anonymous_cold_start = user_api_key_auth is None and not has_explicit_litellm_admission_header
+    if anonymous_cold_start:
+        if not getattr(mcp_server, "delegate_auth_to_upstream", False):
+            verbose_logger.warning(
+                "MCP server %r received an anonymous request with an Authorization header; "
+                "stripping it because the server is not configured with delegate_auth_to_upstream=true. "
+                "Set delegate_auth_to_upstream=true to forward upstream OAuth tokens on the anonymous "
+                "pass-through path.",
+                mcp_server.server_name,
+            )
+            return True
+        return False
+    return admission_consumed_authorization_as_litellm_key
 
 
 def _without_authorization(

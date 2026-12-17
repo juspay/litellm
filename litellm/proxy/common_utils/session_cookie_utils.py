@@ -80,12 +80,14 @@ def encode_ui_session_jwt(payload: dict[str, object], master_key: str) -> str:
     return pyjwt.encode(signed_payload, _ui_session_signing_key(master_key), algorithm="HS256")
 
 
-def decode_ui_session_jwt(token: str, master_key: str, verify_exp: bool = True, require_exp: bool = False) -> dict:
+def decode_ui_session_jwt(token: str, master_key: str, verify_exp: bool = True, require_exp: bool = True) -> dict:
     """Verify a UI-session JWT signed by :func:`encode_ui_session_jwt`.
 
     Raises the PyJWT exceptions on any verification failure; callers decide
-    how to map them to HTTP responses. ``require_exp`` additionally rejects
-    tokens that omit the expiry claim entirely.
+    how to map them to HTTP responses. ``require_exp`` defaults to ``True``:
+    a UI-session JWT is an admin credential, so a token with no ``exp`` at
+    all is rejected rather than accepted as indefinitely valid. Callers that
+    genuinely need to accept a non-expiring token must opt out explicitly.
     """
     import jwt as pyjwt
 

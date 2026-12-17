@@ -808,7 +808,8 @@ async def test_create_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert "Database error" not in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
 
@@ -918,7 +919,8 @@ async def test_update_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert "Database error" not in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
 
@@ -1031,7 +1033,8 @@ async def test_patch_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert "Database error" not in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
 

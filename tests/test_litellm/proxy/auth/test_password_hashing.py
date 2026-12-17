@@ -2,7 +2,6 @@
 
 import hashlib
 
-import pytest
 
 from litellm.proxy.utils import hash_password, verify_password
 
@@ -52,9 +51,14 @@ class TestVerifyPasswordFallbacks:
 
     def test_sha256_fallback_opt_in(self, monkeypatch):
         stored = hashlib.sha256("oldpass".encode()).hexdigest()
-        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "true")
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "2999-01-01")
         assert verify_password("oldpass", stored) is True
         assert verify_password("wrong", stored) is False
+
+    def test_sha256_fallback_open_ended_true_is_rejected(self, monkeypatch):
+        stored = hashlib.sha256("oldpass".encode()).hexdigest()
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "true")
+        assert verify_password("oldpass", stored) is False
 
     def test_no_plaintext_fallback(self):
         # Plaintext fallback removed to prevent pass-the-hash attacks

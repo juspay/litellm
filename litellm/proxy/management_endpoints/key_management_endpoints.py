@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 
 import litellm
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm._uuid import uuid
 from litellm.constants import (
     LENGTH_OF_LITELLM_GENERATED_KEY,
@@ -448,10 +449,7 @@ def common_key_access_checks(
             detail=e.detail,
         )
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e),
-        )
+        raise internal_error("Request failed: %s", e)
 
     _check_model_access_group(
         models=data.models,
@@ -5354,7 +5352,7 @@ async def list_keys(
         elif isinstance(e, ProxyException):
             raise e
         raise ProxyException(
-            message="Authentication Error, " + str(e),
+            message="Internal server error",
             type=ProxyErrorTypes.internal_server_error,
             param=getattr(e, "param", "None"),
             code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR,
