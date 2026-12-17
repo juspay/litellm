@@ -2997,6 +2997,17 @@
         "status": "状态",
         "statusPlaceholder": "所有状态"
       }
+    },
+    "resetMaxParallelRequests": {
+      "button": "重置 MPR",
+      "buttonLabel": "重置 {{name}} 的最大并行请求数",
+      "title": "重置 {{name}} 的最大并行请求数？",
+      "description": "清除该密钥在 Redis 中的进行中请求计数，使其可以再次接收请求。仅在密钥卡在最大并行请求数上限时使用，例如某个 Pod 在请求中途被终止后。仍在运行的请求会继续，但不再计入上限。",
+      "cancel": "取消",
+      "confirm": "重置",
+      "success": "已重置 {{name}} 的最大并行请求数，该密钥已解除阻塞。",
+      "noRedis": "代理未配置 Redis，没有可重置的共享计数。",
+      "column": "重置 MPR"
     }
   },
   "regenerateKeyModal": {

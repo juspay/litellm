@@ -9,6 +9,7 @@ import { KeyResponse, Team } from "../key_team_helpers/key_list";
 import { useKeyInfo } from "@/app/(dashboard)/hooks/keys/useKeyInfo";
 import { KeysResponse, useKeys } from "@/app/(dashboard)/hooks/keys/useKeys";
 import useTeams from "@/app/(dashboard)/hooks/useTeams";
+import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { fetchTeamMembersByUserId } from "@/app/(dashboard)/hooks/teams/useTeams";
 import { regenerateKeyCall, teamInfoCall } from "../networking";
 
@@ -1274,5 +1275,36 @@ describe("a failed keys fetch does not rewrite the URL", () => {
     await waitFor(() => {
       expect(lastSearchParam(onUrlUpdate, "page")).toBeNull();
     });
+  });
+});
+
+describe("Reset MPR", () => {
+  it("offers a proxy admin a reset on a key that has a max parallel requests limit", async () => {
+    renderWithProviders(<VirtualKeysTable />);
+
+    expect(
+      await screen.findByRole("button", { name: "Reset max parallel requests for Test Key Alias" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no reset on a key without a max parallel requests limit", async () => {
+    mockUseKeys.mockReturnValue(keysResult([{ ...mockKey, max_parallel_requests: null } as unknown as KeyResponse]));
+    renderWithProviders(<VirtualKeysTable />);
+
+    expect(await screen.findByText("Test Key Alias")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Reset max parallel requests/ })).not.toBeInTheDocument();
+  });
+
+  it("does not show the reset column to someone who is not a proxy admin", async () => {
+    const admin = vi.mocked(useAuthorized)();
+    vi.mocked(useAuthorized).mockReturnValue({ ...admin, userRole: "Internal User" });
+    try {
+      renderWithProviders(<VirtualKeysTable />);
+
+      expect(await screen.findByText("Test Key Alias")).toBeInTheDocument();
+      expect(screen.queryByRole("columnheader", { name: "Reset MPR" })).not.toBeInTheDocument();
+    } finally {
+      vi.mocked(useAuthorized).mockReturnValue(admin);
+    }
   });
 });

@@ -3,6 +3,7 @@
 import { useKeyInfo } from "@/app/(dashboard)/hooks/keys/useKeyInfo";
 import { useKeys } from "@/app/(dashboard)/hooks/keys/useKeys";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+import { resetMaxParallelRequestsColumn } from "./ResetMaxParallelRequestsButton";
 import { useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
 import { useTeamMemberBudgets } from "@/app/(dashboard)/hooks/teams/useTeamMemberBudgets";
 import { useApplyUserBudgetToTeamKeys } from "@/app/(dashboard)/hooks/uiSettings/useApplyUserBudgetToTeamKeys";
@@ -234,7 +235,11 @@ export function VirtualKeysTable({ headerActions }: VirtualKeysTableProps) {
     return canModifyKey(row.original, allTeams, userId, userRole);
   };
   const columns = useMemo(() => {
-    const keyColumns = getKeyTableColumns(columnDeps, t);
+    const baseColumns = getKeyTableColumns(columnDeps, t);
+    const keyColumns =
+      accessToken && isProxyAdminRole(userRole)
+        ? [...baseColumns, resetMaxParallelRequestsColumn(accessToken, t)]
+        : baseColumns;
     if (!bulkSelectionAllowed || !selectionMode) return keyColumns;
     return [
       createSelectionColumn<KeyResponse>({
@@ -243,7 +248,7 @@ export function VirtualKeysTable({ headerActions }: VirtualKeysTableProps) {
       }),
       ...keyColumns,
     ];
-  }, [columnDeps, t, bulkSelectionAllowed, selectionMode]);
+  }, [columnDeps, t, bulkSelectionAllowed, selectionMode, accessToken, userRole]);
 
   const selectedKeyFromList = useMemo(
     () => keyList.find((key) => key.token === selectedKeyId),

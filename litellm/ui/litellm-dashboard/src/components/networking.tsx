@@ -781,6 +781,9 @@ export const modelDeleteCall = async (accessToken: string, model_id: string) => 
   }
 };
 
+export const resetMaxParallelRequestsCall = async (accessToken: string, token: string) =>
+  apiClient.post(`/concurrent_request_logs/reset_mpr`, { accessToken, body: { api_key: token } });
+
 export const budgetDeleteCall = async (accessToken: string | null, budget_id: string) => {
   if (accessToken == null) {
     return;

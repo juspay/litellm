@@ -2997,6 +2997,17 @@
         "status": "Status",
         "statusPlaceholder": "All statuses"
       }
+    },
+    "resetMaxParallelRequests": {
+      "button": "Reset MPR",
+      "buttonLabel": "Reset max parallel requests for {{name}}",
+      "title": "Reset max parallel requests for {{name}}?",
+      "description": "Clears this key's in-flight request count in Redis so it takes requests again. Use it only when the key is stuck at its max parallel requests limit, for example after a pod was killed mid-request. Requests still running keep going but stop counting against the limit.",
+      "cancel": "Cancel",
+      "confirm": "Reset",
+      "success": "Max parallel requests reset for {{name}}. The key is unblocked.",
+      "noRedis": "The proxy has no Redis, so there was no shared count to reset.",
+      "column": "Reset MPR"
     }
   },
   "regenerateKeyModal": {
