@@ -608,4 +608,46 @@ describe("UserAgentActivity", () => {
 
     await waitFor(() => expect(mockUserMauCall).toHaveBeenCalledWith("test-token", 3, expect.anything()));
   });
+
+  it("scopes every activity request to the selected team", async () => {
+    render(<UserAgentActivity {...defaultProps} teamId="team-a" />);
+
+    await waitFor(() => {
+      expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-a" }));
+      expect(mockTagWauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-a" }));
+      expect(mockTagMauCall).toHaveBeenCalledWith("test-token", expect.anything(), expect.objectContaining({ teamId: "team-a" }));
+      expect(mockUserAgentSummaryCall).toHaveBeenCalledWith(
+        "test-token",
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ teamId: "team-a" }),
+      );
+      expect(mockLeaderboardCall).toHaveBeenCalledWith(expect.objectContaining({ teamId: "team-a" }));
+      expect(mockUserDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-a" }));
+      expect(mockUserWauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-a" }));
+      expect(mockUserMauCall).toHaveBeenCalledWith("test-token", 7, expect.objectContaining({ teamId: "team-a" }));
+    });
+  });
+
+  it("refetches every activity request when the team changes", async () => {
+    const { rerender } = render(<UserAgentActivity {...defaultProps} teamId="team-a" />);
+    await waitFor(() => expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-a" })));
+    mockTagDauCall.mockClear();
+    mockLeaderboardCall.mockClear();
+    mockUserDauCall.mockClear();
+
+    rerender(<UserAgentActivity {...defaultProps} teamId="team-b" />);
+
+    await waitFor(() => expect(mockTagDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-b" })));
+    expect(mockLeaderboardCall).toHaveBeenCalledWith(expect.objectContaining({ teamId: "team-b" }));
+    expect(mockUserDauCall).toHaveBeenCalledWith("test-token", expect.objectContaining({ teamId: "team-b" }));
+  });
+
+  it("sends no team at all when no team is selected", async () => {
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await waitFor(() => expect(mockTagDauCall).toHaveBeenCalled());
+    const filters = mockTagDauCall.mock.calls[0][1];
+    expect(filters?.teamId).toBeUndefined();
+  });
 });

@@ -176,6 +176,8 @@ interface UserAgentActivityProps {
   initialTags?: readonly string[];
   selectedTags?: readonly string[];
   onSelectedTagsChange?: (tags: readonly string[]) => void;
+  /** Only count activity on keys belonging to this team. Undefined means every team. */
+  teamId?: string;
 }
 
 const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
@@ -186,6 +188,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
   initialTags,
   selectedTags: selectedTagsProp,
   onSelectedTagsChange,
+  teamId,
 }) => {
   const { t } = useTranslation();
   const anchor = useComboboxAnchor();
@@ -260,6 +263,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
+        teamId,
       });
       setDauData(data);
     } catch (error) {
@@ -278,6 +282,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
+        teamId,
       });
       setWauData(data);
     } catch (error) {
@@ -296,6 +301,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         tagFilter: userAgentFilter || undefined,
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
+        teamId,
       });
       setMauData(data);
     } catch (error) {
@@ -313,6 +319,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
       const summary = await userAgentSummaryCall(accessToken, dateValue.from, dateValue.to, {
         tagFilters: selectedTags.length > 0 ? [...selectedTags] : undefined,
         customLlmProvider: providerFilter,
+        teamId,
       });
       setSummaryData(summary);
     } catch (error) {
@@ -332,6 +339,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         startDate: formatLocalDate(dateValue.from),
         endDate: formatLocalDate(dateValue.to),
         customLlmProvider: providerFilter,
+        teamId,
       });
       setLeaderboardData(data);
     } catch (error) {
@@ -350,6 +358,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         startDate: formatLocalDate(dateValue.from),
         endDate: formatLocalDate(dateValue.to),
         customLlmProvider: providerFilter,
+        teamId,
       });
       setUserDauData(data);
     } catch (error) {
@@ -364,7 +373,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setUserWauLoading(true);
     try {
-      const data = await userWauCall(accessToken, { customLlmProvider: providerFilter });
+      const data = await userWauCall(accessToken, { customLlmProvider: providerFilter, teamId });
       setUserWauData(data);
     } catch (error) {
       console.error("Failed to fetch user WAU data:", error);
@@ -378,7 +387,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
 
     setUserMauLoading(true);
     try {
-      const data = await userMauCall(accessToken, mauMonths, { customLlmProvider: providerFilter });
+      const data = await userMauCall(accessToken, mauMonths, { customLlmProvider: providerFilter, teamId });
       setUserMauData(data);
     } catch (error) {
       console.error("Failed to fetch user MAU data:", error);
@@ -403,7 +412,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, dateValue, userAgentFilter, selectedTags, providerFilter, mauMonths]);
+  }, [accessToken, dateValue, userAgentFilter, selectedTags, providerFilter, mauMonths, teamId]);
 
   // Distinct-user series, which must follow the same date range, provider and month count as the tag views.
   useEffect(() => {
@@ -416,7 +425,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, dateValue, providerFilter, mauMonths]);
+  }, [accessToken, dateValue, providerFilter, mauMonths, teamId]);
 
   // Effect for summary data (depends on date picker)
   useEffect(() => {
@@ -427,7 +436,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, dateValue, selectedTags, providerFilter]);
+  }, [accessToken, dateValue, selectedTags, providerFilter, teamId]);
 
   // Effect for leaderboard data
   useEffect(() => {
@@ -438,7 +447,7 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
     }, 50);
 
     return () => clearTimeout(timeoutId);
-  }, [accessToken, dateValue, providerFilter]);
+  }, [accessToken, dateValue, providerFilter, teamId]);
 
   // Helper function to truncate user agent name (used with Ant Design Tooltip)
   const truncateUserAgent = (userAgent: string): string => {

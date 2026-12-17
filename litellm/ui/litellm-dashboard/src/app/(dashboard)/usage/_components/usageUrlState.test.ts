@@ -257,6 +257,13 @@ describe("cleanUsageUrl", () => {
     });
   });
 
+  it("keeps a team filter on the activity view and drops it everywhere else", () => {
+    expect(clean("?view=user-agent-activity&agent_team=t1")).toBeNull();
+    expect(clean("?view=user-agent-activity&agent_team=t1&tag=prod")).toBeNull();
+    expect(clean("?agent_team=t1")).toEqual({ query: "", deniedAccess: false });
+    expect(clean("?view=tag&tag=prod&agent_team=t1")).toEqual({ query: "?view=tag&tag=prod", deniedAccess: false });
+  });
+
   it("denies another user's usage to a non-admin", () => {
     expect(clean("?user=someone-else&tab=models", internalUserAccess)).toEqual({ query: "", deniedAccess: true });
   });

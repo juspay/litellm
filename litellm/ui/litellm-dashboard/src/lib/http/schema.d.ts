@@ -83906,6 +83906,8 @@ export interface operations {
                 tag_filters?: string[] | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -84064,6 +84066,8 @@ export interface operations {
                 tag_filters?: string[] | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -84137,6 +84141,8 @@ export interface operations {
                 tag_filters?: string[] | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -84246,6 +84252,8 @@ export interface operations {
                 tag_filters?: string[] | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -86567,6 +86575,8 @@ export interface operations {
                 end_date?: string | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -87053,6 +87063,8 @@ export interface operations {
                 end_date?: string | null;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -87255,6 +87267,8 @@ export interface operations {
                 months?: number;
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -87460,6 +87474,8 @@ export interface operations {
             query?: {
                 /** @description Filter by custom LLM provider (e.g., 'hosted_vllm') (optional) */
                 custom_llm_provider?: string | null;
+                /** @description Filter by team ID (optional) */
+                team_id?: string | null;
             };
             header?: never;
             path?: never;

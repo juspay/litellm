@@ -6593,6 +6593,7 @@ export interface UserAgentFilterOptions {
   tagFilter?: string;
   tagFilters?: string[];
   customLlmProvider?: string;
+  teamId?: string;
 }
 
 export interface UserAgentDateRangeOptions extends UserAgentFilterOptions {
@@ -6606,7 +6607,7 @@ export const tagDauCall = async (accessToken: string, filters: UserAgentDateRang
   /**
    * Get Daily Active Users (DAU) for a date range
    */
-  const { tagFilter, tagFilters, customLlmProvider, startDate, endDate } = filters;
+  const { tagFilter, tagFilters, customLlmProvider, teamId, startDate, endDate } = filters;
   try {
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/dau`, {
@@ -6617,6 +6618,7 @@ export const tagDauCall = async (accessToken: string, filters: UserAgentDateRang
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
+        team_id: teamId || undefined,
       },
     });
   } catch (error) {
@@ -6629,7 +6631,7 @@ export const tagWauCall = async (accessToken: string, filters: UserAgentFilterOp
   /**
    * Get Weekly Active Users (WAU) for the last 7 weeks
    */
-  const { tagFilter, tagFilters, customLlmProvider } = filters;
+  const { tagFilter, tagFilters, customLlmProvider, teamId } = filters;
   try {
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/wau`, {
@@ -6638,6 +6640,7 @@ export const tagWauCall = async (accessToken: string, filters: UserAgentFilterOp
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
+        team_id: teamId || undefined,
       },
     });
   } catch (error) {
@@ -6650,7 +6653,7 @@ export const tagMauCall = async (accessToken: string, months: number, filters: U
   /**
    * Get Monthly Active Users (MAU) for the last N months
    */
-  const { tagFilter, tagFilters, customLlmProvider } = filters;
+  const { tagFilter, tagFilters, customLlmProvider, teamId } = filters;
   try {
     const hasTagFilters = tagFilters && tagFilters.length > 0;
     return await apiClient.get(`/tag/mau`, {
@@ -6660,6 +6663,7 @@ export const tagMauCall = async (accessToken: string, months: number, filters: U
         tag_filters: hasTagFilters ? tagFilters : undefined,
         tag_filter: !hasTagFilters && tagFilter ? tagFilter : undefined,
         custom_llm_provider: customLlmProvider || undefined,
+        team_id: teamId || undefined,
       },
     });
   } catch (error) {
@@ -6687,7 +6691,7 @@ export const userAgentSummaryCall = async (
   endTime: Date,
   filters: UserAgentFilterOptions = {},
 ) => {
-  const { tagFilters, customLlmProvider } = filters;
+  const { tagFilters, customLlmProvider, teamId } = filters;
   /**
    * Get user agent summary statistics
    */
@@ -6706,6 +6710,7 @@ export const userAgentSummaryCall = async (
         end_date: formatDate(endTime),
         tag_filters: tagFilters && tagFilters.length > 0 ? tagFilters : undefined,
         custom_llm_provider: customLlmProvider || undefined,
+        team_id: teamId || undefined,
       },
     });
   } catch (error) {
@@ -6738,29 +6743,37 @@ export const perUserAnalyticsCall = async (
   }
 };
 
-const userCountQuery = ({ startDate, endDate, customLlmProvider }: UserAgentDateRangeOptions) => ({
+const userCountQuery = ({ startDate, endDate, customLlmProvider, teamId }: UserAgentDateRangeOptions) => ({
   start_date: startDate || undefined,
   end_date: endDate || undefined,
   custom_llm_provider: customLlmProvider || undefined,
+  team_id: teamId || undefined,
 });
 
 export const userDauCall = async (accessToken: string, filters: UserAgentDateRangeOptions = {}) =>
   apiClient.get(`/user/dau`, { accessToken, query: userCountQuery(filters) });
 
 export const userWauCall = async (accessToken: string, filters: UserAgentFilterOptions = {}) =>
-  apiClient.get(`/user/wau`, { accessToken, query: { custom_llm_provider: filters.customLlmProvider || undefined } });
+  apiClient.get(`/user/wau`, { accessToken, query: {
+    custom_llm_provider: filters.customLlmProvider || undefined,
+    team_id: filters.teamId || undefined,
+  } });
 
 export const userMauCall = async (accessToken: string, months: number, filters: UserAgentFilterOptions = {}) =>
   apiClient.get(`/user/mau`, {
     accessToken,
-    query: { months: months.toString(), custom_llm_provider: filters.customLlmProvider || undefined },
+    query: {
+      months: months.toString(),
+      custom_llm_provider: filters.customLlmProvider || undefined,
+      team_id: filters.teamId || undefined,
+    },
   });
 
 interface LeaderboardQuery extends UserAgentDateRangeOptions {
   accessToken: string;
 }
 
-export const leaderboardCall = async ({ accessToken, startDate, endDate, customLlmProvider }: LeaderboardQuery) => {
+export const leaderboardCall = async ({ accessToken, startDate, endDate, customLlmProvider, teamId }: LeaderboardQuery) => {
   /**
    * Get every active user by request count for a date range
    */
@@ -6771,6 +6784,7 @@ export const leaderboardCall = async ({ accessToken, startDate, endDate, customL
         start_date: startDate || undefined,
         end_date: endDate || undefined,
         custom_llm_provider: customLlmProvider || undefined,
+        team_id: teamId || undefined,
       },
     });
   } catch (error) {

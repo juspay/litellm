@@ -226,11 +226,17 @@ vi.mock("@/components/user_agent_activity", () => ({
   default: ({
     selectedTags,
     onSelectedTagsChange,
+    teamId,
   }: {
     selectedTags?: readonly string[];
     onSelectedTagsChange?: (tags: readonly string[]) => void;
+    teamId?: string;
   }) => (
-    <div data-testid="user-agent-activity" data-selected-tags={JSON.stringify(selectedTags ?? [])}>
+    <div
+      data-testid="user-agent-activity"
+      data-selected-tags={JSON.stringify(selectedTags ?? [])}
+      data-team-id={teamId ?? ""}
+    >
       User Agent Activity
       <button type="button" onClick={() => onSelectedTagsChange?.(["User-Agent: Firefox/2.0"])}>
         Select agent tag
@@ -1968,6 +1974,18 @@ describe("UsagePage", () => {
       renderAt(`?tab=${tab}`);
 
       expect(await screen.findByRole("tab", { name: label })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("scopes the activity panel to the team named in the URL", async () => {
+      renderAt("?view=user-agent-activity&agent_team=team-1");
+
+      expect(await screen.findByTestId("user-agent-activity")).toHaveAttribute("data-team-id", "team-1");
+    });
+
+    it("counts every team in the activity panel when the URL names none", async () => {
+      renderAt("?view=user-agent-activity");
+
+      expect(await screen.findByTestId("user-agent-activity")).toHaveAttribute("data-team-id", "");
     });
 
     it("renders User Agent Activity from the URL and writes selected tags back", async () => {

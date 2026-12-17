@@ -33,6 +33,7 @@ export const usageUrlParsers = {
   customer: entityIds,
   tag: entityIds,
   agent: entityIds,
+  agent_team: parseAsString,
 };
 
 export type UsageUrlParams = inferParserType<typeof usageUrlParsers>;
@@ -80,6 +81,7 @@ const RESET_TO_DEFAULT_VIEW: UsageUrlPatch = {
   customer: null,
   tag: null,
   agent: null,
+  agent_team: null,
 };
 
 const isUsageOption = (value: string | null): value is UsageOption => USAGE_OPTIONS.some((option) => option === value);
@@ -218,6 +220,7 @@ export const cleanUsageUrl = (params: UsageUrlParams, access: UsageUrlAccess): U
   const strayEntityKeys = (["user", "team", "org", "customer", "tag", "agent"] as const).filter(
     (key) => !viewKeys.includes(key) && hasEntityValue(params, key),
   );
+  const strayAgentTeam = view !== "user-agent-activity" && params.agent_team !== null;
   const invalidTab =
     params.tab !== null &&
     (!TABBED_VIEWS.includes(view) || !isUsageTab(params.tab) || (!access.isAdmin && params.tab === "errors"));
@@ -241,6 +244,7 @@ export const cleanUsageUrl = (params: UsageUrlParams, access: UsageUrlAccess): U
       ? { client_team: null }
       : {}),
     ...Object.fromEntries(strayEntityKeys.map((key) => [key, null])),
+    ...(strayAgentTeam ? { agent_team: null } : {}),
     ...invalidDatePatch(params),
   };
   return Object.keys(patch).length > 0 ? { patch, deniedAccess: false } : null;

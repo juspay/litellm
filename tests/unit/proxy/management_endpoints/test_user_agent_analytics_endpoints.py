@@ -15,8 +15,10 @@ from litellm.proxy.management_endpoints.user_agent_analytics_endpoints import (
     TagActiveUsersResponse,
     UserActiveUsersItem,
     LeaderboardUser,
+    LeaderboardResponse,
     get_daily_active_users,
     get_monthly_active_users,
+    get_tag_summary,
     get_user_count_daily_active_users,
     get_user_count_monthly_active_users,
     get_user_count_weekly_active_users,
@@ -385,3 +387,94 @@ async def test_user_counts_carry_the_provider_filter(monkeypatch: pytest.MonkeyP
     sql_query, start_date, end_date, *provider = prisma.db.query_raw.await_args.args
     assert provider == ["hosted_vllm"]
     assert "dts.custom_llm_provider = $3" in sql_query
+
+
+@pytest.mark.asyncio
+async def test_team_filter_narrows_tag_views_to_that_teams_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_daily_active_users(
+        start_date=None,
+        end_date=None,
+        tag_filter=None,
+        tag_filters=None,
+        custom_llm_provider=None,
+        team_id="team-a",
+        user_api_key_dict=UserAPIKeyAuth(),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params[2:] == ["team-a"]
+    assert "vt.team_id = $3" in sql_query
+
+
+@pytest.mark.asyncio
+async def test_team_filter_keeps_its_placeholder_aligned_with_the_tag_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_monthly_active_users(
+        months=3,
+        tag_filter=None,
+        tag_filters=["User-Agent:curl"],
+        custom_llm_provider="hosted_vllm",
+        team_id="team-a",
+        user_api_key_dict=UserAPIKeyAuth(),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params[2:] == ["hosted_vllm", "team-a", "User-Agent:curl"]
+    assert "dts.custom_llm_provider = $3" in sql_query
+    assert "vt.team_id = $4" in sql_query
+    assert "dts.tag = $5" in sql_query
+
+
+@pytest.mark.asyncio
+async def test_team_filter_reaches_the_distinct_user_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_user_count_daily_active_users(
+        start_date=None, end_date=None, custom_llm_provider=None, team_id="team-a"
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params[2:] == ["team-a"]
+    assert "vt.team_id = $3" in sql_query
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_resolves_keys_only_within_the_selected_team(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_for_leaderboard(
+        api_key_rows=[{"api_key": "hashed-a", "request_count": 4}],
+        token_rows=[SimpleNamespace(token="hashed-a", user_id="user-a", team_id="team-a")],
+        user_rows=[SimpleNamespace(user_id="user-a", user_email="a@example.com")],
+    )
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    response: Final = await get_user_leaderboard(team_id="team-a")
+
+    token_query: Final = prisma.db.litellm_verificationtoken.find_many.await_args.kwargs["where"]
+    assert token_query == {"token": {"in": ["hashed-a"]}, "team_id": "team-a"}
+    assert [(entry.user_id, entry.request_count) for entry in response.results] == [("user-a", 4)]
+
+
+@pytest.mark.asyncio
+async def test_team_filter_composes_with_the_tag_summary_left_join(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await get_tag_summary(
+        start_date="2026-01-01",
+        end_date="2026-01-07",
+        tag_filter=None,
+        tag_filters=None,
+        custom_llm_provider=None,
+        team_id="team-a",
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert params[2:] == ["team-a"]
+    assert 'LEFT JOIN "LiteLLM_VerificationToken" vt ON dts.api_key = vt.token' in sql_query
+    assert "vt.team_id = $3" in sql_query

@@ -49,6 +49,7 @@ import {
   userDailyActivityUserPageCall,
 } from "@/components/networking";
 import AdvancedDatePicker from "@/components/shared/advanced_date_picker";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tag } from "@/components/tag_management/types";
 import UserAgentActivity from "@/components/user_agent_activity";
 import { useAggregatedDailyActivity } from "../hooks/useAggregatedDailyActivity";
@@ -110,6 +111,7 @@ import { Panel } from "./overview/Primitives";
 import UsageOverview from "./overview/UsageOverview";
 
 const GATEWAY_ENDPOINT_COLORS = ["#2b3fd6", "#ef4444"];
+const ALL_TEAMS = "__all_teams__";
 
 interface UsagePageProps {
   teams: Team[];
@@ -488,6 +490,24 @@ const UsagePage: React.FC<UsagePageProps> = ({ teams, organizations, teamsLoadin
               <ClientUsageSelect value={selectedClient} onChange={openClientPanel} />
             </div>
           )}
+          {isAdmin && usageView === "user-agent-activity" && (
+            <Select
+              value={urlParams.agent_team ?? ALL_TEAMS}
+              onValueChange={(next) => void setUrlParams({ agent_team: next === ALL_TEAMS ? null : next })}
+            >
+              <SelectTrigger className="h-9 w-44" aria-label={t("usage.userAgentActivity.teamFilter.label")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_TEAMS}>{t("usage.userAgentActivity.teamFilter.allTeams")}</SelectItem>
+                {teams.map((team) => (
+                  <SelectItem key={team.team_id} value={team.team_id}>
+                    {team.team_alias || team.team_id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <AdvancedDatePicker
             value={dateValue}
             onValueChange={handleDateChange}
@@ -824,6 +844,7 @@ const UsagePage: React.FC<UsagePageProps> = ({ teams, organizations, teamsLoadin
                 dateValue={dateValue}
                 selectedTags={selectedEntitiesFromParams(urlParams, "tag")}
                 onSelectedTagsChange={(tags) => void setUrlParams(entitySelectionPatch("tag", tags))}
+                teamId={urlParams.agent_team ?? undefined}
               />
             )}
           </div>

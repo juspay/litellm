@@ -204,12 +204,24 @@ async def _query_raw(prisma_client: "PrismaClient", sql_query: str, *params: obj
     return await query_raw_rows(prisma_client.db, sql_query, *params)
 
 
-def _provider_filter(custom_llm_provider: str | None, params: list[str]) -> str:
-    """The AND clause matching one custom_llm_provider, appending its placeholder value to params."""
-    if custom_llm_provider is None:
-        return ""
-    params.append(custom_llm_provider)
-    return f" AND dts.custom_llm_provider = ${len(params)}"
+def _provider_and_team_filters(
+    custom_llm_provider: str | None,
+    team_id: str | None,
+    bound_before: int,
+) -> tuple[str, tuple[str, ...]]:
+    """The provider and team AND clauses, plus their param values in placeholder order.
+
+    Placeholders are numbered one after bound_before, the number of params the caller binds first.
+    """
+    filters: Final = (
+        ("dts.custom_llm_provider", custom_llm_provider),
+        ("vt.team_id", team_id),
+    )
+    bound: Final = tuple((column, value) for column, value in filters if value is not None)
+    clauses: Final = "".join(
+        f" AND {column} = ${bound_before + position}" for position, (column, _) in enumerate(bound, start=1)
+    )
+    return clauses, tuple(value for _, value in bound)
 
 
 def _date_range(
@@ -310,6 +322,10 @@ async def get_daily_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -337,11 +353,9 @@ async def get_daily_active_users(
         start_date_str, end_date_str = _date_range(start_date, end_date, MAX_DAYS)
 
         # Build SQL query with optional tag filter(s)
-        params: Final = [start_date_str, end_date_str]
-        where_clause = (
-            "WHERE dts.date >= $1 AND dts.date < $2 AND vt.user_id IS NOT NULL"
-            + _provider_filter(custom_llm_provider, params)
-        )
+        provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, team_id, 2)
+        params: Final = [start_date_str, end_date_str, *provider_params]
+        where_clause = "WHERE dts.date >= $1 AND dts.date < $2 AND vt.user_id IS NOT NULL" + provider_clause
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -406,6 +420,10 @@ async def get_weekly_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -446,11 +464,9 @@ async def get_weekly_active_users(
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        params: Final = [start_date, end_date]
-        where_clause = (
-            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
-            + _provider_filter(custom_llm_provider, params)
-        )
+        provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, team_id, 2)
+        params: Final = [start_date, end_date, *provider_params]
+        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL" + provider_clause
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -538,6 +554,10 @@ async def get_monthly_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -570,11 +590,9 @@ async def get_monthly_active_users(
         start_date: Final = start_dt.strftime("%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        params: Final = [start_date, end_date]
-        where_clause = (
-            "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL"
-            + _provider_filter(custom_llm_provider, params)
-        )
+        provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, team_id, 2)
+        params: Final = [start_date, end_date, *provider_params]
+        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2 AND vt.user_id IS NOT NULL" + provider_clause
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -658,6 +676,10 @@ async def get_tag_summary(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
@@ -686,11 +708,9 @@ async def get_tag_summary(
         datetime.strptime(end_date, "%Y-%m-%d")
 
         # Build SQL query with optional tag filter(s)
-        params: Final = [start_date, end_date]
-        where_clause = (
-            "WHERE dts.date >= $1 AND dts.date <= $2"
-            + _provider_filter(custom_llm_provider, params)
-        )
+        provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, team_id, 2)
+        params: Final = [start_date, end_date, *provider_params]
+        where_clause = "WHERE dts.date >= $1 AND dts.date <= $2" + provider_clause
 
         # Handle multiple tag filters (takes precedence over single tag filter)
         if tag_filters and len(tag_filters) > 0:
@@ -956,6 +976,10 @@ async def get_user_leaderboard(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
 ) -> LeaderboardResponse:
     """
     Get every user who made requests in the window, most requests first.
@@ -973,11 +997,11 @@ async def get_user_leaderboard(
 
     try:
         start_date_str, end_date_str = _date_range(start_date, end_date, LEADERBOARD_DAYS)
-        params: Final = [start_date_str, end_date_str]
-        where_clause: Final = (
-            "WHERE dts.date >= $1 AND dts.date < $2 AND dts.api_key IS NOT NULL"
-            + _provider_filter(custom_llm_provider, params)
-        )
+        # The spend query stays team-blind because the team narrows the key→user lookup below, which
+        # avoids joining VerificationToken into a per-key rollup.
+        provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, None, 2)
+        params: Final = [start_date_str, end_date_str, *provider_params]
+        where_clause: Final = "WHERE dts.date >= $1 AND dts.date < $2 AND dts.api_key IS NOT NULL" + provider_clause
 
         sql_query: Final = f"""
         SELECT
@@ -993,7 +1017,7 @@ async def get_user_leaderboard(
             return LeaderboardResponse(results=[], total_count=0)
 
         api_key_records: Final = await _typed_table(VerificationTokenRepository(prisma_client)).find_many(
-            where={"token": {"in": api_keys}}
+            where={"token": {"in": api_keys}, "team_id": team_id} if team_id is not None else {"token": {"in": api_keys}}
         )
         api_key_to_user_id: Final = {
             record.token: record.user_id for record in api_key_records if record.token and record.user_id
@@ -1036,11 +1060,12 @@ def _user_activity_params(
     end_date: str | None,
     default_days: int,
     custom_llm_provider: str | None,
+    team_id: str | None,
 ) -> tuple[str, tuple[str, ...]]:
     start_date_str, end_date_str = _date_range(start_date, end_date, default_days)
-    params: Final = [start_date_str, end_date_str]
-    where_clause: Final = _USER_ACTIVITY_WHERE + _provider_filter(custom_llm_provider, params)
-    return where_clause, tuple(params)
+    provider_clause, provider_params = _provider_and_team_filters(custom_llm_provider, team_id, 2)
+    where_clause: Final = _USER_ACTIVITY_WHERE + provider_clause
+    return where_clause, (start_date_str, end_date_str, *provider_params)
 
 
 async def _user_activity_results(
@@ -1079,6 +1104,10 @@ async def get_user_count_daily_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
 ) -> UserActiveUsersResponse:
     """
     Distinct users per day, across every user agent tag.
@@ -1095,7 +1124,7 @@ async def get_user_count_daily_active_users(
         )
 
     try:
-        where_clause, params = _user_activity_params(start_date, end_date, MAX_DAYS, custom_llm_provider)
+        where_clause, params = _user_activity_params(start_date, end_date, MAX_DAYS, custom_llm_provider, team_id)
         sql_query: Final = f"""
         SELECT
             dts.date,
@@ -1131,6 +1160,10 @@ async def get_user_count_weekly_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
 ) -> UserActiveUsersResponse:
     """Distinct users per week for the last {MAX_WEEKS} weeks, across every user agent tag."""
     from litellm.proxy.proxy_server import prisma_client
@@ -1142,7 +1175,7 @@ async def get_user_count_weekly_active_users(
         )
 
     try:
-        where_clause, params = _user_activity_params(None, None, MAX_WEEKS * 7 - 1, custom_llm_provider)
+        where_clause, params = _user_activity_params(None, None, MAX_WEEKS * 7 - 1, custom_llm_provider, team_id)
         end_date: Final = params[1]
         sql_query: Final = f"""
         WITH weekly_data AS (
@@ -1190,6 +1223,10 @@ async def get_user_count_monthly_active_users(
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
     ] = None,
+    team_id: Annotated[
+        str | None,
+        Query(description="Filter by team ID (optional)"),
+    ] = None,
 ) -> UserActiveUsersResponse:
     """Distinct users per month for the last N months, across every user agent tag."""
     from litellm.proxy.proxy_server import prisma_client
@@ -1201,7 +1238,7 @@ async def get_user_count_monthly_active_users(
         )
 
     try:
-        where_clause, params = _user_activity_params(None, None, months * 30 - 1, custom_llm_provider)
+        where_clause, params = _user_activity_params(None, None, months * 30 - 1, custom_llm_provider, team_id)
         end_date: Final = params[1]
         sql_query: Final = f"""
         WITH monthly_data AS (
