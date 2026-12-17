@@ -57,10 +57,12 @@ from litellm.proxy._types import (
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
+from litellm.litellm_core_utils.sensitive_data_masker import SensitiveDataMasker
 from litellm.proxy.common_utils.http_parsing_utils import (
     _read_request_body,
     _safe_get_request_headers,
 )
+from litellm.proxy.common_utils.openai_endpoint_utils import sanitize_url_credentials
 from litellm.proxy.litellm_pre_call_utils import LiteLLMProxyRequestSetup
 from litellm.proxy.utils import normalize_route_for_root_path
 from litellm.repositories.team_repository import TeamRepository
@@ -79,6 +81,8 @@ from .success_handler import PassThroughEndpointLogging
 router = APIRouter()
 
 pass_through_endpoint_logging = PassThroughEndpointLogging()
+
+SENSITIVE_DATA_MASKER = SensitiveDataMasker()
 
 # Global registry to track registered pass-through routes and prevent memory leaks
 _registered_pass_through_routes: Dict[str, Dict[str, Union[str, bool, List[str], Dict[str, Any]]]] = {}
@@ -874,9 +878,9 @@ async def pass_through_request(
             _parsed_body = await _read_request_body(request)
         verbose_proxy_logger.debug(
             "Pass through endpoint sending request to \nURL %s\nheaders: %s\nbody: %s\n",
-            url,
-            headers,
-            _parsed_body,
+            sanitize_url_credentials(str(url)),
+            SENSITIVE_DATA_MASKER.mask_dict(headers) if isinstance(headers, dict) else headers,
+            SENSITIVE_DATA_MASKER.mask_dict(_parsed_body) if isinstance(_parsed_body, dict) else _parsed_body,
         )
 
         ### COLLECT GUARDRAILS FOR PASSTHROUGH ENDPOINT ###

@@ -164,7 +164,7 @@ async def get_credential_by_name(
                         unmasked_length=4,
                         number_of_asterisks=4,
                     ),
-                    credential_info=credential.credential_info,
+                    credential_info=_get_masked_values(credential.credential_info or {}),
                 )
                 return masked_credential
         raise HTTPException(

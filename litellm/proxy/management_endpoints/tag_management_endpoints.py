@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import UserAPIKeyAuth, user_api_key_has_admin_view
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.common_daily_activity import (
@@ -244,7 +245,7 @@ async def new_tag(
         }
     except Exception as e:
         verbose_proxy_logger.exception(f"Error creating tag: {truncate_error_str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 async def _add_tag_to_deployment(deployment: "Deployment", tag: str):
@@ -285,7 +286,7 @@ async def _add_tag_to_deployment(deployment: "Deployment", tag: str):
         )
     except Exception as e:
         verbose_proxy_logger.exception(f"Error adding tag to deployment: {truncate_error_str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -374,7 +375,7 @@ async def update_tag(
         }
     except Exception as e:
         verbose_proxy_logger.exception(f"Error updating tag: {truncate_error_str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -439,7 +440,7 @@ async def info_tag(
 
         return requested_tags
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _validate_tag_list_date_range(start_date: Optional[str], end_date: Optional[str]) -> None:
@@ -574,7 +575,7 @@ async def list_tags(
 
         return list_of_tags + dynamic_tag_config
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -608,7 +609,7 @@ async def delete_tag(
 
         return {"message": f"Tag {data.name} deleted successfully"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(

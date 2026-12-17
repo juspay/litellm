@@ -5,7 +5,7 @@ serve proxy-wide or cross-team aggregates to non-admin callers, regardless
 of how the route gates were configured.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -126,6 +126,38 @@ async def test_dau_handler_rejects_non_admin_before_query():
                 tag_filter=None,
                 tag_filters=None,
                 custom_llm_provider=None,
+                user_api_key_dict=_viewer_auth(LitellmUserRoles.INTERNAL_USER),
+            )
+    assert exc_info.value.status_code == 403
+    assert queries == []
+
+
+@pytest.mark.asyncio
+async def test_leaderboard_handler_rejects_non_admin_before_query():
+    """The leaderboard guard was dead code (indented after the DB-connected
+    raise), so /user/analytics/leaderboard served the full user directory to
+    non-admin callers. It must 403 before any DB query runs."""
+    from litellm.proxy.management_endpoints import user_agent_analytics_endpoints as uaa
+
+    queries = []
+
+    async def fail_query(*args, **kwargs):
+        queries.append(args)
+        return []
+
+    mock_prisma = MagicMock()
+    mock_prisma.db.query_raw = fail_query
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", mock_prisma),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", None),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await uaa.get_user_leaderboard(
+                start_date="2026-12-01",
+                end_date="2026-12-02",
+                custom_llm_provider=None,
+                team_id=None,
                 user_api_key_dict=_viewer_auth(LitellmUserRoles.INTERNAL_USER),
             )
     assert exc_info.value.status_code == 403

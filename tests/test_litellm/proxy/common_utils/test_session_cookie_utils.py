@@ -29,7 +29,9 @@ def test_session_cookie_not_secure_over_plain_http_request() -> None:
 
     from litellm.proxy.common_utils.session_cookie_utils import set_ui_session_cookie
 
-    request = Request(scope={"type": "http", "scheme": "http", "method": "GET", "path": "/login", "headers": [], "query_string": b""})
+    request = Request(
+        scope={"type": "http", "scheme": "http", "method": "GET", "path": "/login", "headers": [], "query_string": b""}
+    )
     response = Response()
     set_ui_session_cookie(response, "jwt-value", request=request)
     header = _set_cookie_header(response)
@@ -48,9 +50,7 @@ def test_session_cookie_httponly_opt_in(monkeypatch) -> None:
 def test_session_cookie_custom_duration(monkeypatch) -> None:
     from litellm.proxy.common_utils.session_cookie_utils import set_ui_session_cookie
 
-    monkeypatch.setattr(
-        "litellm.proxy.common_utils.session_cookie_utils.LITELLM_UI_SESSION_DURATION", "30m"
-    )
+    monkeypatch.setattr("litellm.proxy.common_utils.session_cookie_utils.LITELLM_UI_SESSION_DURATION", "30m")
     response = Response()
     set_ui_session_cookie(response, "jwt-value")
     assert "Max-Age=1800" in _set_cookie_header(response)
@@ -112,11 +112,20 @@ def test_ui_session_jwt_require_exp_rejects_missing_expiry() -> None:
     import litellm.proxy.common_utils.session_cookie_utils as scu
 
     payload = dict(UI_PAYLOAD)
-    token = pyjwt.encode(
-        payload, scu._ui_session_signing_key(MASTER_KEY), algorithm="HS256"
-    )
+    token = pyjwt.encode(payload, scu._ui_session_signing_key(MASTER_KEY), algorithm="HS256")
     with pytest.raises(pyjwt.MissingRequiredClaimError):
         decode_ui_session_jwt(token, MASTER_KEY, require_exp=True)
+
+
+def test_ui_session_jwt_missing_expiry_rejected_by_default() -> None:
+    from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt
+
+    import litellm.proxy.common_utils.session_cookie_utils as scu
+
+    payload = dict(UI_PAYLOAD)
+    token = pyjwt.encode(payload, scu._ui_session_signing_key(MASTER_KEY), algorithm="HS256")
+    with pytest.raises(pyjwt.MissingRequiredClaimError):
+        decode_ui_session_jwt(token, MASTER_KEY)
 
 
 def test_ui_session_jwt_encode_adds_exp_when_missing() -> None:

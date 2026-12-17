@@ -373,13 +373,16 @@ def _get_bearer_token(
     elif api_key.startswith("AWS4-HMAC-SHA256"):
         # Handle AWS Signature V4 format from LangChain
         # Format: AWS4-HMAC-SHA256 Credential=Bearer sk-12345/date/region/service/aws4_request, SignedHeaders=..., Signature=...
-        # Extract the Bearer token from the Credential field
-        match = re.search(r"Credential=Bearer\s+([^/\s,]+)", api_key)
+        # Extract the Bearer token from the Credential field. The token must be
+        # followed by the SigV4 scope suffix (/date/region/service/aws4_request):
+        # a bare Credential= value without the scope is not a SigV4 credential
+        # and is rejected so a crafted header cannot smuggle an arbitrary
+        # substring in as the api_key.
+        match = re.search(r"Credential=Bearer\s+([^/\s,]+)/[0-9]{8}/[^/\s,]+/[^/\s,]+/aws4_request", api_key)
         if match:
             api_key = match.group(1)
         else:
-            # If no Bearer token found in Credential, try to extract just the credential value
-            match = re.search(r"Credential=([^/\s,]+)", api_key)
+            match = re.search(r"Credential=([^/\s,]+)/[0-9]{8}/[^/\s,]+/[^/\s,]+/aws4_request", api_key)
             if match:
                 api_key = match.group(1)
             else:

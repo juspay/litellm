@@ -80,18 +80,14 @@ def test_nfkc_homoglyph_rejected_at_compile():
     [
         # Literal dunder attribute access.
         "def apply_guardrail(i, r, t):\n    return str.__class__\n",
-        "def apply_guardrail(i, r, t):\n"
-        "    return ().__class__.__bases__[0].__subclasses__()\n",
+        "def apply_guardrail(i, r, t):\n    return ().__class__.__bases__[0].__subclasses__()\n",
         # gi_code — on the transformer's restricted-names list.
-        "def apply_guardrail(i, r, t):\n"
-        "    def g():\n        yield 1\n"
-        "    return g().gi_code\n",
+        "def apply_guardrail(i, r, t):\n    def g():\n        yield 1\n    return g().gi_code\n",
         # Import forms.
         "import os\ndef apply_guardrail(i, r, t):\n    return allow()\n",
-        "from subprocess import call\n"
-        "def apply_guardrail(i, r, t):\n    return allow()\n",
+        "from subprocess import call\ndef apply_guardrail(i, r, t):\n    return allow()\n",
         # __import__ is rejected as an underscore-prefixed name.
-        "def apply_guardrail(i, r, t):\n" '    return __import__("os")\n',
+        'def apply_guardrail(i, r, t):\n    return __import__("os")\n',
     ],
 )
 def test_compile_time_rejections(snippet: str):
@@ -103,8 +99,7 @@ def test_compile_time_rejections(snippet: str):
     "snippet",
     [
         # getattr is not in the sandbox builtins — NameError at call time.
-        "def apply_guardrail(i, r, t):\n"
-        '    return getattr(str, "_"+"_class_"+"_")\n',
+        'def apply_guardrail(i, r, t):\n    return getattr(str, "_"+"_class_"+"_")\n',
         # setattr is guarded_setattr + full_write_guard — setting any attribute
         # on a user-defined object raises TypeError, whether the name is a
         # dunder or not.
@@ -142,10 +137,7 @@ def test_documented_ssn_example_compiles_and_runs():
 
 @pytest.mark.asyncio
 async def test_async_guardrail_compiles_and_runs():
-    code = (
-        "async def apply_guardrail(inputs, request_data, input_type):\n"
-        "    return allow()\n"
-    )
+    code = "async def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"
     guardrail = _compile(code)
     from litellm.types.utils import GenericGuardrailAPIInputs
 
@@ -159,10 +151,7 @@ async def test_async_guardrail_compiles_and_runs():
 
 @pytest.mark.asyncio
 async def test_custom_code_pre_call_block_uses_passthrough():
-    code = (
-        "def apply_guardrail(inputs, request_data, input_type):\n"
-        '    return block("blocked by test")\n'
-    )
+    code = 'def apply_guardrail(inputs, request_data, input_type):\n    return block("blocked by test")\n'
     guardrail = _compile(code)
 
     with pytest.raises(ModifyResponseException) as exc_info:
@@ -179,10 +168,7 @@ async def test_custom_code_pre_call_block_uses_passthrough():
 
 @pytest.mark.asyncio
 async def test_custom_code_post_call_block_raises_http_400():
-    code = (
-        "def apply_guardrail(inputs, request_data, input_type):\n"
-        '    return block("blocked by test")\n'
-    )
+    code = 'def apply_guardrail(inputs, request_data, input_type):\n    return block("blocked by test")\n'
     guardrail = _compile(code)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -201,10 +187,7 @@ async def test_custom_code_post_call_block_raises_http_400():
 
 
 def test_typical_sync_guardrail_still_works():
-    code = (
-        "def apply_guardrail(inputs, request_data, input_type):\n"
-        "    return allow()\n"
-    )
+    code = "def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"
     guardrail = _compile(code)
     assert guardrail._compiled_function is not None
 
@@ -334,19 +317,28 @@ async def test_http_request_blocks_public_host_resolving_to_private_ip(monkeypat
 
 @pytest.mark.asyncio
 async def test_http_request_allowlisted_internal_host_passes(monkeypatch):
-    """An admin allowlisted internal host bypasses SSRF validation (the
-    allowlist is the explicit trust mechanism for internal services)."""
+    """An admin allowlisted internal host skips the blocked-range check (the
+    allowlist is the explicit trust mechanism for internal services) but is
+    still pinned to its resolved address, so DNS rebinding cannot swap the
+    destination after the allowlist check."""
+    import socket as _socket
+
     from litellm.proxy.guardrails.guardrail_hooks.custom_code import primitives
 
     monkeypatch.setenv("CUSTOM_CODE_HTTP_ALLOWED_HOSTS", "moderation.internal")
 
-    def _must_not_resolve(url, *args, **kwargs):
-        raise AssertionError("allowlisted hosts must not go through DNS SSRF validation")
+    def _must_not_validate(url, *args, **kwargs):
+        raise AssertionError("allowlisted hosts must not go through blocked-range SSRF validation")
 
     monkeypatch.setattr(
         "litellm.litellm_core_utils.url_utils.validate_url",
-        _must_not_resolve,
+        _must_not_validate,
     )
+
+    def _fake_getaddrinfo(host, port, *args, **kwargs):
+        return [(_socket.AF_INET, _socket.SOCK_STREAM, _socket.IPPROTO_TCP, "", ("10.9.8.7", port))]
+
+    monkeypatch.setattr(_socket, "getaddrinfo", _fake_getaddrinfo)
 
     class _FakeRawClient:
         def build_request(self, **kwargs):

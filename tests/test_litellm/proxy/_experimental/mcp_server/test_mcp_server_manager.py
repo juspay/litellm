@@ -1100,16 +1100,14 @@ class TestMCPServerManager:
         assert captured_extra_headers == {"Authorization": "Bearer upstream-oauth-bearer"}
 
     @pytest.mark.asyncio
-    async def test_call_regular_mcp_tool_passthrough_forwards_authorization_for_anonymous_admission(
+    async def test_call_regular_mcp_tool_passthrough_strips_anonymous_bearer_without_delegate_opt_in(
         self,
     ):
-        """OAuth pass-through cold-start return (RFC 9728): the caller's only
-        credential is the upstream bearer in Authorization, and LiteLLM admission
-        is anonymous (no api_key on user_api_key_auth). Authorization must be
-        forwarded so the delegated flow can complete."""
-        from litellm.proxy._types import UserAPIKeyAuth
-
-        manager = MCPServerManager()
+        """OAuth pass-through cold-start (RFC 9728) forwards the anonymous caller's
+        Authorization only when the server opted in via delegate_auth_to_upstream.
+        Without the opt-in the bearer is stripped: the proxy cannot distinguish an
+        upstream OAuth token from a LiteLLM virtual key from its inputs alone, so
+        it fails closed rather than forward proxy key material upstream."""
         server = MCPServer(
             server_id="server-passthrough-call-anon",
             name="passthrough-server",
@@ -1118,6 +1116,37 @@ class TestMCPServerManager:
             auth_type=MCPAuth.none,
             extra_headers=["Authorization"],
             oauth_passthrough=True,
+        )
+
+        assert (
+            _should_strip_caller_authorization(
+                mcp_server=server,
+                raw_headers={"authorization": "Bearer sk-litellm-virtual-key"},
+                user_api_key_auth=None,
+            )
+            is True
+        )
+
+    @pytest.mark.asyncio
+    async def test_call_regular_mcp_tool_passthrough_forwards_anonymous_bearer_with_delegate_opt_in(
+        self,
+    ):
+        """With delegate_auth_to_upstream=true the anonymous caller's only
+        credential is the upstream bearer in Authorization, and LiteLLM admission
+        is anonymous (no api_key on user_api_key_auth). Authorization must be
+        forwarded so the delegated flow can complete."""
+        from litellm.proxy._types import UserAPIKeyAuth
+
+        manager = MCPServerManager()
+        server = MCPServer(
+            server_id="server-passthrough-call-anon-delegated",
+            name="passthrough-server",
+            url="https://example.com",
+            transport=MCPTransport.http,
+            auth_type=MCPAuth.none,
+            extra_headers=["Authorization"],
+            oauth_passthrough=True,
+            delegate_auth_to_upstream=True,
         )
 
         mock_client = AsyncMock()
@@ -6028,7 +6057,6 @@ class TestResolveMcpStdioCommand:
         assert "python" in pinned
 
     def test_world_writable_ancestor_directory_rejected(self, tmp_path) -> None:
-        import stat
 
         from litellm.proxy._experimental.mcp_server.mcp_server_manager import _resolve_mcp_stdio_command
 

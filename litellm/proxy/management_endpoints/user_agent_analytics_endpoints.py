@@ -959,9 +959,9 @@ async def get_user_leaderboard(
             detail="Database not connected",
         )
 
-        await _assert_caller_can_view_analytics(
+    await _assert_caller_can_view_analytics(
         user_api_key_dict=user_api_key_dict,
-        team_id=None,
+        team_id=team_id,
     )
     try:
         # Calculate date range

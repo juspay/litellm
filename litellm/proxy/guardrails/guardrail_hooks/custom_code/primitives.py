@@ -455,18 +455,31 @@ _HTTP_MAX_REDIRECTS = 10
 
 def _http_host_is_allowed(url: str) -> bool:
     """True when CUSTOM_CODE_HTTP_ALLOWED_HOSTS is unset (SSRF-validated
-    egress) or the URL's host is listed in it. Exact host match only — no
-    wildcards."""
+    egress) or the URL's host is listed in it. Entries are ``hostname``
+    (any port) or ``hostname:port``; the comparison is on the URL's
+    hostname and effective port, never the raw netloc, so a non-default
+    port does not silently break allowlist matching. Exact match only —
+    no wildcards."""
     raw = os.getenv(_CUSTOM_CODE_HTTP_ALLOWED_HOSTS_ENV, "")
     if not raw:
         return True
     allowed = {host.strip().lower() for host in raw.split(",") if host.strip()}
     if not allowed:
         return True
-    host = get_url_domain(url)
-    if host is None:
+    try:
+        parsed = urlparse(url)
+    except Exception:
         return False
-    return host.lower() in allowed
+    hostname = parsed.hostname
+    if not hostname:
+        return False
+    hostname = hostname.lower()
+    port = parsed.port
+    if port is None:
+        scheme = (parsed.scheme or "").lower()
+        port = 443 if scheme == "https" else 80
+    host_repr = f"[{hostname}]" if ":" in hostname else hostname
+    return host_repr in allowed or f"{host_repr}:{port}" in allowed
 
 
 def _http_allowlist_is_configured() -> bool:
@@ -474,13 +487,56 @@ def _http_allowlist_is_configured() -> bool:
     return bool(raw.strip())
 
 
+def _pin_allowlisted_host(url: str) -> Optional[str]:
+    """Pin an allowlisted destination to its resolved address so DNS
+    rebinding cannot swap it after the allowlist check.
+
+    Allowlisted hosts skip the blocked-range check by design (they are
+    admin-trusted to receive guardrail traffic, including private-range
+    destinations), but they must not skip pinning: without it, an attacker
+    who controls DNS for an allowlisted hostname could rebind it to an
+    internal address after the check. For https with TLS verification
+    enabled, the certificate binds the connection to the hostname, so the
+    original URL is safe to return; for plain http the URL is rewritten to
+    the resolved IP, matching validate_url's behavior.
+    """
+    import socket as _socket
+    from urllib.parse import urlunparse, urlparse as _urlparse
+
+    import litellm
+
+    parsed = _urlparse(url)
+    hostname = parsed.hostname
+    if not hostname:
+        return None
+    if parsed.scheme == "https" and getattr(litellm, "ssl_verify", True) is not False:
+        return url
+    port = parsed.port
+    try:
+        addrinfo = _socket.getaddrinfo(hostname, port or 80, proto=_socket.IPPROTO_TCP)
+    except _socket.gaierror as e:
+        verbose_proxy_logger.warning(f"Custom code http_request DNS resolution failed for allowlisted host: {e}")
+        return None
+    if not addrinfo:
+        return None
+    resolved_ip = addrinfo[0][4][0]
+    ip_host = f"[{resolved_ip}]" if ":" in resolved_ip else resolved_ip
+    new_netloc = f"{ip_host}:{port}" if port is not None else ip_host
+    return urlunparse((parsed.scheme, new_netloc, parsed.path, parsed.params, parsed.query, ""))
+
+
 def _validate_http_destination(url: str) -> Optional[str]:
     """SSRF-validate a guardrail HTTP destination, honoring the admin
     allowlist. Returns the URL to connect to (rewritten to a validated IP for
     plain HTTP so DNS rebinding cannot swap the destination after the check),
-    or None when the destination must be refused."""
+    or None when the destination must be refused.
+
+    Allowlisted hosts skip the blocked-range check but are still pinned to
+    their resolved address, so an allowlist hit can never bypass pinning
+    entirely.
+    """
     if _http_allowlist_is_configured() and _http_host_is_allowed(url):
-        return url
+        return _pin_allowlisted_host(url)
     from litellm.litellm_core_utils.url_utils import SSRFError, validate_url
 
     try:
