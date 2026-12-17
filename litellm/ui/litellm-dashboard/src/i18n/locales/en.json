@@ -16801,7 +16801,8 @@
           "requests": "Requests"
         },
         "search": "Search by email or user ID",
-        "noMatches": "No users match that search"
+        "noMatches": "No users match that search",
+        "activeUsers": "Active users in range"
       }
     },
     "customerSelect": {

@@ -110,7 +110,7 @@ describe("UserAgentActivity", () => {
     mockTagDauCall.mockResolvedValue(mockDauData);
     mockTagWauCall.mockResolvedValue(mockWauData);
     mockTagMauCall.mockResolvedValue(mockMauData);
-    mockLeaderboardCall.mockResolvedValue({ results: [] });
+    mockLeaderboardCall.mockResolvedValue({ results: [], total_count: 0 });
     mockPerUserAnalyticsCall.mockResolvedValue({
       results: [],
       total_count: 0,
@@ -377,6 +377,7 @@ describe("UserAgentActivity", () => {
         { user_id: "user-1", user_email: "one@example.com", request_count: 4000 },
         { user_id: "user-2", user_email: null, request_count: 900 },
       ],
+      total_count: 2,
     });
 
     render(<UserAgentActivity {...defaultProps} />);
@@ -514,5 +515,42 @@ describe("UserAgentActivity", () => {
     await user.click(await screen.findByRole("option", { name: "Last 3 months" }));
 
     await waitFor(() => expect(mockTagMauCall).toHaveBeenCalledWith("test-token", 3, expect.anything()));
+  });
+
+  it("reports the active user count from the leaderboard total, not the rows on screen", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: Array.from({ length: 25 }, (_, index) => ({
+        user_id: `user-${index + 1}`,
+        user_email: `user-${index + 1}@example.com`,
+        request_count: 10,
+      })),
+      total_count: 1370,
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+    // 1370 users active, abbreviated, with the exact count kept for the hover title.
+    expect(screen.getByText("1K")).toHaveAttribute("title", "1370");
+  });
+
+  it("keeps reporting the range total when a search narrows the visible users", async () => {
+    mockLeaderboardCall.mockResolvedValue({
+      results: [
+        { user_id: "user-1", user_email: "one@example.com", request_count: 30 },
+        { user_id: "user-2", user_email: "two@example.com", request_count: 20 },
+      ],
+      total_count: 2,
+    });
+
+    render(<UserAgentActivity {...defaultProps} />);
+
+    await screen.findByText("one@example.com");
+    fireEvent.change(screen.getByRole("textbox", { name: "Search by email or user ID" }), {
+      target: { value: "two@" },
+    });
+
+    // The stat describes the date range, so filtering the table must not shrink it.
+    expect(screen.getByTitle("2")).toHaveTextContent("2");
   });
 });

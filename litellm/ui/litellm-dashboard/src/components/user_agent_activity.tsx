@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { DataTablePagination } from "@/components/shared/DataTable";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BarChart, STACKED_USAGE_PALETTE } from "@/components/shared/charts";
-import { ChartSkeleton, Panel, Segmented } from "@/app/(dashboard)/usage/_components/components/overview/Primitives";
+import { ChartSkeleton, Panel, Segmented, Stat } from "@/app/(dashboard)/usage/_components/components/overview/Primitives";
 import { userAgentSummaryCall, tagDauCall, tagWauCall, tagMauCall, tagDistinctCall, leaderboardCall } from "./networking";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, NUMERIC_CELL_CLASS } from "@/components/ui/table";
 import PerUserUsage from "./per_user_usage";
@@ -693,6 +693,14 @@ const UserAgentActivity: React.FC<UserAgentActivityProps> = ({
         icon={Users}
         title={t("usage.userAgentActivity.leaderboard.title")}
         subtitle={t("usage.userAgentActivity.leaderboard.subtitle")}
+        action={
+          <Stat
+            label={t("usage.userAgentActivity.leaderboard.activeUsers")}
+            value={formatAbbreviatedNumber(leaderboardData.total_count)}
+            pending={leaderboardLoading}
+            exact={String(leaderboardData.total_count)}
+          />
+        }
       >
         <LeaderboardTable users={leaderboardData.results} loading={leaderboardLoading} />
       </Panel>

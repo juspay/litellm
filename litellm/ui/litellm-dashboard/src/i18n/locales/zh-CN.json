@@ -16801,7 +16801,8 @@
           "requests": "请求数"
         },
         "search": "按邮箱或用户 ID 搜索",
-        "noMatches": "没有匹配该搜索的用户"
+        "noMatches": "没有匹配该搜索的用户",
+        "activeUsers": "该时间段活跃用户数"
       }
     },
     "customerSelect": {
