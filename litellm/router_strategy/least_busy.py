@@ -22,6 +22,7 @@ from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.attempt_settlement import current_attempt_id, release_in_background, released
 from litellm.litellm_core_utils.batch_utils import is_batch_retrieve_call_type
 from litellm.redis.stores.router_usage import ROUTER_USAGE_TARGET
+from litellm.router_strategy.observed_load import ObservedLoadSync, ValueCache, observed_load_key, store_failures
 from litellm.router_strategy.sticky_metrics import (
     Snapshot,
     record_decision,
@@ -30,6 +31,7 @@ from litellm.router_strategy.sticky_metrics import (
 )
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
+    backend_api_base,
     deployment_weights,
     load_key,
     overloaded,
@@ -151,6 +153,27 @@ def _deployment_ref(kwargs: Mapping[str, object]) -> tuple[str, str] | None:
 
 SHARED_LOAD_SCOPE: Final = "sticky_lb_weighted_load"
 _LOAD_KEY_MEMO: Final[TypeAdapter[tuple[str] | None]] = TypeAdapter(tuple[str] | None)
+
+
+_OBSERVED_COUNTS: Final[TypeAdapter[tuple[int | None, ...]]] = TypeAdapter(tuple[int | None, ...])
+
+
+def _observed_in(cache: ValueCache, keys: Sequence[str]) -> tuple[int | None, ...]:
+    return _OBSERVED_COUNTS.validate_python(tuple(cache.get_cache(key) for key in keys))
+
+
+def _prefer_observed(in_flight: tuple[int, ...], observed: tuple[int | None, ...]) -> tuple[int, ...]:
+    """The backend's own scraped load where it is fresh, else this proxy's in-flight count."""
+    return tuple(count if seen is None else seen for count, seen in zip(in_flight, observed, strict=True))
+
+
+def _scrapeable(
+    healthy_deployments: Sequence[Mapping[str, object]], members: tuple[str, ...]
+) -> tuple[tuple[str, str], ...]:
+    """Backends with their own load key and an api_base, which a metrics endpoint can describe."""
+    bases: Final = (backend_api_base(deployment) for deployment in healthy_deployments)
+    pairs: Final = zip(members, bases, strict=True)
+    return tuple((member, base) for member, base in pairs if base is not None and not member.startswith("deployment:"))
 
 
 def _load_key_memo_key(deployment_id: str) -> str:
@@ -356,8 +379,10 @@ class LeastBusyLoggingHandler(CustomLogger):
         reservation_store: _ReservationStore | None = None,
         stickiness: StickyPolicy | None = None,
         choose: Callable[[tuple[int, ...]], int] = random.choice,
+        observed: ObservedLoadSync | None = None,
     ) -> None:
         self.router_cache = router_cache
+        self.observed: Final = observed
         self.stickiness: Final = stickiness
         self._choose: Final = choose
         self.router_cache_id = str(id(router_cache))
@@ -450,7 +475,39 @@ class LeastBusyLoggingHandler(CustomLogger):
         with _RESERVATIONS_LOCK:
             for deployment_id, member in zip(deployment_ids, members, strict=True):
                 _put(self._reservations, _load_key_memo_key(deployment_id), (member,), IN_FLIGHT_COUNT_TTL_SECONDS)
+        if self.observed is not None:
+            self.observed.register(_scrapeable(healthy_deployments, members))
         return tuple((SHARED_LOAD_SCOPE, member) for member in members)
+
+    def _read_observed(self, members: tuple[str, ...]) -> tuple[int | None, ...] | None:
+        if self.observed is None:
+            return None
+        keys: Final = [observed_load_key(member) for member in members]
+        redis_cache: Final = self.router_cache.redis_cache
+        try:
+            if redis_cache is not None:
+                return redis_cache.batch_get_counts(keys)
+            return _observed_in(self.router_cache.in_memory_cache, keys)
+        except (*store_failures(), ValidationError) as e:
+            verbose_router_logger.debug("observed load could not be read, using in-flight counts: %s", e)
+            return None
+
+    async def _async_read_observed(self, members: tuple[str, ...]) -> tuple[int | None, ...] | None:
+        redis_cache: Final = self.router_cache.redis_cache
+        if self.observed is None or redis_cache is None:
+            return self._read_observed(members)
+        try:
+            return await redis_cache.async_batch_get_counts([observed_load_key(member) for member in members])
+        except (*store_failures(), ValidationError) as e:
+            verbose_router_logger.debug("observed load could not be read, using in-flight counts: %s", e)
+            return None
+
+    def retire(self) -> None:
+        """Stop observed-load scraping and give its lease back when the selector is replaced."""
+        if self.observed is None:
+            return
+        with contextlib.suppress(RuntimeError):
+            _ = asyncio.get_running_loop().create_task(self.observed.stop())
 
     def _ref(self, kwargs: Mapping[str, object]) -> tuple[str, str] | None:
         ref: Final = _deployment_ref(kwargs)
@@ -470,14 +527,16 @@ class LeastBusyLoggingHandler(CustomLogger):
         reserve: bool,
         call_id: str | None,
         sticky_key: str | None = None,
+        observed: tuple[int | None, ...] | None = None,
     ) -> Mapping[str, object] | None:
         if not healthy_deployments:
             return None
         with _RESERVATIONS_LOCK:
             now: Final = self._clock()
-            counts: Final = (
+            in_flight: Final = (
                 self._this_workers_counts(keys) if shared is None else self._at_least_this_workers(keys, shared)
             )
+            counts: Final = in_flight if observed is None else _prefer_observed(in_flight, observed)
             live: Final = tuple(self._live_reservations(member, now) for member in members)
             loads: Final = tuple(count + len(r) for count, r in zip(counts, live, strict=True))
             index: Final = self._place(model_group, healthy_deployments, deployment_ids, loads, sticky_key)
@@ -584,6 +643,7 @@ class LeastBusyLoggingHandler(CustomLogger):
         counted: Final = self._counted(model_group, healthy_deployments, deployment_ids)
         members: Final = tuple(member for _, member in counted)
         keys: Final = tuple(_request_count_key(*ref) for ref in counted)
+        observed: Final = self._read_observed(members)
         redis_cache: Final = self.router_cache.redis_cache
         if redis_cache is not None:
             try:
@@ -603,9 +663,19 @@ class LeastBusyLoggingHandler(CustomLogger):
                     reserve,
                     call_id,
                     sticky_key,
+                    observed=observed,
                 )
         return self._select(
-            model_group, healthy_deployments, deployment_ids, members, keys, None, reserve, call_id, sticky_key
+            model_group,
+            healthy_deployments,
+            deployment_ids,
+            members,
+            keys,
+            None,
+            reserve,
+            call_id,
+            sticky_key,
+            observed=observed,
         )
 
     @with_service_target(ROUTER_USAGE_TARGET)
@@ -621,6 +691,9 @@ class LeastBusyLoggingHandler(CustomLogger):
         counted: Final = self._counted(model_group, healthy_deployments, deployment_ids)
         members: Final = tuple(member for _, member in counted)
         keys: Final = tuple(_request_count_key(*ref) for ref in counted)
+        observed: Final = await self._async_read_observed(members)
+        if self.observed is not None:
+            self.observed.ensure_running()
         redis_cache: Final = self.router_cache.redis_cache
         if redis_cache is not None:
             try:
@@ -640,9 +713,19 @@ class LeastBusyLoggingHandler(CustomLogger):
                     reserve,
                     call_id,
                     sticky_key,
+                    observed=observed,
                 )
         return self._select(
-            model_group, healthy_deployments, deployment_ids, members, keys, None, reserve, call_id, sticky_key
+            model_group,
+            healthy_deployments,
+            deployment_ids,
+            members,
+            keys,
+            None,
+            reserve,
+            call_id,
+            sticky_key,
+            observed=observed,
         )
 
     def _settle(self, kwargs: Mapping[str, object]) -> None:

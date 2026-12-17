@@ -102,6 +102,14 @@ def load_key(deployment: Mapping[str, object], deployment_id: str) -> str:
     return f"deployment:{deployment_id}"
 
 
+def backend_api_base(deployment: Mapping[str, object]) -> str | None:
+    try:
+        params: Final = _BACKEND_DEPLOYMENT.validate_python(deployment).get("litellm_params") or _BackendParams()
+    except ValidationError:
+        return None
+    return _key_part(params.get("api_base"))
+
+
 def _weight(deployment: Mapping[str, object]) -> float:
     try:
         model_info: Final = _WEIGHTED_DEPLOYMENT.validate_python(deployment).get("model_info") or _WeightedModelInfo()

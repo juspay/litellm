@@ -34,6 +34,13 @@ from litellm.router_strategy.lowest_tpm_rpm_v2 import (
     RoutableGroup,
     no_routable_group,
 )
+from litellm.router_strategy.observed_load import (
+    LocalLeaseStore,
+    ObservedLoadSettings,
+    ObservedLoadSync,
+    RedisLeaseStore,
+    fetch_metrics,
+)
 from litellm.router_strategy.sticky_routing import StickyPolicy, sticky_key, user_identity
 from litellm.types.router import RoutingGroup, RoutingStrategy
 
@@ -73,6 +80,14 @@ def normalize_strategy(strategy: object) -> str | None:
     return strategy if isinstance(strategy, str) else None
 
 
+def observed_load_sync(settings: ObservedLoadSettings, cache: "DualCache") -> ObservedLoadSync | None:
+    if not settings.observed_load_enabled:
+        return None
+    redis_cache: Final = cache.redis_cache
+    store: Final = RedisLeaseStore(redis_cache) if redis_cache is not None else LocalLeaseStore(cache.in_memory_cache)
+    return ObservedLoadSync(settings, store, fetch_metrics)
+
+
 def build_selector(
     strategy: str | None,
     args: Mapping[str, object],
@@ -87,13 +102,18 @@ def build_selector(
     match strategy:
         case "least-busy":
             return LeastBusyLoggingHandler(router_cache=cache, reservation_store=reservations)
-        case "sticky-least-busy" | "sticky-least-busy-redis" | "sticky-least-busy-weighted":
+        case "sticky-least-busy" | "sticky-least-busy-redis":
             return LeastBusyLoggingHandler(
                 router_cache=cache,
                 reservation_store=reservations,
-                stickiness=StickyPolicy.model_validate(
-                    {**routing_args, "weighted": strategy == "sticky-least-busy-weighted"}
-                ),
+                stickiness=StickyPolicy.model_validate({**routing_args, "weighted": False}),
+            )
+        case "sticky-least-busy-weighted":
+            return LeastBusyLoggingHandler(
+                router_cache=cache,
+                reservation_store=reservations,
+                stickiness=StickyPolicy.model_validate({**routing_args, "weighted": True}),
+                observed=observed_load_sync(ObservedLoadSettings.model_validate(routing_args), cache),
             )
         case "usage-based-routing":
             return LowestTPMLoggingHandler(router_cache=cache, routing_args=routing_args)
@@ -149,7 +169,7 @@ class StrategySelectors:
     def _unregister(self, selectors: Sequence[object]) -> None:
         live: Final = [selector for selector in selectors if selector is not None]
         for selector in live:
-            if isinstance(selector, BaseRoutingStrategy):
+            if isinstance(selector, BaseRoutingStrategy | LeastBusyLoggingHandler):
                 selector.retire()
         if live:
             self._host.callbacks.drop_callbacks(live)
