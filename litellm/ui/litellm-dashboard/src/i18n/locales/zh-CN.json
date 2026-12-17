@@ -2613,7 +2613,7 @@
         "fullAccess": "完整访问权限",
         "fullAccessHint": "可调用所有路由，包括 AI API、管理接口和只读接口",
         "aiApis": "AI API",
-        "aiApisHint": "仅可调用 AI API 路由，如 chat/completions、embeddings 等",
+        "aiApisHint": "可调用 AI API 路由，如 chat/completions、embeddings 等，并可通过 /v1/models 和 /v1/model/info 查看模型",
         "management": "管理",
         "managementHint": "仅可调用用户、团队和密钥管理等管理路由",
         "placeholder": "选择密钥类型"
@@ -3053,7 +3053,7 @@
     "keyTypes": {
       "llmApi": {
         "label": "AI API",
-        "hint": "仅可调用 AI API 路由，如 chat/completions、embeddings 等"
+        "hint": "可调用 AI API 路由，如 chat/completions、embeddings 等，并可通过 /v1/models 和 /v1/model/info 查看模型"
       },
       "management": {
         "label": "管理",

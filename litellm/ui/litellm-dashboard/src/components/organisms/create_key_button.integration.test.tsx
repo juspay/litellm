@@ -1582,7 +1582,9 @@ describe("CreateKey", () => {
       await userEvent.click(await screen.findByLabelText("Key Type"));
 
       expect(
-        await screen.findByText("Can call only AI API routes (chat/completions, embeddings, etc.)"),
+        await screen.findByText(
+          "Can call AI API routes (chat/completions, embeddings, etc.) and list models via /v1/models and /v1/model/info",
+        ),
       ).toBeInTheDocument();
       expect(screen.queryByText("LLM API")).not.toBeInTheDocument();
     });

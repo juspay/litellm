@@ -2613,7 +2613,7 @@
         "fullAccess": "Full Access",
         "fullAccessHint": "Can call all routes (AI APIs, Management, and read-only)",
         "aiApis": "AI APIs",
-        "aiApisHint": "Can call only AI API routes (chat/completions, embeddings, etc.)",
+        "aiApisHint": "Can call AI API routes (chat/completions, embeddings, etc.) and list models via /v1/models and /v1/model/info",
         "management": "Management",
         "managementHint": "Can call only management routes (user/team/key management)",
         "placeholder": "Select key type"
@@ -3053,7 +3053,7 @@
     "keyTypes": {
       "llmApi": {
         "label": "AI APIs",
-        "hint": "Can call only AI API routes (chat/completions, embeddings, etc.)"
+        "hint": "Can call AI API routes (chat/completions, embeddings, etc.) and list models via /v1/models and /v1/model/info"
       },
       "management": {
         "label": "Management",

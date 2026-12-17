@@ -5419,3 +5419,29 @@ def test_non_admin_roles_reach_the_user_delete_handler(role: str) -> None:  # te
         valid_token=UserAPIKeyAuth(user_id="caller", user_role=role),
         request_data={"user_ids": ["someone"]},
     )
+
+
+@pytest.mark.parametrize("group", ["llm_api_routes", "llm_api_routes_without_mcp"])
+@pytest.mark.parametrize("route", ["/v1/models", "/models", "/v1/model/info", "/model/info"])
+def test_an_ai_apis_key_can_discover_its_models(group: str, route: str) -> None:
+    assert RouteChecks.is_virtual_key_allowed_to_call_route(
+        route=route,
+        valid_token=UserAPIKeyAuth(user_id="caller", allowed_routes=[group]),
+        request=_mock_request("GET"),
+    )
+
+
+@pytest.mark.parametrize("route", ["/v2/model/info", "/model/new", "/model/update", "/key/info", "/user/info"])
+def test_model_discovery_for_ai_apis_keys_opens_no_neighbouring_route(route: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        RouteChecks.is_virtual_key_allowed_to_call_route(
+            route=route,
+            valid_token=UserAPIKeyAuth(user_id="caller", allowed_routes=["llm_api_routes"]),
+            request=_mock_request("GET"),
+        )
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize("route", ["/v1/model/info", "/model/info"])
+def test_model_info_is_not_an_llm_api_route_so_disabling_llm_endpoints_keeps_it(route: str) -> None:
+    assert not RouteChecks.is_llm_api_route(route=route)
