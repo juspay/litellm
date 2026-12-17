@@ -805,6 +805,33 @@ def test_lemonade_context_window_error_mapping():
     assert excinfo.value.model == model
 
 
+@pytest.mark.parametrize(
+    ("error_message", "expected_type"),
+    [
+        (
+            "Requested token count exceeds the model's maximum context length of 196608 tokens.",
+            litellm.ContextWindowExceededError,
+        ),
+        ("max_tokens must be a positive integer", litellm.BadRequestError),
+    ],
+    ids=["context-overflow", "unrelated-bad-request"],
+)
+def test_hosted_vllm_context_overflow_maps_to_the_error_that_triggers_fallbacks(
+    error_message: str, expected_type: type[litellm.BadRequestError]
+) -> None:
+    model: Final = "hosted_vllm/qwen3-235b"
+
+    with pytest.raises(litellm.BadRequestError) as excinfo:
+        exception_type(
+            model=model,
+            original_exception=OpenAIError(status_code=400, message=error_message, headers={}),
+            custom_llm_provider="hosted_vllm",
+        )
+
+    assert type(excinfo.value) is expected_type
+    assert excinfo.value.llm_provider == "hosted_vllm"
+
+
 def test_openai_compatible_400_with_bare_429_in_body_maps_to_bad_request():
     """A provider 400 whose echoed body contains a 429 must stay a 400.
 
