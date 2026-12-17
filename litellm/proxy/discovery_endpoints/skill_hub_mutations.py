@@ -29,7 +29,7 @@ from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.resource_ownership import is_proxy_admin
 from litellm.proxy.hooks.parallel_request_limiter_v3 import ParallelRequestLimiterHook, charge_skill_hub_publish
 from litellm.repositories.plugin_publication import resolve_plugin_version
-from litellm.types.proxy.auth.user_roles import LitellmUserRoles
+from litellm.types.proxy.auth.user_roles import INTERNAL_USER_VIEW_ONLY_ROLES, LitellmUserRoles
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,13 +38,19 @@ class SkillMutationError:
     message: str
 
 
+# Callers that may read the hub but not write to it; None is a key with no role.
+_READ_ONLY_CALLER_ROLES: Final[frozenset[str | None]] = frozenset(
+    {None, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value, *INTERNAL_USER_VIEW_ONLY_ROLES}
+)
+
+
 def writer_error(caller: UserAPIKeyAuth) -> SkillMutationError | None:
     if is_proxy_admin(caller):
         return None
     if (
         not caller.user_id
         or caller.user_id == DB_UNAVAILABLE_FALLBACK_USER_ID
-        or caller.user_role in (None, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY)
+        or caller.user_role in _READ_ONLY_CALLER_ROLES
     ):
         return SkillMutationError(403, "Submitting a skill requires a writable user identity.")
     return None

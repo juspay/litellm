@@ -25,6 +25,7 @@ from litellm.rust_bridge._native import (
     auth_route_matches_prefix,
     auth_route_matches_wildcard,
 )
+from litellm.types.proxy.auth.user_roles import INTERNAL_USER_VIEW_ONLY_ROLES
 
 from .auth_checks_organization import (  # noqa: F401  # legacy module exports
     _user_is_org_admin,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
@@ -430,7 +431,7 @@ class RouteChecks:
             )
             or user_is_org_admin(request_data=request_data, user_object=user_obj)
             and RouteChecks.check_route_access(route=route, allowed_routes=LiteLLMRoutes.org_admin_allowed_routes.value)
-            or _user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value
+            or _user_role in INTERNAL_USER_VIEW_ONLY_ROLES
             and RouteChecks.check_route_access(
                 route=route,
                 allowed_routes=LiteLLMRoutes.internal_user_view_only_routes.value,

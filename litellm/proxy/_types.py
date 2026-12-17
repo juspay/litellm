@@ -1830,6 +1830,7 @@ class NewUserResponse(GenerateKeyResponse):
             LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
             LitellmUserRoles.INTERNAL_USER,
             LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+            LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
         ]
         | None
     ) = None
@@ -2031,6 +2032,7 @@ class OrgMember(MemberBase):
         LitellmUserRoles.ORG_ADMIN,
         LitellmUserRoles.INTERNAL_USER,
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+        LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
     ]
 
 
@@ -4712,6 +4714,7 @@ ROLES_WITHIN_ORG: Final = [
     LitellmUserRoles.ORG_ADMIN,
     LitellmUserRoles.INTERNAL_USER,
     LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+    LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
 ]
 
 
@@ -4924,7 +4927,7 @@ class UserManagementEndpointParamDocStringEnums(str, enum.Enum):
     teams_doc_str = "Optional[list] - specify a list of team id's a user belongs to."
     user_email_doc_str = "Optional[str] - Specify a user email."
     send_invite_email_doc_str = "Optional[bool] - Specify if an invite email should be sent."
-    user_role_doc_str = """Optional[str] - Specify a user role - "proxy_admin", "proxy_admin_viewer", "internal_user", "internal_user_viewer", "team", "customer". Info about each role here: `https://github.com/BerriAI/litellm/litellm/proxy/_types.py#L20`"""
+    user_role_doc_str = """Optional[str] - Specify a user role - "proxy_admin", "proxy_admin_viewer", "internal_user", "internal_user_viewer", "internal_user__view_team_admin", "team", "customer". Info about each role here: `https://github.com/BerriAI/litellm/litellm/proxy/_types.py#L20`"""
     max_budget_doc_str = """Optional[float] - Specify max budget for a given user."""
     budget_duration_doc_str = """Optional[str] - Budget is reset at the end of specified duration. If not set, budget is never reset. You can set duration as seconds ("30s"), minutes ("30m"), hours ("30h"), days ("30d"), months ("1mo")."""
     models_doc_str = (
@@ -5599,6 +5602,7 @@ class DefaultInternalUserParams(LiteLLMPydanticObjectBase):
             LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
             LitellmUserRoles.INTERNAL_USER,
             LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+            LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
         ]
         | None
     ) = Field(

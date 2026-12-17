@@ -2965,6 +2965,7 @@ class ModelManagementAuthChecks:
         if user_api_key_dict.user_role in (
             LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
             LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+            LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
         ):
             raise HTTPException(status_code=403, detail="View-only users cannot manage models.")
         ModelManagementAuthChecks._reject_team_inline_api_key_secret_reference(

@@ -85,6 +85,7 @@ from litellm.repositories.prisma_protocols import TableActions
 from litellm.repositories.spend_logs_repository import SpendLogsRepository
 from litellm.repositories.table_repositories import OrganizationMembershipRepository
 from litellm.repositories.team_repository import TeamRepository
+from litellm.types.proxy.auth.user_roles import INTERNAL_USER_ROLES
 from litellm.types.proxy.spend_capture_rate import CaptureRateReport, SpendCaptureProvider
 
 if TYPE_CHECKING:
@@ -874,10 +875,7 @@ async def get_global_activity(
             )
 
         db_response: Sequence[_ActivityRow] | None
-        if (
-            user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-            or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-        ):
+        if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
             db_response = await get_global_activity_internal_user(user_api_key_dict, start_date_obj, end_date_obj)
         else:
             sql_query: Final = """
@@ -1039,10 +1037,7 @@ async def get_global_activity_model(
             )
 
         db_response: Sequence[_ActivityModelRow] | None
-        if (
-            user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-            or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-        ):
+        if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
             db_response = await get_global_activity_model_internal_user(user_api_key_dict, start_date_obj, end_date_obj)
         else:
             sql_query: Final = """
@@ -1498,10 +1493,7 @@ async def get_global_spend_provider(
             )
 
         db_response: Sequence[_ModelIdSpendRow] | None
-        if (
-            user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-            or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-        ):
+        if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
             user_id: Final = user_api_key_dict.user_id
             if user_id is None:
                 raise HTTPException(status_code=400, detail={"error": "No user_id found"})
@@ -4260,10 +4252,7 @@ async def global_spend_logs(
             )
 
         response: Sequence[Mapping[str, object]]
-        if (
-            user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-            or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-        ):
+        if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
             response = await global_spend_for_internal_user(api_key=api_key, user_api_key_dict=user_api_key_dict)
 
             return response
@@ -4425,10 +4414,7 @@ async def global_spend_keys(
     from litellm.proxy.proxy_server import prisma_client
 
     response: Sequence[Mapping[str, object]]
-    if (
-        user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-        or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-    ):
+    if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
         response = await global_spend_key_internal_user(user_api_key_dict=user_api_key_dict)
 
         return response
@@ -4676,10 +4662,7 @@ async def global_spend_models(
     """
     from litellm.proxy.proxy_server import prisma_client
 
-    if (
-        user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER
-        or user_api_key_dict.user_role == LitellmUserRoles.INTERNAL_USER_VIEW_ONLY
-    ):
+    if user_api_key_dict.user_role in INTERNAL_USER_ROLES:
         response = await global_spend_models_internal_user(user_api_key_dict=user_api_key_dict, limit=limit)
         return response
 
@@ -5277,6 +5260,7 @@ def _can_user_view_spend_log(user_api_key_dict: UserAPIKeyAuth) -> bool:
         in (
             LitellmUserRoles.INTERNAL_USER,
             LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+            LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
         )
         and user_id is not None
     )

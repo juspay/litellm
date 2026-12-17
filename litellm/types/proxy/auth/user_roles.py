@@ -12,6 +12,7 @@ class LitellmUserRoles(str, enum.Enum):
     Internal User Roles:
     INTERNAL_USER: can login, view/create/delete their own keys, view their spend
     INTERNAL_USER_VIEW_ONLY: can login, view their own keys, view their own spend
+    INTERNAL_USER_VIEW_TEAM_ADMIN: same permissions as INTERNAL_USER_VIEW_ONLY (fork role, kept so existing users load)
 
 
     Team Roles:
@@ -33,6 +34,7 @@ class LitellmUserRoles(str, enum.Enum):
     # Internal User Roles
     INTERNAL_USER = "internal_user"
     INTERNAL_USER_VIEW_ONLY = "internal_user_viewer"
+    INTERNAL_USER_VIEW_TEAM_ADMIN = "internal_user__view_team_admin"
 
     # Team Roles
     TEAM = "team"
@@ -56,6 +58,7 @@ class LitellmUserRoles(str, enum.Enum):
             "proxy_admin_viewer": "view all keys, view all spend",
             "internal_user": "view/create/delete their own keys, view their own spend",
             "internal_user_viewer": "view their own keys, view their own spend",
+            "internal_user__view_team_admin": "view their own keys, view their own spend",
             "team": "team scope used for JWT auth",
             "customer": "customer",
         }
@@ -71,6 +74,7 @@ class LitellmUserRoles(str, enum.Enum):
             "proxy_admin_viewer": "Admin (View Only)",
             "internal_user": "Internal User (Create/Delete/View)",
             "internal_user_viewer": "Internal User (View Only)",
+            "internal_user__view_team_admin": "Internal User View Team Admin",
             "team": "Team",
             "customer": "Customer",
         }
@@ -78,11 +82,22 @@ class LitellmUserRoles(str, enum.Enum):
 
     @property
     def is_internal_user_role(self) -> bool:
-        """returns true if this role is an `internal_user` or `internal_user_viewer` role"""
-        return self.value in [
-            self.INTERNAL_USER,
-            self.INTERNAL_USER_VIEW_ONLY,
-        ]
+        """returns true if this role is an `internal_user`, `internal_user_viewer` or `internal_user__view_team_admin` role"""
+        return self.value in INTERNAL_USER_ROLES
+
+
+# Every internal-user-tier role. Holds the str values, so a plain role string or the enum member both match.
+INTERNAL_USER_ROLES: Final = frozenset(
+    {
+        LitellmUserRoles.INTERNAL_USER.value,
+        LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
+        LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN.value,
+    }
+)
+# Internal users who may view but not write.
+INTERNAL_USER_VIEW_ONLY_ROLES: Final = frozenset(
+    {LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value, LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN.value}
+)
 
 
 class KeyManagementRoutes(str, enum.Enum):

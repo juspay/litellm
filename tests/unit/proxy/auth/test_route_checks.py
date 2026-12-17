@@ -5445,3 +5445,55 @@ def test_model_discovery_for_ai_apis_keys_opens_no_neighbouring_route(route: str
 @pytest.mark.parametrize("route", ["/v1/model/info", "/model/info"])
 def test_model_info_is_not_an_llm_api_route_so_disabling_llm_endpoints_keeps_it(route: str) -> None:
     assert not RouteChecks.is_llm_api_route(route=route)
+
+
+def _internal_route_outcome(role: str, route: str) -> str:
+    try:
+        RouteChecks.non_proxy_admin_allowed_routes_check(
+            user_obj=LiteLLM_UserTable(user_id="caller", user_email="caller@example.com", user_role=role),
+            _user_role=role,
+            route=route,
+            request=_post(route),
+            valid_token=UserAPIKeyAuth(user_id="caller", user_role=role),
+            request_data={},
+        )
+    except HTTPException as e:
+        return f"denied {e.status_code}"
+    except Exception as e:  # noqa: BLE001  # the gate raises a plain Exception for admin-only routes
+        return f"denied {type(e).__name__}"
+    return "allowed"
+
+
+_ROLE_PARITY_ROUTES: Final = (
+    # Granted only through the view-only internal user route list
+    "/spend/keys",
+    "/spend/tags",
+    "/key/spend/report",
+    "/spend/logs/ui",
+    # Open more widely, or denied
+    "/spend/logs",
+    "/key/info",
+    "/key/list",
+    "/user/info",
+    "/global/spend/logs",
+    "/key/generate",
+    "/key/delete",
+    "/user/new",
+    "/team/new",
+    "/model/new",
+)
+
+
+def test_the_view_team_admin_role_gets_exactly_the_view_only_internal_user_routes() -> None:
+    viewer: Final = {
+        route: _internal_route_outcome(LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value, route)
+        for route in _ROLE_PARITY_ROUTES
+    }
+    team_admin: Final = {
+        route: _internal_route_outcome(LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN.value, route)
+        for route in _ROLE_PARITY_ROUTES
+    }
+
+    assert team_admin == viewer
+    assert viewer["/spend/keys"] == "allowed"
+    assert viewer["/key/generate"] != "allowed"

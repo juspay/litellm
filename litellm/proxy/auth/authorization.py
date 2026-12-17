@@ -80,6 +80,7 @@ async def resolve_spend_log_read_scope(
     is_internal_user: Final = auth.user_role in (
         LitellmUserRoles.INTERNAL_USER,
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+        LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
     )
     if is_internal_user and auth.user_id is not None:
         return await resolve_owned_read_scope(auth.user_id, partial(permitted_team_lookup, auth))

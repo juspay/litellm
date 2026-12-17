@@ -23,7 +23,7 @@ from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 import litellm
 from litellm.caching.caching import DualCache
 from litellm.proxy import proxy_server
-from litellm.proxy._types import LiteLLM_ObjectPermissionTable, UserAPIKeyAuth
+from litellm.proxy._types import LiteLLM_ObjectPermissionTable, LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.proxy_server import UserApiKeyCache
 from litellm.proxy.deps.repositories import get_plugin_upload_repository, get_skill_submission_repository
 from litellm.proxy.discovery_endpoints.agent_skills_archive import (
@@ -1475,3 +1475,13 @@ async def test_portable_creation_accepts_registry_overrides_and_rejects_conflict
     record: Final = _stored_upload(hub)
     assert json.loads(record.manifest_json)["agent_skill"]["name"] == NAME
     _assert_portable(await hub.client.get(imported.json()["download_url"]))
+
+
+@pytest.mark.parametrize("role", [LitellmUserRoles.INTERNAL_USER_VIEW_ONLY, LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN])
+def test_view_only_internal_users_cannot_write_skills(role: LitellmUserRoles) -> None:
+    from litellm.proxy.discovery_endpoints.skill_hub_mutations import writer_error
+
+    refused: Final = writer_error(UserAPIKeyAuth(user_id="viewer", user_role=role))
+
+    assert refused is not None and refused.status == 403
+    assert writer_error(UserAPIKeyAuth(user_id="writer", user_role=LitellmUserRoles.INTERNAL_USER)) is None

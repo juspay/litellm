@@ -19,6 +19,7 @@ LITELLM_USER_ROLE_HIERARCHY: Final = (
     LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
     LitellmUserRoles.INTERNAL_USER,
     LitellmUserRoles.INTERNAL_USER_VIEW_ONLY,
+    LitellmUserRoles.INTERNAL_USER_VIEW_TEAM_ADMIN,
 )
 
 
