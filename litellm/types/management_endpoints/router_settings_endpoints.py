@@ -86,6 +86,7 @@ ROUTING_STRATEGY_DESCRIPTIONS: Final[dict[str, str]] = {
     "simple-shuffle": "Randomly picks a deployment from the list. Simple and fast.",
     "least-busy": "Routes to the deployment with the lowest number of ongoing requests.",
     "sticky-least-busy": "Keeps each conversation on one deployment for KV cache reuse, and moves it to the least busy one when that deployment is overloaded.",
+    "sticky-least-busy-redis": "Same as sticky-least-busy, kept so configs that name the fork's Redis variant still load. In-flight counts are always shared through Redis when Redis is configured.",
     "sticky-least-busy-weighted": "Sticky least busy where each deployment's model_info.sticky_weight scales its share of conversations and the load it takes before rebalancing.",
     "latency-based-routing": "Routes to the deployment with the lowest latency over a sliding window.",
     "cost-based-routing": "Routes to the deployment with the lowest cost per token.",

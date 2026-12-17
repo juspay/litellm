@@ -366,3 +366,45 @@ async def test_a_weighted_router_sends_more_conversations_to_the_heavier_deploym
     spread: Final = Counter([await picked(index) for index in range(300)])
 
     assert spread["dep-a"] > 2 * max(spread["dep-b"], spread["dep-c"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("strategy", "fork_args"),
+    [
+        ("sticky-least-busy-redis", {"imbalance_threshold": 1.5, "virtual_nodes": 150, "cache_ttl": 600}),
+        (
+            "sticky-least-busy-weighted",
+            {
+                "imbalance_threshold": 1.5,
+                "virtual_nodes": 150,
+                "cache_ttl": 600,
+                "observed_load_enabled": False,
+                "observed_load_poll_interval": 5.0,
+                "dynamic_imbalance_thresholds": {"2": 2.0, "3": 1.75},
+            },
+        ),
+    ],
+    ids=["redis-variant", "weighted"],
+)
+async def test_a_fork_router_config_still_loads_and_keeps_conversations_sticky(
+    strategy: str, fork_args: dict[str, object]
+) -> None:
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": GROUP,
+                "litellm_params": {"model": "openai/m", "api_key": "sk-test", "mock_response": deployment_id},
+                "model_info": {"id": deployment_id, "sticky_weight": 1},
+            }
+            for deployment_id in IDS
+        ],
+        routing_strategy=strategy,  # pyright: ignore[reportArgumentType]  # names as a config file spells them
+        routing_strategy_args=fork_args,
+    )
+
+    async def picked(turns: int) -> str:
+        messages = _conversation("keep me here", turns)
+        return _picked_id(await router.async_get_available_deployment(GROUP, messages=messages, request_kwargs={}))
+
+    assert len({await picked(turns) for turns in range(4)}) == 1

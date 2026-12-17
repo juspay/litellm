@@ -96,6 +96,7 @@ _ASYNC_PICK_STRATEGIES: Final = frozenset(
         "latency-based-routing",
         "least-busy",
         "sticky-least-busy",
+        "sticky-least-busy-redis",
         "sticky-least-busy-weighted",
     }
 )

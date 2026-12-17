@@ -56,6 +56,7 @@ SELECTOR_ATTRIBUTES: Final = MappingProxyType(
     {
         "least-busy": "leastbusy_logger",
         "sticky-least-busy": "sticky_leastbusy_logger",
+        "sticky-least-busy-redis": "sticky_leastbusy_redis_logger",
         "sticky-least-busy-weighted": "sticky_leastbusy_weighted_logger",
         "usage-based-routing": "lowesttpm_logger",
         "usage-based-routing-v2": "lowesttpm_logger_v2",
@@ -86,7 +87,7 @@ def build_selector(
     match strategy:
         case "least-busy":
             return LeastBusyLoggingHandler(router_cache=cache, reservation_store=reservations)
-        case "sticky-least-busy" | "sticky-least-busy-weighted":
+        case "sticky-least-busy" | "sticky-least-busy-redis" | "sticky-least-busy-weighted":
             return LeastBusyLoggingHandler(
                 router_cache=cache,
                 reservation_store=reservations,
@@ -276,7 +277,9 @@ class StrategySelectors:
         return selector is not None and self._overrides.get(strategy) is selector
 
 
-_LEAST_BUSY_STRATEGIES: Final = frozenset({"least-busy", "sticky-least-busy", "sticky-least-busy-weighted"})
+_LEAST_BUSY_STRATEGIES: Final = frozenset(
+    {"least-busy", "sticky-least-busy", "sticky-least-busy-redis", "sticky-least-busy-weighted"}
+)
 
 
 def _conversation_key(

@@ -49,6 +49,7 @@ RoutingStrategyName: TypeAlias = Literal[
     "simple-shuffle",
     "least-busy",
     "sticky-least-busy",
+    "sticky-least-busy-redis",
     "sticky-least-busy-weighted",
     "usage-based-routing",
     "latency-based-routing",

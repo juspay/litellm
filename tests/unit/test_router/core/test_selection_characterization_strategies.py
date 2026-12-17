@@ -21,7 +21,8 @@ SPREAD_PICKS: Final = 60
 
 INVALID_STRATEGY_MESSAGE: Final = (
     "Invalid routing_strategy: '{name}'. Valid options: ['simple-shuffle', 'lar1', 'least-busy', "
-    "'sticky-least-busy', 'sticky-least-busy-weighted', 'latency-based-routing', 'cost-based-routing', 'usage-based-routing-v2', 'usage-based-routing', "
+    "'sticky-least-busy', 'sticky-least-busy-redis', 'sticky-least-busy-weighted', 'latency-based-routing', "
+    "'cost-based-routing', 'usage-based-routing-v2', 'usage-based-routing', "
     "'provider-budget-routing']. Check 'router_settings.routing_strategy' in your config.yaml or the "
     "'routing_strategy' parameter if using the Router SDK directly."
 )
