@@ -15619,6 +15619,13 @@
       "badges": {
         "agent": "Agent",
         "batch": "Batch"
+      },
+      "errorStats": {
+        "title": "Failure Logs Aggregation",
+        "errorClass": "Error class",
+        "count": "Count",
+        "overTime": "Failures over time",
+        "bucketSize": "Time bucket: {{size}}"
       }
     },
     "audit": {

@@ -17531,6 +17531,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spend/logs/error_stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ui View Error Stats
+         * @description Error counts grouped by error class over time, for the failure logs view.
+         *
+         *     Counts only rows that recorded an error class, so a successful request never appears.
+         */
+        get: operations["ui_view_error_stats_spend_logs_error_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spend/logs/session/ui": {
         parameters: {
             query?: never;
@@ -35980,6 +36002,22 @@ export interface components {
             detail: {
                 [key: string]: unknown;
             };
+        };
+        /** ErrorStats */
+        ErrorStats: {
+            /** Data */
+            data: components["schemas"]["ErrorStatsBucket"][];
+            /** Time Bucket Size */
+            time_bucket_size: string;
+        };
+        /** ErrorStatsBucket */
+        ErrorStatsBucket: {
+            /** Count */
+            count: number;
+            /** Extracted Error */
+            extracted_error: string;
+            /** Time Bucket */
+            time_bucket: string;
         };
         /** EuJevDecisionResponse */
         EuJevDecisionResponse: {
@@ -82669,6 +82707,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LiteLLM_SpendLogs"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_view_error_stats_spend_logs_error_stats_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by api key */
+                api_key?: string | null;
+                /** @description Filter by team_id */
+                team_id?: string | null;
+                /** @description Filter by request_id */
+                request_id?: string | null;
+                /** @description Time from which to start viewing error stats */
+                start_date?: string | null;
+                /** @description Time till which to view error stats */
+                end_date?: string | null;
+                /** @description Filter by user_id */
+                user_id?: string | null;
+                /** @description Filter by end user */
+                end_user?: string | null;
+                /** @description Filter by status (e.g., success, failure) */
+                status_filter?: string | null;
+                /** @description Filter by model */
+                model?: string | null;
+                /** @description Filter by model ID (litellm model deployment id) */
+                model_id?: string | null;
+                /** @description Filter by public model name */
+                model_group?: string | null;
+                /** @description Filter by key alias */
+                key_alias?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorStats"];
                 };
             };
             /** @description Validation Error */

@@ -14,7 +14,7 @@ import { AutoRouterModelGroupsProvider } from "@/components/shared/table_cells";
 import { DEBOUNCE_WAIT_MS } from "@/utils/debounceConstants";
 import { useResetDetailState } from "@/hooks/useUrlTab";
 import type { KeyResponse } from "../../key_team_helpers/key_list";
-import { keyInfoV1Call, uiSpendLogsCall } from "../../networking";
+import { errorStatsCall, keyInfoV1Call, uiSpendLogsCall } from "../../networking";
 import KeyInfoView from "../../templates/key_info_view";
 import type { LogEntry } from "../types";
 import {
@@ -23,6 +23,8 @@ import {
   getLogsWindowEndBound,
   LOG_FILTER_IDS,
   type PaginatedResponse,
+  getFilterValue,
+  getLiveTailRefetchInterval,
   useLogFilterLogic,
 } from "./useLogFilterLogic";
 import { useLogDetailRouting } from "./logDetailRouting";
@@ -35,6 +37,8 @@ import {
   LogsToolbarSwitch,
 } from "./LogsTableToolbar";
 import { RequestLogsTable } from "./RequestLogsTable";
+import ErrorStatsPanel from "./ErrorStatsPanel";
+import type { ErrorStats } from "./errorStats";
 import { exportLogsCsv, LOGS_EXPORT_LIMIT } from "./logsCsvExport";
 import { toast } from "@/lib/toast";
 
@@ -126,6 +130,36 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
     () => formatLogsWindow(startTime, endTime, isCustomDate, windowEndBound),
     [startTime, endTime, isCustomDate, windowEndBound],
   );
+
+  const errorStatsQueryOptions: UseQueryOptions<ErrorStats> = {
+    queryKey: [
+      "errorStats",
+      logsWindow.start_date,
+      logsWindow.end_date,
+      queryColumnFilters,
+    ],
+    queryFn: () =>
+      errorStatsCall({
+        accessToken,
+        startDate: logsWindow.start_date,
+        endDate: logsWindow.end_date,
+        keyAlias: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.KEY_ALIAS),
+        teamId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.TEAM_ID),
+        userId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.USER_ID),
+        endUser: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.END_USER),
+        statusFilter: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.STATUS),
+        modelId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.MODEL_ID),
+        modelGroup: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL),
+        apiKey: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.KEY_HASH),
+        requestId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.REQUEST_ID),
+      }),
+    enabled: !!accessToken && !!token && !!userRole && !!userID && isActive,
+    refetchInterval: getLiveTailRefetchInterval(isLiveTail, pagination.pageIndex),
+    refetchIntervalInBackground: false,
+  };
+
+  const errorStatsQuery = useQuery(errorStatsQueryOptions);
+  const errorStats = errorStatsQuery.data;
 
   const keyInfoQueryOptions: UseQueryOptions<KeyResponse | null> = {
     queryKey: ["requestLogsKeyInfo", selectedKeyIdInfoView, accessToken],
@@ -312,6 +346,9 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
 
   return (
     <AutoRouterModelGroupsProvider>
+      {errorStats !== undefined && (
+        <ErrorStatsPanel stats={errorStats.data} timeBucketSize={errorStats.time_bucket_size} />
+      )}
       <RequestLogsTable
         data={rows}
         rowCount={rowCount}
@@ -327,7 +364,10 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
         onColumnFiltersChange={handleColumnFiltersChange}
         searchValue={searchTerm}
         onSearchChange={handleSearchChange}
-        onRefresh={() => void logsQuery.refetch()}
+        onRefresh={() => {
+          void logsQuery.refetch();
+          void errorStatsQuery.refetch();
+        }}
         onRowClick={handleRowClick}
         onKeyHashClick={handleKeyHashClick}
         onSessionClick={handleSessionClick}

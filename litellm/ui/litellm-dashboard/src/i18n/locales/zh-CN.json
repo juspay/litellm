@@ -15619,6 +15619,13 @@
       "badges": {
         "agent": "智能体",
         "batch": "批处理"
+      },
+      "errorStats": {
+        "title": "失败日志汇总",
+        "errorClass": "错误类别",
+        "count": "数量",
+        "overTime": "随时间变化的失败数",
+        "bucketSize": "时间分桶：{{size}}"
       }
     },
     "audit": {

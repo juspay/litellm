@@ -2018,6 +2018,47 @@ export const uiSpendLogsCall = async ({
   }
 };
 
+export interface ErrorStatsQuery {
+  accessToken: string;
+  startDate: string;
+  endDate: string;
+  apiKey?: string;
+  teamId?: string;
+  requestId?: string;
+  userId?: string;
+  endUser?: string;
+  statusFilter?: string;
+  model?: string;
+  modelId?: string;
+  modelGroup?: string;
+  keyAlias?: string;
+}
+
+/** Error counts per error class over time, for the failure logs view. */
+export const errorStatsCall = async (query: ErrorStatsQuery) => {
+  const { accessToken, startDate, endDate, ...filters } = query;
+  const params = {
+    start_date: startDate,
+    end_date: endDate,
+    api_key: filters.apiKey || undefined,
+    team_id: filters.teamId || undefined,
+    request_id: filters.requestId || undefined,
+    user_id: filters.userId || undefined,
+    end_user: filters.endUser || undefined,
+    status_filter: filters.statusFilter || undefined,
+    model: filters.model || undefined,
+    model_id: filters.modelId || undefined,
+    model_group: filters.modelGroup || undefined,
+    key_alias: filters.keyAlias || undefined,
+  };
+  try {
+    return await apiClient.get(`/spend/logs/error_stats`, { accessToken, query: params });
+  } catch (error) {
+    console.error("Failed to fetch error stats:", error);
+    throw error;
+  }
+};
+
 export const testConnectionRequest = async (
   accessToken: string,
   litellm_params: Record<string, any>,

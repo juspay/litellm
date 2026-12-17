@@ -23,7 +23,7 @@ from typing import (
 
 import fastapi
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from typing_extensions import ReadOnly, TypedDict, assert_never
 
 import litellm
@@ -2576,6 +2576,258 @@ async def calculate_spend(request: SpendCalculateRequest):
             param=openai_error_param(e),
             code=error_status_code(e, 500),
         )
+
+
+class ErrorStatsBucket(TypedDict):
+    time_bucket: ReadOnly[str]
+    extracted_error: ReadOnly[str]
+    count: ReadOnly[int]
+
+
+class ErrorStats(TypedDict):
+    time_bucket_size: ReadOnly[str]
+    data: ReadOnly[list[ErrorStatsBucket]]
+
+
+_ERROR_STATS_BUCKETS: Final = (
+    (12, "2 minutes", 120),
+    (24, "5 minutes", 300),
+    (72, "10 minutes", 600),
+    (168, "20 minutes", 1200),
+)
+
+
+def _error_stats_bucket(hours: int) -> tuple[str, int]:
+    """The label and width in seconds of the bucket an error-stats window of that many hours reports in."""
+    for limit, label, seconds in _ERROR_STATS_BUCKETS:
+        if hours < limit:
+            return label, seconds
+    return "1 hour", 3600
+
+
+@router.get(
+    "/spend/logs/error_stats",
+    tags=["Budget & Spend Tracking"],
+    dependencies=[Depends(user_api_key_auth)],
+    include_in_schema=False,
+    responses={
+        200: {"model": ErrorStats},
+    },
+)
+async def ui_view_error_stats(
+    log_team_lookup: LogTeamLookupDependency,
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+    api_key: str | None = fastapi.Query(default=None, description="Filter by api key"),
+    team_id: str | None = fastapi.Query(default=None, description="Filter by team_id"),
+    request_id: str | None = fastapi.Query(default=None, description="Filter by request_id"),
+    start_date: str | None = fastapi.Query(default=None, description="Time from which to start viewing error stats"),
+    end_date: str | None = fastapi.Query(default=None, description="Time till which to view error stats"),
+    user_id: str | None = fastapi.Query(default=None, description="Filter by user_id"),
+    end_user: str | None = fastapi.Query(default=None, description="Filter by end user"),
+    status_filter: str | None = fastapi.Query(default=None, description="Filter by status (e.g., success, failure)"),
+    model: str | None = fastapi.Query(default=None, description="Filter by model"),
+    model_id: str | None = fastapi.Query(default=None, description="Filter by model ID (litellm model deployment id)"),
+    model_group: str | None = fastapi.Query(default=None, description="Filter by public model name"),
+    key_alias: str | None = fastapi.Query(default=None, description="Filter by key alias"),
+) -> ErrorStats:
+    """
+    Error counts grouped by error class over time, for the failure logs view.
+
+    Counts only rows that recorded an error class, so a successful request never appears.
+    """
+    from litellm.proxy.proxy_server import prisma_client
+
+    if prisma_client is None:
+        raise ProxyException(
+            message="Prisma Client is not initialized",
+            type="internal_error",
+            param="None",
+            code=status.HTTP_401_UNAUTHORIZED,
+        )
+    if start_date is None or end_date is None:
+        raise ProxyException(
+            message="Start date and end date are required",
+            type="bad_request",
+            param="None",
+            code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        window: Final = _parse_error_stats_window(start_date, end_date)
+        scope: Final = await _error_stats_read_scope(prisma_client, user_api_key_dict, log_team_lookup, team_id)
+        condition: Final = _error_stats_sql_condition(
+            scope=scope,
+            window=window,
+            api_key=api_key,
+            team_id=team_id,
+            request_id=request_id,
+            user_id=user_id,
+            end_user=end_user,
+            status_filter=status_filter,
+            model=model,
+            model_id=model_id,
+            model_group=model_group,
+            key_alias=key_alias,
+        )
+        label, seconds = _error_stats_bucket(int((window.end - window.start).total_seconds() // 3600))
+        rows: Final = _ERROR_STATS_ROWS.validate_python(
+            await prisma_client.db.query_raw(_error_stats_sql(seconds, condition.sql), *condition.params)
+        )
+        return {
+            "time_bucket_size": label,
+            "data": [
+                {
+                    "time_bucket": row.time_bucket.isoformat() if row.time_bucket is not None else "",
+                    "extracted_error": row.extracted_error or "Unknown Error",
+                    "count": row.count,
+                }
+                for row in sorted(rows, key=lambda row: (row.time_bucket or datetime.min, -row.count))
+            ],
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        verbose_proxy_logger.exception(f"Error in ui_view_error_stats: {e}")
+        raise handle_exception_on_proxy(e)
+
+
+class _ErrorStatsWindow(NamedTuple):
+    start: datetime
+    end: datetime
+
+
+class _ErrorStatsCondition(NamedTuple):
+    sql: str
+    params: tuple[object, ...]
+
+
+class _ErrorStatsRow(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    time_bucket: datetime | None = None
+    extracted_error: str | None = None
+    count: int = 0
+
+
+_ERROR_STATS_ROWS: Final = TypeAdapter(list[_ErrorStatsRow])
+
+
+def _parse_error_stats_window(start_date: str, end_date: str) -> _ErrorStatsWindow:
+    """Both bounds as UTC, an unparseable one reported as a 400 rather than a 500."""
+    try:
+        return _ErrorStatsWindow(
+            start=datetime.strptime(start_date, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc),
+            end=datetime.strptime(end_date, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc),
+        )
+    except ValueError as e:
+        raise ProxyException(
+            message=f"Invalid date format, expected YYYY-MM-DD HH:MM:SS: {e}",
+            type="bad_request",
+            param="None",
+            code=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+async def _error_stats_read_scope(
+    prisma_client: PrismaClient,
+    user_api_key_dict: UserAPIKeyAuth,
+    log_team_lookup: LogTeamLookup,
+    team_id: str | None,
+) -> ReadScope:
+    """The rows this caller may count, so the totals match what the logs table would show them."""
+    if is_admin_view_safe(user_api_key_dict=user_api_key_dict):
+        return AllRows()
+    if team_id is not None:
+        can_view_team: Final = await _can_team_member_view_log(
+            prisma_client=prisma_client,
+            user_api_key_dict=user_api_key_dict,
+            team_id=team_id,
+        )
+        if not can_view_team:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": f"Not authorized to view team spend for team_id={team_id}"},
+            )
+    return await _spend_log_read_scope(user_api_key_dict, log_team_lookup)
+
+
+def _error_stats_sql_condition(
+    *,
+    scope: ReadScope,
+    window: _ErrorStatsWindow,
+    api_key: str | None,
+    team_id: str | None,
+    request_id: str | None,
+    user_id: str | None,
+    end_user: str | None,
+    status_filter: str | None,
+    model: str | None,
+    model_id: str | None,
+    model_group: str | None,
+    key_alias: str | None,
+) -> _ErrorStatsCondition:
+    """The WHERE conditions after the error-class predicate, each with its own placeholder.
+
+    The status filter is not an equality: the UI's "success" means "status is success or unset".
+    """
+    equality: Final = (
+        ("team_id", team_id),
+        ('"user"', user_id),
+        ("api_key", api_key),
+        ("request_id", request_id),
+        ("model", model),
+        ("model_id", model_id),
+        ("model_group", model_group),
+        ("end_user", end_user),
+    )
+    present: Final = tuple((column, value) for column, value in equality if value is not None)
+    # The date bounds take $1 and $2. Each equality filter follows, then the status and key alias
+    # filters, then the non-admin scope, so every placeholder continues the same sequence.
+    equality_predicates: Final = tuple(
+        (f"{column} = ${3 + offset}", value) for offset, (column, value) in enumerate(present)
+    )
+    status_equality: Final = (
+        ((f"status = ${3 + len(equality_predicates)}", status_filter),)
+        if status_filter is not None and status_filter != "success"
+        else ()
+    )
+    alias_equality: Final = (
+        (
+            (
+                f"metadata::text LIKE ${3 + len(equality_predicates) + len(status_equality)}",
+                f"%{key_alias}%",
+            ),
+        )
+        if key_alias is not None
+        else ()
+    )
+    predicates: Final = equality_predicates + status_equality + alias_equality
+    scoped_sql, scoped_params = read_scope_sql(scope, next_param=3 + len(predicates))
+    scoped_clause: Final = "" if scoped_sql == "" else f" AND ({scoped_sql})"
+    success_clause: Final = " AND (status = 'success' OR status IS NULL)" if status_filter == "success" else ""
+    return _ErrorStatsCondition(
+        sql=(
+            ' AND "startTime" >= ($1::timestamptz AT TIME ZONE \'UTC\')'
+            ' AND "startTime" <= ($2::timestamptz AT TIME ZONE \'UTC\')'
+            + "".join(f" AND {predicate}" for predicate, _ in predicates)
+            + success_clause
+            + scoped_clause
+        ),
+        params=(window.start, window.end, *(value for _, value in predicates), *scoped_params),
+    )
+
+
+def _error_stats_sql(bucket_seconds: int, where: str) -> str:
+    return f"""
+        SELECT
+            to_timestamp(FLOOR(EXTRACT(EPOCH FROM "startTime") / {bucket_seconds}) * {bucket_seconds}) AS time_bucket,
+            (metadata::jsonb)->'error_information'->>'error_class' AS extracted_error,
+            COUNT(*) AS count
+        FROM "LiteLLM_SpendLogs"
+        WHERE (metadata::jsonb)->'error_information'->>'error_class' IS NOT NULL
+        {where}
+        GROUP BY 1, 2
+        ORDER BY 1 ASC, 3 DESC
+    """
 
 
 class _SpendLogSearchCondition(NamedTuple):

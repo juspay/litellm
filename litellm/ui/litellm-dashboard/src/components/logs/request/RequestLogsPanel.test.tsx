@@ -20,6 +20,7 @@ vi.mock("../../networking", async (importOriginal) => {
   return {
     ...actual,
     uiSpendLogsCall: vi.fn(),
+    errorStatsCall: vi.fn().mockResolvedValue({ time_bucket_size: "5 minutes", data: [] }),
     keyInfoV1Call: vi.fn().mockResolvedValue({ info: {} }),
   };
 });
@@ -89,7 +90,7 @@ vi.mock("@tanstack/react-pacer/debouncer", () => ({
 
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
 import { DEBOUNCE_WAIT_MS } from "@/utils/debounceConstants";
-import { uiSpendLogsCall } from "../../networking";
+import { errorStatsCall, uiSpendLogsCall } from "../../networking";
 
 const logEntry = (overrides: Partial<LogEntry>): LogEntry => ({
   request_id: "req-1",
@@ -171,7 +172,20 @@ describe("RequestLogsPanel", () => {
     sessionStorage.clear();
     testQueryClient.clear();
     respondWith([]);
+    vi.mocked(errorStatsCall).mockResolvedValue({ time_bucket_size: "5 minutes", data: [] });
     debounce.settled = null;
+  });
+
+  it("asks for failure stats over the same window and filters as the table", async () => {
+    respondWith([]);
+    renderPanel();
+
+    await waitFor(() => expect(errorStatsCall).toHaveBeenCalled());
+    const query = vi.mocked(errorStatsCall).mock.calls.at(-1)?.[0];
+    expect(query?.accessToken).toBe("test-token");
+    expect(query?.startDate).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(query?.endDate).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(lastCall()?.start_date).toBe(query?.startDate);
   });
 
   it("disables export for empty results and enables it when logs arrive", async () => {
