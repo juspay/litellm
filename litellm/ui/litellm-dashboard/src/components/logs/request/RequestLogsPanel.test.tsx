@@ -188,6 +188,18 @@ describe("RequestLogsPanel", () => {
     expect(lastCall()?.start_date).toBe(query?.startDate);
   });
 
+  it("narrows the table to the error classes clicked in the aggregation", async () => {
+    vi.mocked(errorStatsCall).mockResolvedValue({
+      time_bucket_size: "5 minutes",
+      data: [{ time_bucket: "2026-01-01T00:00:00Z", extracted_error: "RateLimitError", count: 4 }],
+    });
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "4" }));
+
+    await waitFor(() => expect(lastCall()?.params?.error_classes).toBe("RateLimitError"));
+  });
+
   it("disables export for empty results and enables it when logs arrive", async () => {
     const view = renderPanel();
     expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();

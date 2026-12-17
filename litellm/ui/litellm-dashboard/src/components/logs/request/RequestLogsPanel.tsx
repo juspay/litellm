@@ -101,10 +101,14 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
     return typeof entry?.value === "string" ? entry.value : "";
   }, [columnFilters]);
   const [debouncedSearch] = useDebouncedValue(searchTerm, { wait: DEBOUNCE_WAIT_MS });
+  const [selectedErrorClasses, setSelectedErrorClasses] = useState<readonly string[]>([]);
   const queryColumnFilters = useMemo<ColumnFiltersState>(() => {
     const others = columnFilters.filter((filter) => filter.id !== LOG_FILTER_IDS.SEARCH);
-    return debouncedSearch === "" ? others : [...others, { id: LOG_FILTER_IDS.SEARCH, value: debouncedSearch }];
-  }, [columnFilters, debouncedSearch]);
+    const withSearch = debouncedSearch === "" ? others : [...others, { id: LOG_FILTER_IDS.SEARCH, value: debouncedSearch }];
+    return selectedErrorClasses.length === 0
+      ? withSearch
+      : [...withSearch, { id: LOG_FILTER_IDS.ERROR_CLASS, value: [...selectedErrorClasses] }];
+  }, [columnFilters, debouncedSearch, selectedErrorClasses]);
 
   const { logsQuery, filteredLogs, allTeams, usesSessionCursor, getRequestOptions } = useLogFilterLogic({
     accessToken,
@@ -347,7 +351,12 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
   return (
     <AutoRouterModelGroupsProvider>
       {errorStats !== undefined && (
-        <ErrorStatsPanel stats={errorStats.data} timeBucketSize={errorStats.time_bucket_size} />
+        <ErrorStatsPanel
+          stats={errorStats.data}
+          timeBucketSize={errorStats.time_bucket_size}
+          selected={selectedErrorClasses}
+          onSelectionChange={setSelectedErrorClasses}
+        />
       )}
       <RequestLogsTable
         data={rows}

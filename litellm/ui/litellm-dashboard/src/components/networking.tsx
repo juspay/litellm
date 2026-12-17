@@ -1941,6 +1941,8 @@ interface UiSpendLogsParams {
   key_alias?: string;
   error_code?: string;
   error_message?: string;
+  /** Comma separated error classes, so a chart can narrow the table to what was clicked. */
+  error_classes?: string;
   sort_by?: string;
   sort_order?: "asc" | "desc";
   min_spend?: number;

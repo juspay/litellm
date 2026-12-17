@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import ErrorStatsPanel from "./ErrorStatsPanel";
 import type { ErrorStat } from "./errorStats";
@@ -36,5 +36,41 @@ describe("ErrorStatsPanel", () => {
 
     expect(screen.getByRole("button", { name: "AuthenticationError" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByText("AuthenticationError")).toBeInTheDocument();
+  });
+
+  it("reports the class whose count is clicked so the table can narrow to it", () => {
+    const onSelectionChange = vi.fn();
+    render(
+      <ErrorStatsPanel stats={stats} timeBucketSize="5 minutes" onSelectionChange={onSelectionChange} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "9" }));
+
+    expect(onSelectionChange).toHaveBeenCalledWith(["AuthenticationError"]);
+  });
+
+  it("reports the remaining classes when a selected count is clicked again", () => {
+    const onSelectionChange = vi.fn();
+    render(
+      <ErrorStatsPanel
+        stats={stats}
+        timeBucketSize="5 minutes"
+        selected={["AuthenticationError", "RateLimitError"]}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "9" }));
+
+    expect(onSelectionChange).toHaveBeenCalledWith(["RateLimitError"]);
+  });
+
+  it("marks only the classes the table is narrowed to", () => {
+    render(
+      <ErrorStatsPanel stats={stats} timeBucketSize="5 minutes" selected={["RateLimitError"]} />,
+    );
+
+    expect(screen.getByRole("button", { name: "5" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "9" })).toHaveAttribute("aria-pressed", "false");
   });
 });

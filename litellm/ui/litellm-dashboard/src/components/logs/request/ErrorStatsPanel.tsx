@@ -10,9 +10,14 @@ import { errorClasses, errorSeries, errorTotals, type ErrorStat } from "./errorS
 export default function ErrorStatsPanel({
   stats,
   timeBucketSize,
+  selected = [],
+  onSelectionChange,
 }: {
   stats: readonly ErrorStat[];
   timeBucketSize: string;
+  /** Error classes the table below is currently narrowed to. */
+  selected?: readonly string[];
+  onSelectionChange?: (classes: readonly string[]) => void;
 }) {
   const { t } = useTranslation();
   const [hidden, setHidden] = useState<readonly string[]>([]);
@@ -25,6 +30,9 @@ export default function ErrorStatsPanel({
 
   const toggle = (name: string) =>
     setHidden((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
+
+  const select = (name: string) =>
+    onSelectionChange?.(selected.includes(name) ? selected.filter((item) => item !== name) : [...selected, name]);
 
   return (
     <Card>
@@ -52,7 +60,16 @@ export default function ErrorStatsPanel({
                     {total.name}
                   </button>
                 </td>
-                <td className="py-2 text-right tabular-nums">{total.value}</td>
+                <td className="py-2 text-right">
+                  <button
+                    type="button"
+                    aria-pressed={selected.includes(total.name)}
+                    className="tabular-nums hover:underline"
+                    onClick={() => select(total.name)}
+                  >
+                    {total.value}
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

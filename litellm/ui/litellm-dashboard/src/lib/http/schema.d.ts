@@ -82857,6 +82857,8 @@ export interface operations {
                 error_code?: string | null;
                 /** @description Filter logs by error message (partial string match) */
                 error_message?: string | null;
+                /** @description Comma separated error classes to include, e.g. 'RateLimitError,Timeout' */
+                error_classes?: string | null;
                 /** @description Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms */
                 sort_by?: string;
                 /** @description Sort order: asc or desc */
@@ -82979,6 +82981,8 @@ export interface operations {
                 error_code?: string | null;
                 /** @description Filter logs by error message (partial string match) */
                 error_message?: string | null;
+                /** @description Comma separated error classes to include, e.g. 'RateLimitError,Timeout' */
+                error_classes?: string | null;
                 /** @description Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms */
                 sort_by?: string;
                 /** @description Sort order: asc or desc */

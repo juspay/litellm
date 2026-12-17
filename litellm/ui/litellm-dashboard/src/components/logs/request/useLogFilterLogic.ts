@@ -30,6 +30,7 @@ export const LOG_FILTER_IDS = {
   END_USER: "end_user",
   ERROR_CODE: "error_code",
   ERROR_MESSAGE: "error_message",
+  ERROR_CLASS: "error_class",
   KEY_HASH: "key_hash",
   SESSION_ID: "session_id",
   MODEL_ID: "model_id",
@@ -96,6 +97,12 @@ export const getLiveTailRefetchInterval = (isLiveTail: boolean, pageIndex: numbe
 export const DEFAULT_LOGS_SORTING: SortingState = [{ id: "startTime", desc: true }];
 
 const isSortField = (id: string): id is LogsSortField => Object.hasOwn(LOGS_SORT_FIELD_MAP, id);
+
+/** A multi-value filter, such as the error classes a chart has selected. */
+export const getFilterList = (columnFilters: ColumnFiltersState, columnId: string): readonly string[] => {
+  const entry = columnFilters.find((filter) => filter.id === columnId);
+  return Array.isArray(entry?.value) ? entry.value.filter((value): value is string => typeof value === "string") : [];
+};
 
 export const getFilterValue = (columnFilters: ColumnFiltersState, columnId: string): string | undefined => {
   const entry = columnFilters.find((filter) => filter.id === columnId);
@@ -170,6 +177,8 @@ export function useLogFilterLogic({
         key_alias: getFilterValue(columnFilters, LOG_FILTER_IDS.KEY_ALIAS),
         error_code: getFilterValue(columnFilters, LOG_FILTER_IDS.ERROR_CODE),
         error_message: getFilterValue(columnFilters, LOG_FILTER_IDS.ERROR_MESSAGE),
+        error_classes:
+          getFilterList(columnFilters, LOG_FILTER_IDS.ERROR_CLASS).join(",") || undefined,
         sort_by: sortBy,
         sort_order: sortOrder,
         exclude_internal_health_checks: excludeInternalHealthChecks,
