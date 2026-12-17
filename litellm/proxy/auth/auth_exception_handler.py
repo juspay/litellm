@@ -189,6 +189,30 @@ def _auth_failure_log_message(e: Exception) -> str:
     )
 
 
+async def _with_cached_key_identity(blank: UserAPIKeyAuth, api_key: str) -> UserAPIKeyAuth:
+    """A rejection raised after the key was cached but before auth returned its identity would
+    otherwise be logged with no owner. Best effort, since a cache miss just leaves it blank."""
+    from litellm.proxy.proxy_server import user_api_key_cache
+    from litellm.proxy.utils import hash_token
+    from litellm.redis.stores.auth_cache import AuthObject
+
+    try:
+        cached: Final = await user_api_key_cache.async_get_cache(
+            key=AuthObject.virtual_key(hash_token(api_key)), model_type=UserAPIKeyAuth
+        )
+    except Exception as e:  # noqa: BLE001  # best-effort identity recovery: a cache failure must not change the rejection
+        verbose_proxy_logger.debug("Auth failure identity lookup failed: %s", e)
+        return blank
+    if not isinstance(cached, UserAPIKeyAuth):
+        return blank
+    known: Final = {
+        name: value
+        for name in ("key_alias", "team_id", "team_alias", "user_id", "org_id")
+        if (value := getattr(cached, name, None)) is not None
+    }
+    return blank.model_copy(update=known) if known else blank
+
+
 class UserAPIKeyAuthExceptionHandler:
     @staticmethod
     async def handle_authentication_error(
@@ -279,6 +303,8 @@ class UserAPIKeyAuthExceptionHandler:
             # already looked up (e.g. an expired key whose team/user is known). Copy
             # so the handler is side-effect-free for the caller's identity object.
             user_api_key_dict = resolved_identity.model_copy() if resolved_identity is not None else UserAPIKeyAuth()
+            if resolved_identity is None:
+                user_api_key_dict = await _with_cached_key_identity(user_api_key_dict, api_key)
             user_api_key_dict.parent_otel_span = parent_otel_span
             user_api_key_dict.request_route = normalize_request_route(route)
             user_api_key_dict.api_key = user_api_key_dict.api_key or UserAPIKeyAuth(api_key=api_key).api_key

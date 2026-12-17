@@ -12578,6 +12578,96 @@ async def test_blocked_cached_key_is_refused_before_the_body_is_read() -> None:
 
 
 @pytest.mark.asyncio
+async def test_blocked_cached_key_still_names_its_owner_in_the_failure_log() -> None:
+    """A blocked key is refused before auth returns an identity, so the refusal has to carry the
+    key's own owner. Without it the failure log cannot say which team's requests stopped."""
+    from litellm.proxy.utils import hash_token
+
+    api_key: Final = "sk-blocked-owned"
+    cached_key: Final = UserAPIKeyAuth(
+        token=hash_token(api_key),
+        blocked=True,
+        key_alias="reporting-key",
+        team_id="team-a",
+        team_alias="Team A",
+        user_id="user-1",
+        models=["gpt-5.6"],
+    )
+
+    user_api_key_cache: Final = DualCache()
+    await cache_key_object(
+        hashed_token=hash_token(api_key),
+        user_api_key_obj=cached_key,
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=None,
+    )
+    proxy_logging_obj: Final = MagicMock()
+    proxy_logging_obj.get_proxy_hook.return_value = None
+    proxy_logging_obj.post_call_failure_hook = AsyncMock(return_value=None)
+    with (
+        patch("litellm.proxy.proxy_server.general_settings", {}),
+        patch("litellm.proxy.proxy_server.master_key", "sk-master"),
+        patch("litellm.proxy.proxy_server.open_telemetry_logger", None),
+        patch("litellm.proxy.proxy_server.prisma_client", prisma_with_empty_config()),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", user_api_key_cache),
+        patch("litellm.proxy.proxy_server.proxy_logging_obj", proxy_logging_obj),
+        pytest.raises(ProxyException),
+    ):
+        await user_api_key_auth(
+            request=_request_whose_body_must_not_be_read(api_key), api_key=f"Bearer {api_key}"
+        )
+
+    logged: Final = proxy_logging_obj.post_call_failure_hook.call_args.kwargs["user_api_key_dict"]
+    assert (logged.key_alias, logged.team_id, logged.user_id) == ("reporting-key", "team-a", "user-1")
+
+
+@pytest.mark.asyncio
+async def test_failure_after_the_key_was_cached_still_names_its_owner() -> None:
+    """A crash between caching the key and returning its identity used to log the rejection with
+    no owner, so a failure log could not say whose requests were failing."""
+    from litellm.proxy.utils import hash_token
+
+    api_key: Final = "sk-cached-then-failed"
+    user_api_key_cache: Final = DualCache()
+    await cache_key_object(
+        hashed_token=hash_token(api_key),
+        user_api_key_obj=UserAPIKeyAuth(
+            token=hash_token(api_key),
+            key_alias="reporting-key",
+            team_id="team-a",
+            team_alias="Team A",
+            user_id="user-1",
+            models=["gpt-5.6"],
+        ),
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=None,
+    )
+    proxy_logging_obj: Final = MagicMock()
+    proxy_logging_obj.get_proxy_hook.return_value = None
+    proxy_logging_obj.post_call_failure_hook = AsyncMock(return_value=None)
+    with (
+        patch("litellm.proxy.proxy_server.general_settings", {}),
+        patch("litellm.proxy.proxy_server.master_key", "sk-master"),
+        patch("litellm.proxy.proxy_server.open_telemetry_logger", None),
+        patch("litellm.proxy.proxy_server.prisma_client", prisma_with_empty_config()),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", user_api_key_cache),
+        patch("litellm.proxy.proxy_server.proxy_logging_obj", proxy_logging_obj),
+        patch(
+            "litellm.proxy.auth.user_api_key_auth.auth_identity.project",
+            new=AsyncMock(side_effect=RuntimeError("failed after the key was cached")),
+        ),
+        pytest.raises(Exception),
+    ):
+        await user_api_key_auth(
+            request=_request_whose_body_must_not_be_read(api_key), api_key=f"Bearer {api_key}"
+        )
+
+    proxy_logging_obj.post_call_failure_hook.assert_awaited_once()
+    logged: Final = proxy_logging_obj.post_call_failure_hook.call_args.kwargs["user_api_key_dict"]
+    assert (logged.key_alias, logged.team_id, logged.user_id) == ("reporting-key", "team-a", "user-1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("body_mode", ("small-json", "large-unread", "stalled", "laya", "bespoke"))
 @pytest.mark.parametrize("blocked", (True, False), ids=("blocked", "rate-limited"))
 async def test_preflight_rejection_preserves_failure_logging_context(body_mode: str, blocked: bool) -> None:
