@@ -2946,6 +2946,9 @@ async def ui_view_spend_logs(
     error_message: str | None = fastapi.Query(
         default=None, description="Filter logs by error message (partial string match)"
     ),
+    error_classes: str | None = fastapi.Query(
+        default=None, description="Comma separated error classes to include, e.g. 'RateLimitError,Timeout'"
+    ),
     sort_by: str = fastapi.Query(
         default="startTime",
         description="Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms",
@@ -3337,6 +3340,12 @@ async def ui_view_spend_logs(
             sql_conditions.append(f"metadata->'error_information'->>'error_message' LIKE ${p}")
             sql_params.append(f"%{error_message}%")
             p += 1
+        if error_classes is not None:
+            wanted: Final = tuple(name.strip() for name in error_classes.split(",") if name.strip())
+            if wanted:
+                sql_conditions.append(f"metadata->'error_information'->>'error_class' = ANY(${p}::text[])")
+                sql_params.append(list(wanted))
+                p += 1
         if used_client_oauth_token is not None:
             sql_conditions.append(f"metadata->>'used_client_oauth_token' = ${p}")
             sql_params.append(json.dumps(used_client_oauth_token))

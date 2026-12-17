@@ -140,6 +140,7 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
         alias = re.search(r"user_api_key_alias' LIKE \$(\d+)", cond)
         code = re.search(r"error_code' = \$(\d+)", cond)
         msg = re.search(r"error_message' LIKE \$(\d+)", cond)
+        error_classes = re.fullmatch(r"metadata->'error_information'->>'error_class' = ANY\(\$(\d+)::text\[\]\)", cond)
         credential = re.fullmatch(r"metadata->>'used_client_oauth_token' = \$(\d+)", cond)
         sess = re.fullmatch(r"session_id LIKE \$(\d+)", cond)
         status = re.fullmatch(r"status = \$(\d+)", cond)
@@ -204,6 +205,8 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
                     "string_contains": str(params[int(msg.group(1)) - 1]).strip("%"),
                 }
             )
+        elif error_classes:
+            where["error_classes"] = tuple(params[int(error_classes.group(1)) - 1])
         elif credential:
             metadata_conds.append(
                 {
@@ -5133,6 +5136,85 @@ async def test_ui_view_spend_logs_with_error_code(client):
             assert isinstance(metadata, dict)
             assert "error_information" in metadata
             assert metadata["error_information"]["error_code"] == "404"
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_narrows_to_the_selected_error_classes(client):
+    """The failure analytics view selects several classes at once, so one request can filter to any of them."""
+    now = datetime.datetime.now(timezone.utc).isoformat()
+    mock_spend_logs = [
+        {
+            "id": "log1",
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": now,
+            "model": "gpt-3.5-turbo",
+            "metadata": '{"error_information": {"error_class": "RateLimitError"}}',
+        },
+        {
+            "id": "log2",
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": now,
+            "model": "gpt-3.5-turbo",
+            "metadata": '{"error_information": {"error_class": "Timeout"}}',
+        },
+        {
+            "id": "log3",
+            "request_id": "req3",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": now,
+            "model": "gpt-3.5-turbo",
+            "metadata": '{"error_information": {"error_class": "BadRequestError"}}',
+        },
+    ]
+
+    def filter_by_error_class(where):
+        wanted = where.get("error_classes")
+        if wanted is None:
+            return mock_spend_logs
+        return [
+            log
+            for log in mock_spend_logs
+            if json.loads(log["metadata"])["error_information"]["error_class"] in wanted
+        ]
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin_user"
+    )
+
+    try:
+        with patch.object(
+            ps,
+            "prisma_client",
+            make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_error_class),
+        ):
+            start_date, end_date = _default_date_range()
+            response = client.get(
+                "/spend/logs/ui",
+                params={
+                    "error_classes": "RateLimitError, Timeout",
+                    "start_date": start_date,
+                    "end_date": end_date,
+                },
+                headers={"Authorization": "Bearer sk-test"},
+            )
+
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["total"] == 2
+            assert {row["request_id"] for row in data["data"]} == {"req1", "req2"}
     finally:
         app.dependency_overrides.pop(ps.user_api_key_auth, None)
 
