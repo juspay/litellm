@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import random
 import threading
 import time
 import uuid
@@ -21,6 +22,7 @@ from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.attempt_settlement import current_attempt_id, release_in_background, released
 from litellm.litellm_core_utils.batch_utils import is_batch_retrieve_call_type
 from litellm.redis.stores.router_usage import ROUTER_USAGE_TARGET
+from litellm.router_strategy.sticky_routing import StickyPolicy, sticky_index
 from litellm.types.utils import CallTypes
 
 IN_FLIGHT_COUNT_TTL_SECONDS: Final = 60 * 60
@@ -193,6 +195,11 @@ def _least_busy_index(counts: tuple[int, ...]) -> int:
     return min(range(len(counts)), key=lambda index: counts[index])
 
 
+def _least_busy_indexes(counts: tuple[int, ...]) -> tuple[int, ...]:
+    lowest: Final = min(counts)
+    return tuple(index for index, count in enumerate(counts) if count == lowest)
+
+
 def _warn_unreadable(model_group: str, error: Exception) -> None:
     log_redis_failure(
         verbose_router_logger,
@@ -330,8 +337,12 @@ class LeastBusyLoggingHandler(CustomLogger):
         router_cache: DualCache,
         clock: Callable[[], float] = time.monotonic,
         reservation_store: _ReservationStore | None = None,
+        stickiness: StickyPolicy | None = None,
+        choose: Callable[[tuple[int, ...]], int] = random.choice,
     ) -> None:
         self.router_cache = router_cache
+        self.stickiness: Final = stickiness
+        self._choose: Final = choose
         self.router_cache_id = str(id(router_cache))
         self._clock = clock
         self._reservations: Final[_ReservationStore] = (
@@ -353,6 +364,14 @@ class LeastBusyLoggingHandler(CustomLogger):
         picked: Final = (*_picked_deployments(self._reservations, call_id), deployment_id)
         _put(self._reservations, _picked_deployments_key(call_id), picked, SELECTION_RESERVATION_TTL_SECONDS)
 
+    def _place(self, deployment_ids: tuple[str, ...], loads: tuple[int, ...], sticky_key: str | None) -> int:
+        """Least busy, first configured on a tie. With stickiness, the conversation's own deployment
+        unless it is overloaded, and otherwise least busy with ties broken at random."""
+        if self.stickiness is None:
+            return _least_busy_index(loads)
+        sticky: Final = None if sticky_key is None else sticky_index(self.stickiness, deployment_ids, loads, sticky_key)
+        return sticky if sticky is not None else self._choose(_least_busy_indexes(loads))
+
     def _select(
         self,
         healthy_deployments: Sequence[Mapping[str, object]],
@@ -361,6 +380,7 @@ class LeastBusyLoggingHandler(CustomLogger):
         shared: tuple[int, ...] | None,
         reserve: bool,
         call_id: str | None,
+        sticky_key: str | None = None,
     ) -> Mapping[str, object] | None:
         if not healthy_deployments:
             return None
@@ -370,7 +390,8 @@ class LeastBusyLoggingHandler(CustomLogger):
                 self._this_workers_counts(keys) if shared is None else self._at_least_this_workers(keys, shared)
             )
             live: Final = tuple(self._live_reservations(deployment_id, now) for deployment_id in deployment_ids)
-            index: Final = _least_busy_index(tuple(count + len(r) for count, r in zip(counts, live, strict=True)))
+            loads: Final = tuple(count + len(r) for count, r in zip(counts, live, strict=True))
+            index: Final = self._place(deployment_ids, loads, sticky_key)
             if reserve:
                 tag: Final = call_id if call_id is not None else _PICK_OWNER.get()
                 self._store_reservations(deployment_ids[index], (*live[index], (now, tag)))
@@ -468,6 +489,7 @@ class LeastBusyLoggingHandler(CustomLogger):
         healthy_deployments: Sequence[Mapping[str, object]],
         reserve: bool = False,
         call_id: str | None = None,
+        sticky_key: str | None = None,
     ) -> Mapping[str, object] | None:
         deployment_ids: Final = _deployment_ids(healthy_deployments)
         keys: Final = _request_count_keys(model_group, deployment_ids)
@@ -478,8 +500,8 @@ class LeastBusyLoggingHandler(CustomLogger):
             except Exception as e:
                 _warn_unreadable(model_group, e)
             else:
-                return self._select(healthy_deployments, deployment_ids, keys, shared, reserve, call_id)
-        return self._select(healthy_deployments, deployment_ids, keys, None, reserve, call_id)
+                return self._select(healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key)
+        return self._select(healthy_deployments, deployment_ids, keys, None, reserve, call_id, sticky_key)
 
     @with_service_target(ROUTER_USAGE_TARGET)
     async def async_get_available_deployments(
@@ -488,6 +510,7 @@ class LeastBusyLoggingHandler(CustomLogger):
         healthy_deployments: Sequence[Mapping[str, object]],
         reserve: bool = False,
         call_id: str | None = None,
+        sticky_key: str | None = None,
     ) -> Mapping[str, object] | None:
         deployment_ids: Final = _deployment_ids(healthy_deployments)
         keys: Final = _request_count_keys(model_group, deployment_ids)
@@ -498,8 +521,8 @@ class LeastBusyLoggingHandler(CustomLogger):
             except Exception as e:
                 _warn_unreadable(model_group, e)
             else:
-                return self._select(healthy_deployments, deployment_ids, keys, shared, reserve, call_id)
-        return self._select(healthy_deployments, deployment_ids, keys, None, reserve, call_id)
+                return self._select(healthy_deployments, deployment_ids, keys, shared, reserve, call_id, sticky_key)
+        return self._select(healthy_deployments, deployment_ids, keys, None, reserve, call_id, sticky_key)
 
     def _settle(self, kwargs: Mapping[str, object]) -> None:
         ref: Final = _deployment_ref(kwargs)

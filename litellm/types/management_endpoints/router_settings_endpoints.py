@@ -85,6 +85,7 @@ ROUTING_STRATEGY_DESCRIPTIONS: Final[dict[str, str]] = {
     "priority": "Routes group calls to the lowest-priority-number available model, with failover to higher numbers. Equal priorities share traffic. Direct member calls keep their existing policy.",
     "simple-shuffle": "Randomly picks a deployment from the list. Simple and fast.",
     "least-busy": "Routes to the deployment with the lowest number of ongoing requests.",
+    "sticky-least-busy": "Keeps each conversation on one deployment for KV cache reuse, and moves it to the least busy one when that deployment is overloaded.",
     "latency-based-routing": "Routes to the deployment with the lowest latency over a sliding window.",
     "cost-based-routing": "Routes to the deployment with the lowest cost per token.",
     "usage-based-routing": "Routes to the deployment with the lowest TPM (Tokens Per Minute) usage. (deprecated)",

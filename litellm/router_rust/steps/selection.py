@@ -34,6 +34,7 @@ from litellm.router_strategy.lowest_tpm_rpm_v2 import (
     RoutableGroup,
     no_routable_group,
 )
+from litellm.router_strategy.sticky_routing import StickyPolicy, sticky_key, user_identity
 from litellm.types.router import RoutingGroup, RoutingStrategy
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ Selector: TypeAlias = (
 SELECTOR_ATTRIBUTES: Final = MappingProxyType(
     {
         "least-busy": "leastbusy_logger",
+        "sticky-least-busy": "sticky_leastbusy_logger",
         "usage-based-routing": "lowesttpm_logger",
         "usage-based-routing-v2": "lowesttpm_logger_v2",
         "latency-based-routing": "lowestlatency_logger",
@@ -83,6 +85,12 @@ def build_selector(
     match strategy:
         case "least-busy":
             return LeastBusyLoggingHandler(router_cache=cache, reservation_store=reservations)
+        case "sticky-least-busy":
+            return LeastBusyLoggingHandler(
+                router_cache=cache,
+                reservation_store=reservations,
+                stickiness=StickyPolicy.model_validate(routing_args),
+            )
         case "usage-based-routing":
             return LowestTPMLoggingHandler(router_cache=cache, routing_args=routing_args)
         case "usage-based-routing-v2":
@@ -265,6 +273,17 @@ class StrategySelectors:
         return selector is not None and self._overrides.get(strategy) is selector
 
 
+_LEAST_BUSY_STRATEGIES: Final = frozenset({"least-busy", "sticky-least-busy"})
+
+
+def _conversation_key(
+    selector: LeastBusyLoggingHandler, messages: object, request_kwargs: Mapping[str, object] | None
+) -> str | None:
+    if selector.stickiness is None:
+        return None
+    return sticky_key(messages, user_identity(request_kwargs))
+
+
 async def pick_async(
     strategy: str,
     selector: Selector,
@@ -278,12 +297,13 @@ async def pick_async(
 ) -> object:
     """``_select_deployment_async``; ``reserve``: least-busy holds the pick for the request's call."""
     match selector:
-        case LeastBusyLoggingHandler() if strategy == "least-busy":
+        case LeastBusyLoggingHandler() if strategy in _LEAST_BUSY_STRATEGIES:
             return await selector.async_get_available_deployments(
                 model_group=model,
                 healthy_deployments=deployments,
                 reserve=reserve,
                 call_id=call_id_of(CALL_IDENTITY.validate_python(request_kwargs or {})),
+                sticky_key=_conversation_key(selector, messages, request_kwargs),
             )  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the selectors return untyped deployment dicts
         case LowestTPMLoggingHandler() if strategy == "usage-based-routing":
             return selector.get_available_deployments(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the selectors return untyped deployment dicts
@@ -332,12 +352,13 @@ def pick_sync(
 ) -> object:
     """``_select_deployment_sync``: cost-based routing has no sync pick."""
     match selector:
-        case LeastBusyLoggingHandler() if strategy == "least-busy":
+        case LeastBusyLoggingHandler() if strategy in _LEAST_BUSY_STRATEGIES:
             return selector.get_available_deployments(
                 model_group=model,
                 healthy_deployments=deployments,
                 reserve=reserve,
                 call_id=call_id_of(CALL_IDENTITY.validate_python(request_kwargs or {})),
+                sticky_key=_conversation_key(selector, messages, request_kwargs),
             )  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the selectors return untyped deployment dicts
         case LowestTPMLoggingHandler() if strategy == "usage-based-routing":
             return selector.get_available_deployments(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # the selectors return untyped deployment dicts

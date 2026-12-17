@@ -89,7 +89,14 @@ CLAUDE_CODE_SESSION_ROUTER_BINDING_TARGET: Final = "claude_code_session_router_b
 # `_async_get_available_deployment` runs the pre-routing hook only for the strategies with an async
 # pick; any other router strategy takes the sync path, which never pre-routes.
 _ASYNC_PICK_STRATEGIES: Final = frozenset(
-    {"usage-based-routing-v2", "simple-shuffle", "cost-based-routing", "latency-based-routing", "least-busy"}
+    {
+        "usage-based-routing-v2",
+        "simple-shuffle",
+        "cost-based-routing",
+        "latency-based-routing",
+        "least-busy",
+        "sticky-least-busy",
+    }
 )
 
 
