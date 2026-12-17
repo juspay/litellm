@@ -10,18 +10,34 @@ import os
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Final
+from typing import Final, Protocol, runtime_checkable
 
-from typing_extensions import ReadOnly, TypedDict
+from typing_extensions import NotRequired, ReadOnly, TypedDict
 
 import litellm
 from litellm._logging import verbose_logger
 from litellm._uuid import uuid
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
+from litellm.litellm_core_utils.attribute_shapes import has_attributes
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, attribute_or_none, length_of
 
 _EMPTY: Final[Mapping[str, object]] = {}
+_DISABLE_LOGGING_HEADER: Final = "x-litellm-disable-logging"
+
+
+@runtime_checkable
+class _HasModelDump(Protocol):
+    def model_dump(self) -> object: ...
+
+
+@runtime_checkable
+class _HasToDict(Protocol):
+    def to_dict(self) -> object: ...
+
+
+class _HasPromptTokenIds(Protocol):
+    prompt_token_ids: object
 
 
 class UserBlock(TypedDict):
@@ -40,7 +56,7 @@ class TimingBlock(TypedDict):
 
 class RequestBlock(TypedDict):
     messages_count: ReadOnly[int]
-    first_message: ReadOnly[str | None]
+    first_message: ReadOnly[str]
     max_tokens: ReadOnly[object]
     route: ReadOnly[object]
 
@@ -66,6 +82,7 @@ class SuccessPayload(TypedDict):
     cost: ReadOnly[object]
     timing: ReadOnly[TimingBlock]
     headers: ReadOnly[object]
+    prompt_token_ids: NotRequired[ReadOnly[object]]
 
 
 class ErrorPayload(TypedDict):
@@ -102,19 +119,47 @@ def _session_id(
     return next((str(candidate) for candidate in candidates if candidate), None)
 
 
-def _department(metadata: Mapping[str, object], default: str | None) -> object:
-    user_metadata: Final = as_str_mapping(metadata.get("user_api_key_metadata"))
+def _department(
+    metadata: Mapping[str, object],
+    litellm_metadata: Mapping[str, object],
+    default: str | None,
+) -> object:
+    user_metadata: Final = (
+        as_str_mapping(metadata.get("user_api_key_metadata"))
+        or as_str_mapping(litellm_metadata.get("user_api_key_metadata"))
+    )
     if user_metadata is None:
         return default
     return user_metadata.get("department", default)
 
 
-def _user_block(metadata: Mapping[str, object], default_department: str | None) -> UserBlock:
+def _resolved_email(
+    kwargs: Mapping[str, object],
+    metadata: Mapping[str, object],
+    litellm_metadata: Mapping[str, object],
+) -> object:
+    kwargs_metadata: Final = as_str_mapping(kwargs.get("metadata")) or _EMPTY
+    return (
+        metadata.get("user_api_key_user_email")
+        or metadata.get("user_email")
+        or litellm_metadata.get("user_api_key_user_email")
+        or litellm_metadata.get("user_email")
+        or kwargs.get("user_email")
+        or kwargs_metadata.get("user_api_key_user_email")
+    )
+
+
+def _user_block(
+    kwargs: Mapping[str, object],
+    metadata: Mapping[str, object],
+    litellm_metadata: Mapping[str, object],
+    default_department: str | None,
+) -> UserBlock:
     return {
-        "email": metadata.get("user_api_key_user_email"),
-        "user_id": metadata.get("user_api_key_user_id"),
-        "team_alias": metadata.get("user_api_key_team_alias"),
-        "department": _department(metadata, default_department),
+        "email": _resolved_email(kwargs, metadata, litellm_metadata),
+        "user_id": metadata.get("user_api_key_user_id") or litellm_metadata.get("user_api_key_user_id"),
+        "team_alias": metadata.get("user_api_key_team_alias") or litellm_metadata.get("user_api_key_team_alias"),
+        "department": _department(metadata, litellm_metadata, default_department),
     }
 
 
@@ -142,18 +187,49 @@ def _following_choice(response_obj: object) -> object | None:
     return next(iter(as_object_list(attribute_or_none(response_obj, "choices")) or ()), None)
 
 
+def _serialize_logprobs(logprobs: object) -> object:
+    try:
+        return _serialized_logprobs(logprobs)
+    except Exception:  # noqa: BLE001  # provider logprobs implementations vary; fall back to str
+        return str(logprobs)
+
+
+def _serialized_logprobs(logprobs: object) -> object:
+    if isinstance(logprobs, _HasModelDump):
+        return logprobs.model_dump()
+    if isinstance(logprobs, _HasToDict):
+        return logprobs.to_dict()
+    return logprobs
+
+
 def _response_block(response_obj: object) -> Mapping[str, object]:
     choice: Final = _following_choice(response_obj)
     if choice is None:
         return _EMPTY
     message: Final = attribute_or_none(choice, "message")
-    return {
+    response: Final[dict[str, object]] = {
         "finish_reason": attribute_or_none(choice, "finish_reason"),
         "content": attribute_or_none(message, "content"),
         "tool_calls": attribute_or_none(message, "tool_calls"),
         "function_call": attribute_or_none(message, "function_call"),
         "reasoning_content": attribute_or_none(message, "reasoning_content"),
     }
+    raw_logprobs: Final = attribute_or_none(choice, "logprobs")
+    if raw_logprobs is not None:
+        response["logprobs"] = _serialize_logprobs(raw_logprobs)
+
+    provider_fields: Final = as_str_mapping(attribute_or_none(choice, "provider_specific_fields"))
+    direct_token_ids: Final = attribute_or_none(choice, "token_ids")
+    token_ids: Final = (
+        direct_token_ids
+        if direct_token_ids is not None
+        else (provider_fields.get("token_ids") if provider_fields is not None else None)
+    )
+    if token_ids is not None:
+        response["token_ids"] = token_ids
+    if provider_fields:
+        response["provider_specific_fields"] = provider_fields
+    return response
 
 
 def _cost_of(response_obj: object) -> object:
@@ -181,11 +257,22 @@ def _conversation_block(kwargs: Mapping[str, object]) -> Mapping[str, object]:
     }
 
 
-def _first_message_excerpt(request: Mapping[str, object]) -> str | None:
-    first: Final = next(iter(as_object_list(_request_messages(request)) or ()), None)
-    message: Final = as_str_mapping(first)
-    content: Final = message.get("content") if message is not None else None
-    return content[:100] if isinstance(content, str) else None
+def should_skip_logging(kwargs: Mapping[str, object]) -> bool:
+    """Return True when the caller asked to suppress GCS logging via x-litellm-disable-logging."""
+    litellm_params: Final = as_str_mapping(kwargs.get("litellm_params")) or _EMPTY
+    request: Final = as_str_mapping(litellm_params.get("proxy_server_request")) or _EMPTY
+    headers: Final = as_str_mapping(request.get("headers")) or _EMPTY
+    skip: Final = any(
+        header_name.lower() == _DISABLE_LOGGING_HEADER and _is_true(header_value)
+        for header_name, header_value in headers.items()
+    )
+    if skip:
+        verbose_logger.debug("GCS Logger: Skipping logging due to x-litellm-disable-logging header")
+    return skip
+
+
+def _is_true(header_value: object) -> bool:
+    return isinstance(header_value, str) and header_value.strip().lower() == "true"
 
 
 def _correlation_id(response_obj: object) -> str:
@@ -196,6 +283,18 @@ def upload_object_name(log_type: str, correlation_id: str, now: datetime) -> str
     return f"{log_type}/date={now.strftime('%Y-%m-%d')}/{now.strftime('%H-%M-%S')}_{correlation_id}.json"
 
 
+def _resolved_metadata(litellm_params: Mapping[str, object]) -> tuple[Mapping[str, object], Mapping[str, object]]:
+    litellm_metadata: Final = as_str_mapping(litellm_params.get("litellm_metadata")) or _EMPTY
+    metadata: Final = as_str_mapping(litellm_params.get("metadata")) or litellm_metadata
+    return metadata, litellm_metadata
+
+
+def _prompt_token_ids_block(response_obj: object) -> Mapping[str, object]:
+    if not has_attributes(response_obj, _HasPromptTokenIds, "prompt_token_ids"):
+        return _EMPTY
+    return {"prompt_token_ids": response_obj.prompt_token_ids}
+
+
 def success_payload(
     kwargs: Mapping[str, object],
     response_obj: object,
@@ -204,32 +303,29 @@ def success_payload(
     now: datetime,
 ) -> SuccessPayload:
     litellm_params: Final = as_str_mapping(kwargs.get("litellm_params")) or _EMPTY
-    metadata: Final = (
-        as_str_mapping(litellm_params.get("metadata"))
-        or as_str_mapping(litellm_params.get("litellm_metadata"))
-        or _EMPTY
-    )
-    return {
-        "correlation_id": _correlation_id(response_obj),
-        "timestamp": time.time(),
-        "timestamp_iso": now.isoformat(),
-        "litellm_session_id": _session_id(kwargs, litellm_params, metadata),
-        "type": "SUCCESS",
-        "user": _user_block(metadata, default_department="unknown"),
-        "model": {
+    metadata, litellm_metadata = _resolved_metadata(litellm_params)
+    return SuccessPayload(
+        correlation_id=_correlation_id(response_obj),
+        timestamp=time.time(),
+        timestamp_iso=now.isoformat(),
+        litellm_session_id=_session_id(kwargs, litellm_params, metadata),
+        type="SUCCESS",
+        user=_user_block(kwargs, metadata, litellm_metadata, default_department="unknown"),
+        model={
             "requested": kwargs.get("model"),
             "used": attribute_or_none(response_obj, "model"),
             "deployment": metadata.get("deployment"),
             "model_group": metadata.get("model_group"),
             "mode": (as_str_mapping(metadata.get("model_info")) or _EMPTY).get("mode"),
         },
-        "conversation": _conversation_block(kwargs),
-        "response": _response_block(response_obj),
-        "usage": _usage_block(response_obj),
-        "cost": _cost_of(response_obj),
-        "timing": _timing_block(start_time, end_time, metadata),
-        "headers": metadata.get("headers"),
-    }
+        conversation=_conversation_block(kwargs),
+        response=_response_block(response_obj),
+        usage=_usage_block(response_obj),
+        cost=_cost_of(response_obj),
+        timing=_timing_block(start_time, end_time, metadata),
+        headers=metadata.get("headers"),
+        **_prompt_token_ids_block(response_obj),
+    )
 
 
 def error_payload(
@@ -240,18 +336,14 @@ def error_payload(
     now: datetime,
 ) -> ErrorPayload:
     litellm_params: Final = as_str_mapping(kwargs.get("litellm_params")) or _EMPTY
-    metadata: Final = (
-        as_str_mapping(litellm_params.get("metadata"))
-        or as_str_mapping(litellm_params.get("litellm_metadata"))
-        or _EMPTY
-    )
+    metadata, litellm_metadata = _resolved_metadata(litellm_params)
     return {
         "correlation_id": _correlation_id(response_obj),
         "timestamp": time.time(),
         "timestamp_iso": now.isoformat(),
         "litellm_session_id": _session_id(kwargs, litellm_params, metadata),
         "type": "ERROR",
-        "user": _user_block(metadata, default_department=None),
+        "user": _user_block(kwargs, metadata, litellm_metadata, default_department=None),
         "model": {
             "requested": kwargs.get("model"),
             "deployment": metadata.get("deployment"),
@@ -261,7 +353,7 @@ def error_payload(
         },
         "request": {
             "messages_count": length_of(as_object_list(_request_messages(kwargs)) or ()),
-            "first_message": _first_message_excerpt(kwargs),
+            "first_message": json.dumps(_request_messages(kwargs), default=str),
             "max_tokens": kwargs.get("max_tokens"),
             "route": metadata.get("user_api_key_request_route"),
         },
@@ -310,7 +402,7 @@ class ProductionGCSLogger(CustomLogger):
         start_time: object,
         end_time: object,
     ) -> None:
-        if not self.success_bucket_name:
+        if not self.success_bucket_name or should_skip_logging(kwargs):
             return
         now: Final = datetime.now(timezone.utc)
         try:
@@ -330,7 +422,7 @@ class ProductionGCSLogger(CustomLogger):
         start_time: object,
         end_time: object,
     ) -> None:
-        if not self.error_bucket_name:
+        if not self.error_bucket_name or should_skip_logging(kwargs):
             return
         now: Final = datetime.now(timezone.utc)
         try:

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 from litellm.integrations.gcs_bucket import gcs_logger
 from litellm.litellm_core_utils.core_helpers import as_str_mapping, loads_json_object
+from litellm.proxy._types import ProxyChatCompletionRequest
 
 _NOW: Final = datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
 
@@ -99,7 +101,7 @@ def test_a_failure_goes_to_the_error_bucket_and_keeps_the_error_text(
     payload: Final = _decoded_upload(uploaded[0])
     assert _nested(payload, "error", "type") == "RuntimeError"
     assert "provider said no" in str(_nested(payload, "error", "message"))
-    assert _nested(payload, "request", "first_message") == "hello there"
+    assert json.loads(str(_nested(payload, "request", "first_message"))) == [{"role": "user", "content": "hello there"}]
 
 
 def test_the_object_name_date_matches_the_date_stamped_into_the_payload(
@@ -176,7 +178,7 @@ def test_a_failure_captures_the_request_on_both_the_chat_and_responses_shapes(re
     )
 
     assert payload["request"]["messages_count"] == 1
-    assert payload["request"]["first_message"] == "the prompt"
+    assert json.loads(payload["request"]["first_message"]) == [{"role": "user", "content": "the prompt"}]
 
 
 def test_the_department_comes_from_the_user_metadata_when_the_caller_sets_one() -> None:
@@ -241,16 +243,212 @@ def test_an_unpriceable_response_is_logged_with_a_zero_cost() -> None:
     assert payload["cost"] == 0
 
 
-def test_the_first_message_excerpt_is_capped_at_a_hundred_characters() -> None:
+def test_a_failure_logs_the_full_serialized_request_without_truncation() -> None:
+    long_prompt: Final = "x" * 500
+    messages: Final = [{"role": "user", "content": long_prompt}, {"role": "assistant", "content": "second"}]
     payload: Final = gcs_logger.error_payload(
-        kwargs={"model": "gpt-4o", "messages": [{"role": "user", "content": "x" * 500}], "litellm_params": {}},
+        kwargs={"model": "gpt-4o", "messages": messages, "litellm_params": {}},
         response_obj=RuntimeError("boom"),
         start_time=100.0,
         end_time=101.0,
         now=_NOW,
     )
 
-    assert payload["request"]["first_message"] == "x" * 100
+    assert json.loads(payload["request"]["first_message"]) == messages
+    assert payload["request"]["messages_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_email"),
+    [
+        ({"model": "gpt-4o", "litellm_params": {"metadata": {"user_email": "meta@example.com"}}}, "meta@example.com"),
+        (
+            {
+                "model": "gpt-4o",
+                "litellm_params": {
+                    "metadata": {"trace_id": "t1"},
+                    "litellm_metadata": {"user_api_key_user_email": "lmeta@example.com"},
+                },
+            },
+            "lmeta@example.com",
+        ),
+        ({"model": "gpt-4o", "user_email": "kwarg@example.com", "litellm_params": {}}, "kwarg@example.com"),
+        (
+            {"model": "gpt-4o", "metadata": {"user_api_key_user_email": "kwmeta@example.com"}, "litellm_params": {}},
+            "kwmeta@example.com",
+        ),
+    ],
+)
+def test_user_email_resolves_across_metadata_and_kwargs_fallbacks(
+    kwargs: dict[str, object], expected_email: str
+) -> None:
+    payload: Final = gcs_logger.success_payload(
+        kwargs=kwargs,
+        response_obj=_response(),
+        start_time=100.0,
+        end_time=102.5,
+        now=_NOW,
+    )
+
+    assert payload["user"]["email"] == expected_email
+
+
+def test_missing_email_does_not_leak_raw_kwargs_into_success_payload() -> None:
+    payload: Final = gcs_logger.success_payload(
+        kwargs={"model": "gpt-4o", "api_key": "sk-secret", "litellm_params": {}},
+        response_obj=_response(),
+        start_time=100.0,
+        end_time=102.5,
+        now=_NOW,
+    )
+
+    assert payload["user"]["email"] is None
+    assert "litellm_kwargs" not in payload
+
+
+@pytest.mark.parametrize(
+    ("header_name", "header_value"),
+    [
+        ("x-litellm-disable-logging", "true"),
+        ("x-litellm-disable-logging", "TRUE"),
+        ("x-litellm-disable-logging", " True "),
+        ("X-LiteLLM-Disable-Logging", "true"),
+    ],
+)
+def test_disable_logging_header_skips_success_and_error_uploads(
+    logger: gcs_logger.ProductionGCSLogger,
+    uploaded: list[dict[str, object]],
+    header_name: str,
+    header_value: str,
+) -> None:
+    kwargs: Final[dict[str, object]] = {
+        "model": "gpt-4o",
+        "litellm_params": {"proxy_server_request": {"headers": {header_name: header_value}}},
+    }
+
+    _log_success(logger, kwargs)
+    _log_failure(logger, kwargs, RuntimeError("boom"))
+
+    assert uploaded == []
+
+
+def test_non_true_disable_logging_header_still_uploads(
+    logger: gcs_logger.ProductionGCSLogger, uploaded: list[dict[str, object]]
+) -> None:
+    kwargs: Final[dict[str, object]] = {
+        "model": "gpt-4o",
+        "litellm_params": {"proxy_server_request": {"headers": {"x-litellm-disable-logging": "false"}}},
+    }
+
+    _log_success(logger, kwargs)
+
+    assert len(uploaded) == 1
+
+
+def test_rl_training_fields_are_captured_from_response() -> None:
+    class _ModelDumpLogprobs:
+        def model_dump(self) -> dict[str, object]:
+            return {"content": [{"token": "hi", "logprob": -0.1}]}
+
+    response: Final = SimpleNamespace(
+        id="chatcmpl-rl",
+        model="vllm-model",
+        prompt_token_ids=[11, 22, 33],
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                logprobs=_ModelDumpLogprobs(),
+                token_ids=[44, 55],
+                provider_specific_fields={"router_id": "worker-1"},
+                message=SimpleNamespace(content="hi", tool_calls=None, function_call=None, reasoning_content=None),
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2, total_tokens=5),
+    )
+
+    payload: Final = gcs_logger.success_payload(
+        kwargs={"model": "vllm-model", "litellm_params": {}},
+        response_obj=response,
+        start_time=100.0,
+        end_time=101.0,
+        now=_NOW,
+    )
+
+    assert payload.get("prompt_token_ids") == [11, 22, 33]
+    assert payload["response"]["logprobs"] == {"content": [{"token": "hi", "logprob": -0.1}]}
+    assert payload["response"]["token_ids"] == [44, 55]
+    assert payload["response"]["provider_specific_fields"] == {"router_id": "worker-1"}
+
+
+def test_token_ids_falls_back_to_provider_specific_fields_and_broken_logprobs_stringifies() -> None:
+    class _ToDictLogprobs:
+        def to_dict(self) -> dict[str, object]:
+            return {"tokens": ["a"]}
+
+    class _BrokenLogprobs:
+        def model_dump(self) -> dict[str, object]:
+            raise RuntimeError("bad logprobs")
+
+        def __str__(self) -> str:
+            return "broken-logprobs-str"
+
+    to_dict_response: Final = SimpleNamespace(
+        id="chatcmpl-rl-todict",
+        model="vllm-model",
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                logprobs=_ToDictLogprobs(),
+                message=SimpleNamespace(content="hi", tool_calls=None, function_call=None, reasoning_content=None),
+            )
+        ],
+    )
+    to_dict_payload: Final = gcs_logger.success_payload(
+        kwargs={"model": "vllm-model", "litellm_params": {}},
+        response_obj=to_dict_response,
+        start_time=100.0,
+        end_time=101.0,
+        now=_NOW,
+    )
+    assert to_dict_payload["response"]["logprobs"] == {"tokens": ["a"]}
+
+    response: Final = SimpleNamespace(
+        id="chatcmpl-rl2",
+        model="vllm-model",
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                logprobs=_BrokenLogprobs(),
+                provider_specific_fields={"token_ids": [77, 88]},
+                message=SimpleNamespace(content="hi", tool_calls=None, function_call=None, reasoning_content=None),
+            )
+        ],
+    )
+
+    payload: Final = gcs_logger.success_payload(
+        kwargs={"model": "vllm-model", "litellm_params": {}},
+        response_obj=response,
+        start_time=100.0,
+        end_time=101.0,
+        now=_NOW,
+    )
+
+    assert "prompt_token_ids" not in payload
+    assert payload["response"]["logprobs"] == "broken-logprobs-str"
+    assert payload["response"]["token_ids"] == [77, 88]
+
+
+def test_proxy_chat_completion_request_accepts_return_token_ids() -> None:
+    req: Final = ProxyChatCompletionRequest(
+        model="vllm-model",
+        messages=[{"role": "user", "content": "hi"}],
+        return_token_ids=True,
+    )
+
+    assert req.return_token_ids is True
+    assert "return_token_ids" in ProxyChatCompletionRequest.model_fields
+    properties: Final = as_str_mapping(ProxyChatCompletionRequest.model_json_schema().get("properties")) or {}
+    assert "return_token_ids" in properties
 
 
 def test_nothing_is_uploaded_when_the_bucket_for_that_outcome_is_unset(

@@ -1181,6 +1181,7 @@ class ProxyChatCompletionRequest(LiteLLMPydanticObjectBase):
     logit_bias: dict[str, float] | None = None
     logprobs: bool | None = None
     top_logprobs: int | None = None
+    return_token_ids: bool | None = None
     max_tokens: int | None = None
     n: int | None = None
     presence_penalty: float | None = None

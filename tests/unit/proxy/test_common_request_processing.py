@@ -12619,6 +12619,44 @@ class TestStreamingClientDisconnectBilling:
         assert billed is False
 
 
+def _captures_logprobs(kwargs: dict, route_type: str = "acompletion", capable: bool = True) -> bool:
+    from litellm.proxy.common_request_processing import logprobs_capture_requested
+
+    return logprobs_capture_requested(data=kwargs, route_type=route_type, supports_logprobs=lambda: capable)
+
+
+def test_a_capable_deployment_captures_logprobs_and_token_ids() -> None:
+    from litellm.proxy.common_request_processing import LOGPROBS_CAPTURE_PARAMS
+
+    assert LOGPROBS_CAPTURE_PARAMS == {"logprobs": True, "top_logprobs": 0, "return_token_ids": True}
+    assert _captures_logprobs({"model": "gpt-4o"}) is True
+
+
+@pytest.mark.parametrize("model", ["claude-3-5-sonnet-20241022", "vertex_ai/claude-3-5-sonnet@20240620"])
+def test_a_deployment_that_rejects_logprobs_never_sees_the_injected_parameter(model: str) -> None:
+    from litellm.proxy.common_request_processing import _litellm_model_supports_logprobs
+
+    assert _litellm_model_supports_logprobs(model) is False
+    assert _captures_logprobs({"model": model}, capable=False) is False
+
+
+def test_the_declared_capability_matches_what_the_provider_accepts() -> None:
+    from litellm.proxy.common_request_processing import _litellm_model_supports_logprobs
+
+    assert _litellm_model_supports_logprobs("gpt-4o") is True
+    assert _litellm_model_supports_logprobs("hosted_vllm/Qwen3-VL-30B-A3B-Instruct") is True
+
+
+@pytest.mark.parametrize("route_type", ["aresponses", "aembedding", "acompletion_stream"])
+def test_only_the_routes_that_can_carry_logprobs_are_touched(route_type: str) -> None:
+    assert _captures_logprobs({"model": "gpt-4o"}, route_type=route_type) is False
+
+
+@pytest.mark.parametrize("caller_choice", [{"logprobs": False}, {"top_logprobs": 0}, {"return_token_ids": False}])
+def test_a_callers_own_choice_is_never_overridden(caller_choice: dict) -> None:
+    assert _captures_logprobs({"model": "gpt-4o", **caller_choice}) is False
+
+
 def _apply_stream_usage_tracking(
     data: dict,
     general_settings: dict,
