@@ -7,7 +7,8 @@ from prometheus_client import REGISTRY
 from litellm.caching.caching import DualCache
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.router_strategy.least_busy import LeastBusyLoggingHandler
-from litellm.router_strategy.sticky_routing import StickyPolicy, ring_owner
+from litellm.router_strategy.sticky_metrics import api_base_label
+from litellm.router_strategy.sticky_routing import StickyPolicy, load_key, ring_owner
 
 IDS: Final = ("dep-a", "dep-b", "dep-c")
 HEALTHY: Final = [{"model_info": {"id": deployment_id}} for deployment_id in IDS]
@@ -170,3 +171,66 @@ def test_unweighted_sticky_publishes_no_weighted_metrics() -> None:
     _ = _sticky().get_available_deployments(group, HEALTHY, sticky_key=None)
 
     assert _weighted_value("litellm_sticky_weighted_healthy_deployments_count", {"model_group": group}) is None
+
+
+def _backend_info(group: str, deployment_id: str, model: str, api_base: str, key: str, source: str) -> float | None:
+    labels: Final = {
+        "model_group": group,
+        "deployment_id": deployment_id,
+        "litellm_model": model,
+        "api_base": api_base,
+        "load_key": key,
+        "load_key_source": source,
+    }
+    return REGISTRY.get_sample_value("litellm_sticky_weighted_backend_info", labels)
+
+
+def test_a_weighted_pick_labels_each_backend_it_routed_over() -> None:
+    group: Final = _group()
+    deployments: Final = [
+        {
+            "model_info": {"id": "a1"},
+            "litellm_params": {"model": "hosted_vllm/qwen", "api_base": "http://Vllm-A:8000/v1/"},
+        },
+        {"model_info": {"id": "b1", "sticky_load_key": "pool-1"}, "litellm_params": {"model": "hosted_vllm/qwen"}},
+        {"model_info": {"id": "c1"}, "litellm_params": {"model": "openai/gpt"}},
+    ]
+    handler: Final = LeastBusyLoggingHandler(router_cache=DualCache(), stickiness=StickyPolicy(weighted=True))
+
+    _ = handler.get_available_deployments(group, deployments, sticky_key=None)
+
+    backend_key: Final = load_key(deployments[0], "a1")
+    assert (
+        _backend_info(group, "a1", "hosted_vllm/qwen", "http://vllm-a:8000/v1", backend_key, "backend_model_api_base")
+        == 1
+    )
+    assert _backend_info(group, "b1", "hosted_vllm/qwen", "unknown", "explicit:pool-1", "explicit") == 1
+    assert _backend_info(group, "c1", "openai/gpt", "unknown", "deployment:c1", "deployment_id") == 1
+
+
+def test_a_backend_that_leaves_the_group_is_no_longer_labelled() -> None:
+    group: Final = _group()
+    kept: Final = {"model_info": {"id": "a1", "load_key": "pool-a"}, "litellm_params": {"model": "m"}}
+    removed: Final = {"model_info": {"id": "b1", "load_key": "pool-b"}, "litellm_params": {"model": "m"}}
+    handler: Final = LeastBusyLoggingHandler(router_cache=DualCache(), stickiness=StickyPolicy(weighted=True))
+
+    _ = handler.get_available_deployments(group, [kept, removed], sticky_key=None)
+    _ = handler.get_available_deployments(group, [kept], sticky_key=None)
+
+    assert _backend_info(group, "a1", "m", "unknown", "explicit:pool-a", "explicit") == 1
+    assert _backend_info(group, "b1", "m", "unknown", "explicit:pool-b", "explicit") is None
+
+
+@pytest.mark.parametrize(
+    ("api_base", "label"),
+    [
+        ("http://Vllm:8000/v1/", "http://vllm:8000/v1"),
+        ("vllm:8000/v1", "http://vllm:8000/v1"),
+        ("http://[::1]:8000/v1", "http://[::1]:8000/v1"),
+        ("https://vllm.internal", "https://vllm.internal"),
+        (None, "unknown"),
+        ("", "unknown"),
+    ],
+)
+def test_an_api_base_label_reads_the_same_however_it_was_written(api_base: str | None, label: str) -> None:
+    assert api_base_label(api_base) == label

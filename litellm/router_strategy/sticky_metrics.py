@@ -1,10 +1,13 @@
 """Prometheus metrics for ``sticky-least-busy`` and ``sticky-least-busy-weighted``, under the fork's names
 and labels so existing dashboards keep working. Each strategy has its own metric names."""
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, TypeAlias
+from urllib.parse import urlparse, urlunparse
 
 if TYPE_CHECKING:
     from prometheus_client import Counter as PrometheusCounter
@@ -21,8 +24,39 @@ class _Instruments:
     fallbacks: "PrometheusCounter"
 
 
+_LabelSet: TypeAlias = tuple[str, str, str, str, str, str]
+
+
+class _BackendInfoLabels:
+    """The backend label sets last published per model group, so a backend that leaves a group stops
+    being reported for it."""
+
+    def __init__(self) -> None:
+        self._lock: Final = threading.Lock()
+        self._by_group: Mapping[str, frozenset[_LabelSet]] = MappingProxyType({})
+
+    def replace(
+        self, model_group: str, current: frozenset[_LabelSet]
+    ) -> tuple[frozenset[_LabelSet], frozenset[_LabelSet]]:
+        """The label sets that are new for the group and the ones that left it."""
+        with self._lock:
+            previous: Final = self._by_group.get(model_group, frozenset())
+            self._by_group = MappingProxyType({**self._by_group, model_group: current})
+        return current - previous, previous - current
+
+
+@dataclass(frozen=True, slots=True)
+class BackendInfo:
+    deployment_id: str
+    litellm_model: str | None
+    api_base: str | None
+    load_key: str
+
+
 @dataclass(frozen=True, slots=True)
 class _WeightedInstruments:
+    backend_info: "Gauge"
+    backend_info_labels: _BackendInfoLabels
     weight: "Gauge"
     normalized_load: "Gauge"
     healthy_count: "Gauge"
@@ -78,6 +112,13 @@ def _weighted_instruments() -> _WeightedInstruments | None:
     except ImportError:
         return None
     return _WeightedInstruments(
+        backend_info=Gauge(
+            "litellm_sticky_weighted_backend_info",
+            "Backend identity metadata for sticky weighted routing",
+            ["model_group", "deployment_id", "litellm_model", "api_base", "load_key", "load_key_source"],
+            multiprocess_mode="livemax",
+        ),
+        backend_info_labels=_BackendInfoLabels(),
         weight=Gauge(
             "litellm_sticky_weighted_deployment_weight",
             "Configured capacity weight used by the weighted sticky router",
@@ -144,6 +185,51 @@ def record_weighted_snapshot(model_group: str, deployment_ids: Sequence[str], sn
     instruments.reference_load.labels(model_group).set(snapshot.reference_load)
     instruments.threshold_load.labels(model_group).set(snapshot.threshold_load)
     instruments.effective_threshold.labels(model_group).set(snapshot.effective_threshold)
+
+
+def load_key_source(load_key: str) -> str:
+    """Where a load key came from, in the fork's label values."""
+    if load_key.startswith("explicit:"):
+        return "explicit"
+    if load_key.startswith("backend:"):
+        return "backend_model_api_base"
+    return "deployment_id"
+
+
+def api_base_label(api_base: str | None) -> str:
+    """``scheme://host[:port]/path`` without a trailing slash, so one backend reads the same however its
+    api_base was written."""
+    if not api_base:
+        return "unknown"
+    parsed: Final = urlparse(api_base if "://" in api_base else f"http://{api_base}")
+    if not parsed.scheme or parsed.hostname is None:
+        return api_base
+    host: Final = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc: Final = host if parsed.port is None else f"{host}:{parsed.port}"
+    return urlunparse((parsed.scheme, netloc, parsed.path.rstrip("/"), "", "", ""))
+
+
+def _label_set(model_group: str, backend: BackendInfo) -> _LabelSet:
+    return (
+        model_group or "unknown",
+        backend.deployment_id or "unknown",
+        backend.litellm_model or "unknown",
+        api_base_label(backend.api_base),
+        backend.load_key,
+        load_key_source(backend.load_key),
+    )
+
+
+def record_backend_info(model_group: str, backends: Sequence[BackendInfo]) -> None:
+    instruments: Final = _weighted_instruments()
+    if instruments is None:
+        return
+    current: Final = frozenset(_label_set(model_group, backend) for backend in backends)
+    added, removed = instruments.backend_info_labels.replace(model_group, current)
+    for labels in removed:
+        instruments.backend_info.remove(*labels)
+    for labels in added:
+        instruments.backend_info.labels(*labels).set(1)
 
 
 def record_unreadable_shared_counts(weighted: bool, model_group: str) -> None:

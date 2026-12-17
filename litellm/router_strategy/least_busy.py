@@ -24,7 +24,9 @@ from litellm.litellm_core_utils.batch_utils import is_batch_retrieve_call_type
 from litellm.redis.stores.router_usage import ROUTER_USAGE_TARGET
 from litellm.router_strategy.observed_load import ObservedLoadSync, ValueCache, observed_load_key, store_failures
 from litellm.router_strategy.sticky_metrics import (
+    BackendInfo,
     Snapshot,
+    record_backend_info,
     record_decision,
     record_unreadable_shared_counts,
     record_weighted_snapshot,
@@ -32,6 +34,7 @@ from litellm.router_strategy.sticky_metrics import (
 from litellm.router_strategy.sticky_routing import (
     StickyPolicy,
     backend_api_base,
+    backend_model,
     deployment_weights,
     load_key,
     overloaded,
@@ -174,6 +177,21 @@ def _scrapeable(
     bases: Final = (backend_api_base(deployment) for deployment in healthy_deployments)
     pairs: Final = zip(members, bases, strict=True)
     return tuple((member, base) for member, base in pairs if base is not None and not member.startswith("deployment:"))
+
+
+def _backend_infos(
+    healthy_deployments: Sequence[Mapping[str, object]], deployment_ids: tuple[str, ...]
+) -> tuple[BackendInfo, ...]:
+    pairs: Final = zip(healthy_deployments, deployment_ids, strict=True)
+    return tuple(
+        BackendInfo(
+            deployment_id=deployment_id,
+            litellm_model=backend_model(deployment),
+            api_base=backend_api_base(deployment),
+            load_key=load_key(deployment, deployment_id),
+        )
+        for deployment, deployment_id in pairs
+    )
 
 
 def _load_key_memo_key(deployment_id: str) -> str:
@@ -423,7 +441,7 @@ class LeastBusyLoggingHandler(CustomLogger):
         weights: Final = deployment_weights(policy, healthy_deployments)
         normalized: Final = tuple(load / weight for load, weight in zip(loads, weights, strict=True))
         if policy.weighted:
-            self._record_weighted(model_group, deployment_ids, weights, normalized)
+            self._record_weighted(model_group, healthy_deployments, deployment_ids, weights, normalized)
         preferred: Final = None if sticky_key is None else preferred_index(policy, deployment_ids, weights, sticky_key)
         if preferred is not None and not overloaded(policy, normalized, preferred):
             record_decision(policy.weighted, model_group, deployment_ids, loads, preferred, "sticky")
@@ -437,6 +455,7 @@ class LeastBusyLoggingHandler(CustomLogger):
     def _record_weighted(
         self,
         model_group: str,
+        healthy_deployments: Sequence[Mapping[str, object]],
         deployment_ids: tuple[str, ...],
         weights: tuple[float, ...],
         normalized: tuple[float, ...],
@@ -454,6 +473,7 @@ class LeastBusyLoggingHandler(CustomLogger):
             effective_threshold=threshold,
         )
         record_weighted_snapshot(model_group, deployment_ids, snapshot)
+        record_backend_info(model_group, _backend_infos(healthy_deployments, deployment_ids))
 
     @property
     def shares_backends(self) -> bool:
