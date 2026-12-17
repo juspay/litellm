@@ -3221,6 +3221,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/concurrent_request_logs/reset_mpr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Max Parallel Requests
+         * @description Clear a key's max_parallel_requests state so it takes requests again.
+         *
+         *     Use it when a key is stuck at its parallel request limit because slots were never released, for
+         *     example after a pod was killed mid-request. It deletes the key's shared in-flight gauge in Redis, and
+         *     the lease set a fork deployment keeps, so the next request starts from zero. Requests still running
+         *     keep going but no longer count against the limit. Proxy admins only.
+         */
+        post: operations["reset_max_parallel_requests_concurrent_request_logs_reset_mpr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/config/block_requests_for_models_without_pricing": {
         parameters: {
             query?: never;
@@ -47847,6 +47872,32 @@ export interface components {
          * @enum {string}
          */
         RequestType: "code_generation" | "code_understanding" | "technical_design" | "analytical_reasoning" | "writing" | "factual_lookup" | "general";
+        /** ResetMaxParallelRequestsRequest */
+        ResetMaxParallelRequestsRequest: {
+            /**
+             * Api Key
+             * @description The key's hashed token as the Virtual Keys page shows it. A raw sk- key is hashed first.
+             */
+            api_key: string;
+        };
+        /** ResetMaxParallelRequestsResponse */
+        ResetMaxParallelRequestsResponse: {
+            /**
+             * Api Key
+             * @description The hashed token whose parallel request state was cleared
+             */
+            api_key: string;
+            /**
+             * Deleted Keys
+             * @description The Redis keys that existed and were deleted
+             */
+            deleted_keys: string[];
+            /**
+             * Redis Available
+             * @description False when the proxy has no Redis, so there was no shared state to clear
+             */
+            redis_available: boolean;
+        };
         /** ResetSpendRequest */
         ResetSpendRequest: {
             /** Reset To */
@@ -62408,6 +62459,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_max_parallel_requests_concurrent_request_logs_reset_mpr_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetMaxParallelRequestsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetMaxParallelRequestsResponse"];
                 };
             };
             /** @description Validation Error */

@@ -869,6 +869,9 @@ from litellm.proxy.management_endpoints.management_v1 import (
     router as management_v1_router,
 )
 from litellm.proxy.management_endpoints.management_v1.common import MANAGEMENT_V1_PREFIX
+from litellm.proxy.management_endpoints.max_parallel_requests_endpoints import (
+    router as max_parallel_requests_router,
+)
 from litellm.proxy.management_endpoints.model_access_group_management_endpoints import (
     router as model_access_group_management_router,
 )
@@ -23511,6 +23514,7 @@ app.include_router(model_deprecation_alerts_router)
 app.include_router(alerts_router)
 app.include_router(coordination_redis_settings_router)
 app.include_router(user_agent_analytics_router)
+app.include_router(max_parallel_requests_router)
 app.include_router(gateway_request_router)
 app.include_router(request_error_router)
 app.include_router(telemetry_router)

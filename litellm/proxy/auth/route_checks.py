@@ -44,6 +44,7 @@ _PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES: Final = frozenset(
         "/management/v1/users/bulk_delete",
         "/user/bulk_update",
         "/user/update/batch",
+        "/concurrent_request_logs/reset_mpr",
         # team
         "/team/new",
         "/management/v1/teams/{team_id}/members/bulk_delete",
@@ -956,6 +957,7 @@ class RouteChecks:
             "/management/v1/users/bulk_delete",
             "/user/bulk_update",
             "/user/update/batch",
+            "/concurrent_request_logs/reset_mpr",
             "/team/new",
             "/management/v1/teams/{team_id}/members/bulk_delete",
             "/management/v1/teams/{team_id}/members/bulk_update",
