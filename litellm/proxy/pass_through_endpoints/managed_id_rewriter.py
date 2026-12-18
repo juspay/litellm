@@ -446,8 +446,8 @@ async def _guard_raw_provider_id(
                 where={"flat_model_file_ids": {"has": raw_id}},
             )
         except Exception:
-            verbose_proxy_logger.debug("managed_id_rewriter: raw file-id guard lookup failed", exc_info=True)
-            return
+            verbose_proxy_logger.warning("managed_id_rewriter: raw file-id guard lookup failed", exc_info=True)
+            raise HTTPException(status_code=404, detail="Managed resource not found.")
         provider_rows: Final = [
             row for row in (candidates or []) if _managed_id_matches_provider(row.unified_file_id, provider)
         ]
@@ -467,8 +467,8 @@ async def _guard_raw_provider_id(
                 where={"model_object_id": f"passthrough:{provider}:{raw_id}"}
             )
         except Exception:
-            verbose_proxy_logger.debug("managed_id_rewriter: raw object-id guard lookup failed", exc_info=True)
-            return
+            verbose_proxy_logger.warning("managed_id_rewriter: raw object-id guard lookup failed", exc_info=True)
+            raise HTTPException(status_code=404, detail="Managed resource not found.")
         if existing is not None and not can_access_resource(user_api_key_dict, existing.created_by, existing.team_id):
             raise HTTPException(status_code=404, detail="Managed resource not found.")
 
@@ -529,8 +529,10 @@ async def _mint_or_reuse_file(
                 order={"created_at": "asc"},
             )
         except Exception:
+            verbose_proxy_logger.warning("managed_id_rewriter: file dedup lookup failed", exc_info=True)
+            if not is_create_route:
+                raise HTTPException(status_code=404, detail="Managed resource not found.")
             candidates = []
-            verbose_proxy_logger.debug("managed_id_rewriter: file dedup lookup failed", exc_info=True)
         provider_rows: Final = [
             row for row in (candidates or []) if _managed_id_matches_provider(row.unified_file_id, provider)
         ]

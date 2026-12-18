@@ -712,6 +712,45 @@ class TestRewriteResponseIds:
         assert result is body  # same object, unchanged
 
     @pytest.mark.asyncio
+    async def test_file_dedup_failure_denies_non_create_response(self):
+        from fastapi import HTTPException
+
+        pc: Final = _prisma_client_passthrough_managed()
+        pc.db.litellm_managedfiletable.find_many = AsyncMock(side_effect=Exception("db down"))
+        with pytest.raises(HTTPException) as exc_info:
+            await rewrite_response_ids(
+                provider="openai",
+                method="GET",
+                route="/openai/v1/batches/batch_dedup_down",
+                body={"id": "batch_dedup_down", "input_file_id": "file-dedup-down"},
+                user_api_key_dict=_user_passthrough_managed(),
+                prisma_client=pc,
+                managed_files_hook=_managed_files_hook(),
+            )
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Managed resource not found."
+
+    @pytest.mark.asyncio
+    async def test_file_dedup_failure_still_allows_create_response(self):
+        pc: Final = _prisma_client_passthrough_managed()
+        pc.db.litellm_managedfiletable.find_many = AsyncMock(side_effect=Exception("db down"))
+        hook: Final = _managed_files_hook()
+        result: Final = await rewrite_response_ids(
+            provider="openai",
+            method="POST",
+            route="/openai/v1/files",
+            body={"id": "file-new-after-lookup-failure", "object": "file"},
+            user_api_key_dict=_user_passthrough_managed(),
+            prisma_client=pc,
+            managed_files_hook=hook,
+        )
+        managed_id: Final = decode(result["id"])
+        assert managed_id is not None
+        assert managed_id.provider == "openai"
+        assert managed_id.raw_provider_id == "file-new-after-lookup-failure"
+        hook.store_unified_file_id.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_dedup_reuses_existing_file_row(self):
         """File uploaded via passthrough, then referenced in a batch — no new row."""
         existing_managed_id = new_managed_id("openai", "file-abc")
@@ -1637,6 +1676,40 @@ class TestRawProviderIdInputGuard:
                 _managed_files_hook(),
             )
         assert exc_info.value.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_raw_file_lookup_failure_denies_path(self):
+        from fastapi import HTTPException
+
+        pc: Final = _prisma_client_passthrough_managed()
+        pc.db.litellm_managedfiletable.find_many = AsyncMock(side_effect=Exception("db down"))
+        with pytest.raises(HTTPException) as exc_info:
+            await rewrite_path_ids(
+                "/openai/v1/files/file-lookup-down",
+                "openai",
+                _user_passthrough_managed(),
+                pc,
+                _managed_files_hook(),
+            )
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Managed resource not found."
+
+    @pytest.mark.asyncio
+    async def test_raw_object_lookup_failure_denies_path(self):
+        from fastapi import HTTPException
+
+        pc: Final = _prisma_client_passthrough_managed()
+        pc.db.litellm_managedobjecttable.find_first = AsyncMock(side_effect=Exception("db down"))
+        with pytest.raises(HTTPException) as exc_info:
+            await rewrite_path_ids(
+                "/openai/v1/batches/batch_lookup_down/cancel",
+                "openai",
+                _user_passthrough_managed(),
+                pc,
+                _managed_files_hook(),
+            )
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.detail == "Managed resource not found."
 
     @pytest.mark.asyncio
     async def test_raw_file_owned_by_caller_passes_through(self):
