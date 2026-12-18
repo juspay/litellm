@@ -64,5 +64,7 @@ litellm/deploy/docker/**
 !litellm/deploy/docker/docker-entrypoint.sh
 !litellm/deploy/docker/strip_distrusted_cas.py
 !litellm/deploy/docker/prod_entrypoint.py
+!litellm/deploy/docker/trust_private_ca.py
+!litellm/deploy/docker/juspay-gpu-root.crt
 !litellm/deploy/docker/scan_bundled_crypto.sh
 !litellm/deploy/docker/fips_elf_inventory.txt

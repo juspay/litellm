@@ -154,3 +154,7 @@ coverage-rust.xml
 # make lens-dev worker token, generated config and logs
 .lens-dev/
 .mypy_cache/
+
+# never commit private keys
+*.key
+*.srl

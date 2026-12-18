@@ -64,3 +64,5 @@ litellm/deploy/docker/**
 !litellm/deploy/docker/docker-entrypoint.sh
 !litellm/deploy/docker/strip_distrusted_cas.py
 !litellm/deploy/docker/prod_entrypoint.py
+!litellm/deploy/docker/trust_private_ca.py
+!litellm/deploy/docker/juspay-gpu-root.crt

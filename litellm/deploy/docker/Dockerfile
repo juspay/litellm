@@ -221,6 +221,13 @@ COPY litellm/ui/docker-entrypoint.d/40-litellm-runtime-config.sh /app/ui/docker-
 COPY litellm/deploy/docker/strip_distrusted_cas.py /tmp/strip_distrusted_cas.py
 RUN python /tmp/strip_distrusted_cas.py && rm /tmp/strip_distrusted_cas.py
 
+# Trust the private root CA of our self-hosted vLLM endpoints: appended to certifi's bundle (httpx and aiohttp read
+# it rather than the OS store) and to the system bundle. After the strip above, whose `update-ca-certificates --fresh`
+# rewrites the system bundle; fails the build unless every bundle trusts the root afterwards.
+COPY litellm/deploy/docker/juspay-gpu-root.crt /usr/local/share/ca-certificates/juspay-gpu-root.crt
+COPY litellm/deploy/docker/trust_private_ca.py /tmp/trust_private_ca.py
+RUN python /tmp/trust_private_ca.py /usr/local/share/ca-certificates/juspay-gpu-root.crt && rm /tmp/trust_private_ca.py
+
 RUN find /app/.venv -depth -type d -path "*/tornado/test" -exec rm -rf {} + && \
     python -m compileall -q -j0 --invalidation-mode checked-hash \
         "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" && \
