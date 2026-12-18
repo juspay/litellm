@@ -511,6 +511,31 @@ async def _record_streaming_client_disconnect_if_needed(
     return True
 
 
+async def _log_non_streaming_client_disconnect(  # pyright: ignore[reportUnusedFunction]  # every endpoint's cancellation handler in proxy_server calls this
+    request: Request | None, request_data: dict[str, object]
+) -> None:
+    """Write the 499 row a cancelled non-streaming request would otherwise never record.
+
+    ``CancelledError`` is a ``BaseException``, so it skips the endpoint's ``except Exception``
+    and the failure logger that writes the spend row. The request still released its
+    max_parallel_requests slot, so reconciling in-flight counts from spend logs disagreed with
+    the lease count, and the cancelled request vanished from billing.
+
+    Must be awaited from an ``except CancelledError`` handler. The logging is shielded so the
+    teardown of the cancelled task cannot cancel the row we are trying to write. Safe to call
+    after a converted 499, since ``async_failure_handler`` skips a call that already logged one.
+    """
+    with anyio.CancelScope(shield=True):
+        await _record_streaming_client_disconnect_if_needed(request, request_data, client_disconnected=True)
+        ProxyLogging.fire_deferred_stream_logging(request_data)
+        logging_obj: Final[object | None] = request_data.get("litellm_logging_obj")
+        if isinstance(logging_obj, _LogsAFailure):
+            await logging_obj.async_failure_handler(
+                exception=asyncio.CancelledError(LITELLM_CLIENT_DISCONNECT_DETAIL),
+                traceback_exception="",
+            )
+
+
 def _deferred_stream_logging_is_armed(request_data: Mapping[str, object]) -> bool:
     logging_obj: Final = request_data.get("litellm_logging_obj")
     if logging_obj is None:
@@ -860,6 +885,11 @@ def _as_success_dispatcher(logging_obj: _DispatchesSuccessHandlers) -> _Dispatch
 
 class _ClosesAsync(Protocol):
     def aclose(self) -> Awaitable[object]: ...
+
+
+@runtime_checkable
+class _LogsAFailure(Protocol):
+    async def async_failure_handler(self, exception: BaseException, traceback_exception: str) -> object: ...
 
 
 class _DumpsStreamChunk(Protocol):

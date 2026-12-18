@@ -552,6 +552,7 @@ from litellm.proxy.common_request_processing import (  # noqa: F401, RUF100  # l
     KNOWN_PROXY_ROUTES,
     ProxyBaseLLMRequestProcessing,
     _is_azure_model_router_request,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
+    _log_non_streaming_client_disconnect,  # pyright: ignore[reportPrivateUsage]  # every endpoint's cancellation handler writes the same 499 row
     _should_return_raw_model_name,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
     close_guarded_stream,
     create_response,
@@ -13468,6 +13469,9 @@ async def chat_completion(
             return model_dump_with_preserved_fields(result, exclude_unset=True)
         else:
             return result
+    except asyncio.CancelledError:
+        await _log_non_streaming_client_disconnect(request=request, request_data=base_llm_response_processor.data)
+        raise
     except ModifyResponseException as e:
         if data.get("stream") is True:
             return await _stream_chat_passthrough_block(e, user_api_key_dict, request)

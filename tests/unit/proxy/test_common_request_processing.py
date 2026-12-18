@@ -17718,3 +17718,58 @@ def test_get_custom_headers_leave_a_plain_request_without_a_fallback_reason() ->
 
     assert headers["x-litellm-attempted-fallbacks"] == "0"
     assert "x-litellm-fallback-reason" not in headers
+
+
+class TestCancelledNonStreamingRequestWritesItsSpendRow:
+    """A cancelled non-streaming request must still leave a 499 spend row.
+
+    CancelledError is a BaseException, so it skips the endpoint's `except Exception` and the
+    failure logger that writes the row, while the request did release its max_parallel_requests
+    slot. Reconciling in-flight counts from spend logs then disagreed with the lease count and
+    the cancelled request disappeared from billing.
+    """
+
+    @staticmethod
+    def _logging_obj() -> MagicMock:
+        logging_obj: Final = MagicMock()
+        logging_obj.model_call_details = {"litellm_params": {}}
+        logging_obj.async_failure_handler = AsyncMock()
+        logging_obj._on_deferred_stream_complete = None
+        return logging_obj
+
+    @pytest.mark.asyncio
+    async def test_the_cancelled_request_is_marked_as_a_499_client_disconnect(self):
+        from litellm.proxy.common_request_processing import _log_non_streaming_client_disconnect
+
+        logging_obj: Final = self._logging_obj()
+        request_data: Final = {"litellm_call_id": "call-1", "litellm_logging_obj": logging_obj}
+
+        await _log_non_streaming_client_disconnect(request=None, request_data=request_data)
+
+        litellm_params: Final = logging_obj.model_call_details["litellm_params"]
+        assert litellm_params["metadata"]["client_disconnected"] is True
+        assert litellm_params["metadata"]["error_information"]["error_code"] == "499"
+        assert request_data["metadata"]["error_information"]["error_code"] == "499"
+
+    @pytest.mark.asyncio
+    async def test_the_failure_logger_runs_for_the_cancelled_request(self):
+        from litellm.proxy.common_request_processing import _log_non_streaming_client_disconnect
+
+        logging_obj: Final = self._logging_obj()
+
+        await _log_non_streaming_client_disconnect(
+            request=None, request_data={"litellm_logging_obj": logging_obj}
+        )
+
+        logging_obj.async_failure_handler.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_never_built_a_logging_object_still_records_the_disconnect(self):
+        from litellm.proxy.common_request_processing import _log_non_streaming_client_disconnect
+
+        request_data: Final = {"litellm_call_id": "call-2"}
+
+        await _log_non_streaming_client_disconnect(request=None, request_data=request_data)
+
+        assert request_data["metadata"]["client_disconnected"] is True
+        assert request_data["litellm_params"]["metadata"]["error_information"]["error_code"] == "499"
