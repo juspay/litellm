@@ -25859,3 +25859,29 @@ async def test_key_team_changes_cannot_remove_inherited_header_policy(
         return
     result: Final = await call
     assert result["team_id"] == new_team
+
+
+def test_a_user_cannot_make_a_key_for_another_user_even_with_assertions_stripped() -> None:
+    import subprocess
+    import sys
+
+    check: Final = (
+        "import litellm\n"
+        f"assert litellm.__file__ == {litellm.__file__!r}, litellm.__file__\n"
+        "from fastapi import HTTPException\n"
+        "from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth\n"
+        "from litellm.proxy.management_endpoints.key_management_endpoints import _is_allowed_to_make_key_request\n"
+        "caller = UserAPIKeyAuth(user_id='alice', user_role=LitellmUserRoles.INTERNAL_USER)\n"
+        "try:\n"
+        "    _is_allowed_to_make_key_request(user_api_key_dict=caller, user_id='bob', team_id=None)\n"
+        "except HTTPException as refused:\n"
+        "    print(refused.status_code)\n"
+        "else:\n"
+        "    print('allowed')\n"
+    )
+
+    outcome: Final = subprocess.run(
+        [sys.executable, "-P", "-O", "-c", check], capture_output=True, text=True, check=True, timeout=300
+    )
+
+    assert outcome.stdout.strip().splitlines()[-1] == "403"

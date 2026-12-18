@@ -765,9 +765,10 @@ def _is_allowed_to_make_key_request(
     if user_api_key_dict.user_role is not None and user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN.value:
         return True
 
-    if user_id is not None:
-        assert user_id == user_api_key_dict.user_id, (
-            f"User can only create keys for themselves. Got user_id={user_id}, Your ID={user_api_key_dict.user_id}"
+    if user_id is not None and user_id != user_api_key_dict.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"User can only create keys for themselves. Got user_id={user_id}, Your ID={user_api_key_dict.user_id}",
         )
 
     if team_id is not None:
@@ -1065,11 +1066,8 @@ def common_key_access_checks(
             user_id=user_id or data.user_id,
             team_id=data.team_id,
         )
-    except AssertionError as e:
-        raise HTTPException(
-            status_code=403,
-            detail=str(e),
-        )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=500,
