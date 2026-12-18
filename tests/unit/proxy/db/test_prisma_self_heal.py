@@ -774,3 +774,104 @@ async def test_a_crash_reconnect_falls_back_to_the_environment_when_no_url_was_p
         )
 
     assert rebuilt is True
+
+
+def _prisma_constructor_calls(prisma_module: MagicMock) -> list[dict[str, object]]:
+    constructor_calls: Final[list[dict[str, object]]] = []  # mutable-ok: records the external constructor kwargs
+
+    class _ConstructedPrisma:
+        def __init__(self, **kwargs: object) -> None:
+            constructor_calls.append(kwargs)
+
+        def is_connected(self) -> bool:
+            return True
+
+        async def connect(self) -> None:
+            return None
+
+    def _datasource(url: str) -> dict[str, str]:
+        return {"url": url}
+
+    prisma_module.Prisma = _ConstructedPrisma
+    prisma_module.types.DatasourceOverride = _datasource
+    return constructor_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_http_client", [False, True])
+async def test_the_writer_is_built_with_the_configured_url_in_both_http_modes(
+    mock_proxy_logging: AsyncMock,
+    mock_prisma_binary: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    with_http_client: bool,
+) -> None:
+    monkeypatch.delenv("DATABASE_URL_READ_REPLICA", raising=False)
+    monkeypatch.delenv("IAM_TOKEN_DB_AUTH", raising=False)
+    monkeypatch.delenv("AZURE_POSTGRESQL_AUTH", raising=False)
+    constructor_calls: Final = _prisma_constructor_calls(mock_prisma_binary)
+    configured_url: Final = "postgresql://from-secret-manager/litellm"
+    http_client: Final = httpx.AsyncClient() if with_http_client else None
+
+    try:
+        PrismaClient(
+            database_url=configured_url,
+            proxy_logging_obj=mock_proxy_logging,
+            http_client=http_client,
+        )
+    finally:
+        if http_client is not None:
+            await http_client.aclose()
+
+    http_options: Final = {"http": http_client} if http_client is not None else {}
+    assert constructor_calls == [http_options | {"datasource": {"url": configured_url}}]
+
+
+@pytest.mark.asyncio
+async def test_a_non_token_crash_reconnect_passes_the_retained_url_to_the_replacement(
+    mock_proxy_logging: AsyncMock,
+    mock_prisma_binary: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DATABASE_URL_READ_REPLICA", raising=False)
+    monkeypatch.delenv("IAM_TOKEN_DB_AUTH", raising=False)
+    monkeypatch.delenv("AZURE_POSTGRESQL_AUTH", raising=False)
+    constructor_calls: Final = _prisma_constructor_calls(mock_prisma_binary)
+    configured_url: Final = "postgresql://from-secret-manager/litellm"
+    client: Final = PrismaClient(database_url=configured_url, proxy_logging_obj=mock_proxy_logging)
+    client._engine_confirmed_dead = True
+    client._start_engine_watcher = AsyncMock()
+
+    with patch.dict(os.environ, {"DATABASE_URL": "postgresql://from-environment/litellm"}):
+        rebuilt: Final = await client.attempt_db_reconnect(reason="unit_test_configured_url", force=True)
+
+    assert rebuilt is True
+    assert constructor_calls == [
+        {"datasource": {"url": configured_url}},
+        {"datasource": {"url": configured_url}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_token_auth_crash_reconnect_does_not_reuse_the_initial_credential_url(
+    mock_proxy_logging: AsyncMock,
+    mock_prisma_binary: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IAM_TOKEN_DB_AUTH", "true")
+    monkeypatch.delenv("AZURE_POSTGRESQL_AUTH", raising=False)
+    monkeypatch.delenv("DATABASE_URL_READ_REPLICA", raising=False)
+    constructor_calls: Final = _prisma_constructor_calls(mock_prisma_binary)
+    client: Final = PrismaClient(
+        database_url="postgresql://initial-token@database/litellm", proxy_logging_obj=mock_proxy_logging
+    )
+    client._engine_confirmed_dead = True
+    client._start_engine_watcher = AsyncMock()
+
+    with patch.dict(os.environ, {"DATABASE_URL": "postgresql://fresh-token@database/litellm"}):
+        rebuilt: Final = await client.attempt_db_reconnect(reason="unit_test_token_refresh", force=True)
+
+    assert rebuilt is True
+    assert constructor_calls == [
+        {"datasource": {"url": "postgresql://initial-token@database/litellm"}},
+        {},
+    ]

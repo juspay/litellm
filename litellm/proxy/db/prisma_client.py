@@ -799,10 +799,9 @@ class PrismaWrapper:
         loop for 30-120+ seconds when the engine is stuck on TCP close,
         breaking `/health/liveliness` and causing Kubernetes pod restarts.
 
-        The writer wrapper relies on Prisma re-reading `DATABASE_URL` from env;
-        the reader wrapper opts into `recreate_uses_datasource=True` so the
-        new URL is passed explicitly via `datasource={"url": ...}` (Prisma
-        does not auto-read alternate env vars like DATABASE_URL_READ_REPLICA).
+        A reader or non-token writer opts into `recreate_uses_datasource=True`, which passes
+        the new URL explicitly. Token-authenticated writers keep reading `DATABASE_URL` so
+        a fresh credential is preferred over the URL retained from an earlier connection.
 
         Serializes all recreations through `self._reconnection_lock` so the
         IAM-refresh path and the engine-death/transport-error reconnect paths

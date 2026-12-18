@@ -1023,10 +1023,8 @@ async def test_reader_recreate_uses_datasource_override(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_writer_recreate_does_not_use_datasource(monkeypatch):
-    """Writer keeps relying on Prisma reading DATABASE_URL from env — datasource
-    override must NOT leak into the writer path (would override the freshly
-    rotated env var)."""
+async def test_token_authenticated_writer_recreate_prefers_fresh_environment_credentials(monkeypatch):
+    """A token writer keeps reading DATABASE_URL so a refresh cannot reuse the stale initial URL."""
     from litellm.proxy.db.prisma_client import PrismaWrapper
 
     captured_kwargs: Dict[str, Any] = {}
@@ -1153,7 +1151,10 @@ def test_prisma_client_init_keeps_reader_tls_params_on_the_minted_iam_url(
         "sslcert": ["/certs/root.pem"],
         "sslaccept": ["strict"],
     }
-    assert prisma_factory.call_args_list == [call(), call(datasource={"url": reader_url})]
+    assert prisma_factory.call_args_list == [
+        call(datasource={"url": "postgresql://writer@writer.aurora.local:5432/litellm"}),
+        call(datasource={"url": reader_url}),
+    ]
 
 
 @pytest.mark.asyncio

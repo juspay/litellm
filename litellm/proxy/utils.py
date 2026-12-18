@@ -6423,13 +6423,18 @@ class PrismaClient:
         writer_log_prefix: Final = "[writer]" if read_replica_url else ""
         if http_client is not None:
             writer_wrapper = PrismaWrapper(
-                original_prisma=Prisma(http=http_client),
+                original_prisma=Prisma(
+                    http=http_client,
+                    datasource=DatasourceOverride(url=database_url),
+                ),
+                recreate_uses_datasource=writer_token_auth is None,
                 token_auth=writer_token_auth,
                 log_prefix=writer_log_prefix,
             )
         else:
             writer_wrapper = PrismaWrapper(
-                original_prisma=Prisma(),
+                original_prisma=Prisma(datasource=DatasourceOverride(url=database_url)),
+                recreate_uses_datasource=writer_token_auth is None,
                 token_auth=writer_token_auth,
                 log_prefix=writer_log_prefix,
             )

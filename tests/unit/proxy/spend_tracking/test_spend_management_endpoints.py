@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -9372,7 +9373,8 @@ class _PrismaJournal:
         self.statements: tuple[tuple[str, str], ...] = ()
 
     def __call__(self, **kwargs: object) -> "_ReadOnlyReplicaPrisma":
-        return _ReadOnlyReplicaPrisma(self, "reader" if "datasource" in kwargs else "writer")
+        is_reader: Final = kwargs.get("datasource") == {"url": os.getenv("DATABASE_URL_READ_REPLICA")}
+        return _ReadOnlyReplicaPrisma(self, "reader" if is_reader else "writer")
 
     def record(self, role: str, query: str) -> None:
         self.statements = (*self.statements, (role, query.strip()))
