@@ -487,3 +487,48 @@ def test_bearer_tokens_open_only_in_the_fips_mode_that_minted_them(
     start_as_fips_build(monkeypatch, False)
     assert decrypt_bearer_token(fips, prefix="kind_a_") is None
     assert decrypt_bearer_token(standard, prefix="kind_a_") == "session"
+
+
+# Written by the fork's encrypt_value_helper (fork head 59ff5b7ca3) under LITELLM_SALT_KEY=_FORK_SALT_KEY.
+_FORK_SALT_KEY: Final = "fork-salt-key-for-tests"
+_FORK_V3_VALUE: Final = "v3:hkdf:O6pNqh8N4C3M9nr8--RraD-ilCqeSXQUVl7brFjYK0lzeZaEZZ1bYKj-vbkg"
+_FORK_V4_VALUE: Final = (
+    "v4:ctx:37:LiteLLM_MCPServerTable:env_vars.value8RSjdgKRxeKDZuIkPXcDUX4Bcs-rqjbinAfs_Qrg_EC8oj4UR0dHtRaqvqJ0"
+)
+
+
+@pytest.mark.parametrize(
+    ("stored", "plaintext"), [(_FORK_V3_VALUE, "sk-fork-v3-secret"), (_FORK_V4_VALUE, "sk-fork-v4-secret")]
+)
+def test_values_the_fork_encrypted_decrypt_after_the_upgrade(
+    monkeypatch: pytest.MonkeyPatch, stored: str, plaintext: str
+) -> None:
+    monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_SALT_KEY)
+
+    assert decrypt_value_helper(value=stored, key="credential") == plaintext
+    assert encrypt_decrypt_utils.decrypt_if_encrypted_with(stored, _FORK_SALT_KEY) == plaintext
+    assert encrypt_decrypt_utils.decrypt_if_encrypted_with(stored, "another-salt-key") is None
+
+
+def test_a_fork_v4_value_whose_context_was_rewritten_does_not_decrypt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_SALT_KEY)
+    transplanted: Final = _FORK_V4_VALUE.replace(
+        "LiteLLM_MCPServerTable:env_vars.value", "LiteLLM_MCPServerTable:env_vars.other"
+    )
+
+    assert decrypt_value_helper(value=transplanted, key="credential", exception_type="debug") is None
+    assert decrypt_value_helper(value="v4:ctx:x:abc", key="credential", exception_type="debug") is None
+
+
+def test_the_credential_migration_rewrites_a_fork_value_in_the_upstream_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.management_endpoints.credential_migration import classify_value, reencrypt_value
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_SALT_KEY)
+    monkeypatch.setattr(proxy_server, "general_settings", {"encryption_algorithm": "aes-256-gcm"})
+
+    migrated: Final = reencrypt_value(_FORK_V3_VALUE)
+
+    assert classify_value(_FORK_V3_VALUE) == "legacy"
+    assert isinstance(migrated, str)
+    assert migrated.startswith(encrypt_decrypt_utils.V2_GCM_PREFIX)
+    assert decrypt_value_helper(value=migrated, key="credential") == "sk-fork-v3-secret"

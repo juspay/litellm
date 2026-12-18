@@ -20,6 +20,15 @@ V2_GCM_PREFIX: Final = "v2:gcm:"
 
 _V2_GCM_PREFIX: Final = V2_GCM_PREFIX
 
+# Formats the fork wrote, read here so its stored values survive the upgrade. Both key AES-256-GCM with
+# HKDF-SHA256 of the salt key. v4 also embeds the "table:field" it was written for, framed as
+# "<byte length>:<context>", and authenticates "litellm-at-rest:" + context as the AAD.
+V3_HKDF_PREFIX: Final = "v3:hkdf:"
+V4_CTX_PREFIX: Final = "v4:ctx:"
+_AES_GCM_PREFIXES: Final = (V2_GCM_PREFIX, V3_HKDF_PREFIX, V4_CTX_PREFIX)
+_FORK_HKDF_INFO: Final = b"litellm-at-rest-encryption-v1"
+_FORK_CONTEXT_AAD_PREFIX: Final = b"litellm-at-rest:"
+
 # general_settings key selecting the at-rest encryption algorithm for new writes.
 # Default preserves the legacy algorithm so existing deployments are byte-for-byte
 # unchanged until they explicitly opt in. Decrypt is always format-detecting, so
@@ -302,6 +311,31 @@ def _encrypt_aes_gcm(value: str, signing_key: str) -> str | None:
     return None if sealed is None else V2_GCM_PREFIX + base64.urlsafe_b64encode(sealed).decode("utf-8")
 
 
+def _fork_hkdf_key(signing_key: str) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_FORK_HKDF_INFO).derive(signing_key.encode())
+
+
+def _open_fork_aes_gcm(value: str, signing_key: str) -> str:
+    """Decrypt a ``v3:hkdf:`` or ``v4:ctx:`` value the fork wrote."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if value.startswith(V3_HKDF_PREFIX):
+        sealed: Final = base64.urlsafe_b64decode(value[len(V3_HKDF_PREFIX) :])
+        return AESGCM(_fork_hkdf_key(signing_key)).decrypt(sealed[:12], sealed[12:], None).decode("utf-8")
+    length, _, framed = value[len(V4_CTX_PREFIX) :].partition(":")
+    context_bytes: Final = int(length)
+    context: Final = framed.encode("utf-8")[:context_bytes]
+    body: Final = base64.urlsafe_b64decode(framed.encode("utf-8")[context_bytes:])
+    return (
+        AESGCM(_fork_hkdf_key(signing_key))
+        .decrypt(body[:12], body[12:], _FORK_CONTEXT_AAD_PREFIX + context)
+        .decode("utf-8")
+    )
+
+
 def _decrypt_aes_gcm(value: str, signing_key: str) -> str:
     """Decrypt a versioned ``v2:gcm:`` string produced by :func:`_encrypt_aes_gcm`."""
     sealed: Final = base64.urlsafe_b64decode(value[len(V2_GCM_PREFIX) :])
@@ -407,6 +441,8 @@ def _decrypt_with_signing_key(value: str, signing_key: str) -> str:
     # The prefix is the algorithm tag the legacy nacl format never carried.
     if value.startswith(V2_GCM_PREFIX):
         return _decrypt_aes_gcm(value=value, signing_key=signing_key)
+    if value.startswith((V3_HKDF_PREFIX, V4_CTX_PREFIX)):
+        return _open_fork_aes_gcm(value=value, signing_key=signing_key)
 
     return decrypt_value(value=_legacy_ciphertext_bytes(value), signing_key=signing_key)
 
@@ -418,7 +454,7 @@ def decrypt_if_encrypted_with(value: str, signing_key: str) -> str | None:
     try:
         # base64 decoding skips characters outside its alphabet, so "" and "*" decode to no bytes,
         # which decrypt_value reads as an empty plaintext under any key.
-        decodes_to_nothing: Final = not value.startswith(V2_GCM_PREFIX) and not _legacy_ciphertext_bytes(value)
+        decodes_to_nothing: Final = not value.startswith(_AES_GCM_PREFIXES) and not _legacy_ciphertext_bytes(value)
         return None if decodes_to_nothing else _decrypt_with_signing_key(value=value, signing_key=signing_key)
     except Exception:  # noqa: BLE001  # base64, nacl and AES-GCM each raise their own "not a ciphertext" type
         return None
