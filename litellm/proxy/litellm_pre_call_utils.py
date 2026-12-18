@@ -3571,11 +3571,15 @@ async def add_litellm_data_to_request(
         getattr(request.state, "litellm_roi_estimator", False) is True
     )
 
-    vision_fallback: Final = _vision_fallback_for(data, general_settings, llm_router)
+    vision_fallback: Final = _vision_fallback_for(
+        data,  # pyright: ignore[reportUnknownArgumentType]  # data is the proxy's legacy untyped request dictionary
+        general_settings,
+        llm_router,
+    )
     if vision_fallback is not None:
         verbose_proxy_logger.info(
             "vision fallback: rerouting a request carrying an image from %s to %s",
-            data.get("model"),
+            data.get("model"),  # pyright: ignore[reportUnknownArgumentType]  # the legacy request dictionary supplies an optional model name
             vision_fallback,
         )
         data[_metadata_variable_name].update(
@@ -4460,7 +4464,11 @@ def _carries_an_image(messages: object) -> bool:
     """Whether any turn of the conversation sends an image the model has to read."""
     if not isinstance(messages, Sequence) or isinstance(messages, (str, bytes)):
         return False
-    return any(audio_or_image_in_message_content(message) for message in messages if isinstance(message, dict))
+    return any(
+        audio_or_image_in_message_content(message)  # pyright: ignore[reportArgumentType,reportUnknownVariableType]  # downstream owns message-shape validation; this probes legacy request dictionaries
+        for message in messages
+        if isinstance(message, dict)
+    )
 
 
 def _deployment_supports_vision(model: str, llm_router: "Router | None") -> bool:
@@ -4473,7 +4481,7 @@ def _deployment_supports_vision(model: str, llm_router: "Router | None") -> bool
     model for instance, has no deployment to ask and is left to the cost map.
     """
     if llm_router is not None and model in llm_router.model_group_alias.keys() | {
-        str(entry.get("model_name")) for entry in llm_router.get_model_list()
+        str(entry.get("model_name")) for entry in llm_router.get_model_list() or ()
     }:
         group_info: Final = llm_router.get_model_group_info(model)
         if group_info is not None and group_info.supports_vision:

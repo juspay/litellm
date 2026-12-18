@@ -21,6 +21,8 @@ from re import Pattern
 from types import MappingProxyType
 from typing import Final
 
+from pydantic import TypeAdapter
+
 from litellm.proxy.guardrails.guardrail_hooks.litellm_content_filter.patterns import (
     PATTERN_CATEGORIES,
     PREBUILT_PATTERNS,
@@ -153,14 +155,18 @@ def redact_text(text: object) -> object:
     return _apply_redactions(text)
 
 
+_JSON_OBJECT_ADAPTER: Final = TypeAdapter(Mapping[str, object])
+
+
 def _redact_value(value: object) -> object:
     match value:
         case str():
             return redact_text(value)
         case dict():
-            return {key: _redact_value(item) for key, item in value.items()}
+            mapping: Final = _JSON_OBJECT_ADAPTER.validate_python(value)
+            return {key: _redact_value(item) for key, item in mapping.items()}
         case list():
-            return [_redact_value(item) for item in value]
+            return [_redact_value(item) for item in value]  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]  # JSON array items arrive untyped
         case _:
             return value
 

@@ -90,13 +90,18 @@ class KMSKeyReference:
 def _fetch_kms_public_key(resource_name: str) -> bytes:
     import google.auth
     import google.auth.transport.requests
+    from google.auth.credentials import Credentials
     from google.auth.exceptions import GoogleAuthError
     from requests.exceptions import RequestException
 
     try:
-        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        credentials: Final[Credentials] = (  # pyright: ignore[reportUnknownVariableType]  # google.auth.default has no typed ADC return
+            google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])[0]
+        )
         credentials.refresh(google.auth.transport.requests.Request())
-        session: Final = google.auth.transport.requests.AuthorizedSession(credentials)
+        session: Final = google.auth.transport.requests.AuthorizedSession(  # pyright: ignore[reportUnknownArgumentType]  # ADC credentials are untyped upstream
+            credentials
+        )
         response: Final = session.get(_KMS_PUBLIC_KEY_URL.format(resource_name), timeout=10)
     except (GoogleAuthError, RequestException) as e:
         raise ValueError(f"could not fetch Cloud KMS public key for {resource_name!r}: {e}") from e
@@ -115,7 +120,7 @@ def _adc_project() -> str:
     from google.auth.exceptions import GoogleAuthError
 
     try:
-        _, project = google.auth.default()
+        _, project = google.auth.default()  # pyright: ignore[reportUnknownVariableType]  # ADC's unused credential return is untyped upstream
     except GoogleAuthError as e:
         raise ValueError(
             f"{GCS_LOG_ENCRYPTION_KMS_KEY} needs a GCP project from workload identity / ADC, which failed: {e}"

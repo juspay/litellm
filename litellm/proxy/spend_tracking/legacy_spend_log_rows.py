@@ -733,8 +733,8 @@ def _logged_usage_object(usage: Mapping[str, object], clean_metadata: Mapping[st
     """The usage object the row reports cache tokens from, the response's or the logged fallback."""
     if "prompt_tokens_details" in usage:
         return usage
-    logged: Final = clean_metadata.get("usage_object")
-    return logged if isinstance(logged, Mapping) else usage
+    logged: Final = as_str_mapping(clean_metadata.get("usage_object"))
+    return logged if logged is not None else usage
 
 
 def logging_payload(
@@ -1105,7 +1105,9 @@ def logging_payload(
             total_tokens=usage.get("total_tokens", standard_logging_total_tokens),
             prompt_tokens=usage.get("prompt_tokens", standard_logging_prompt_tokens),
             completion_tokens=usage.get("completion_tokens", standard_logging_completion_tokens),
-            cache_read_input_tokens=reported_cache_read_tokens(_logged_usage_object(usage, clean_metadata)),
+            cache_read_input_tokens=reported_cache_read_tokens(  # pyright: ignore[reportUnknownArgumentType]  # the legacy usage mapping is untyped
+                _logged_usage_object(usage, clean_metadata)  # pyright: ignore[reportUnknownArgumentType]  # usage is the legacy untyped response dictionary
+            ),
             request_tags=request_tags,
             end_user=end_user_id or "",
             api_base=_api_base,

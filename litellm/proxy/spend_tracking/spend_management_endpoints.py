@@ -2940,7 +2940,7 @@ async def ui_view_spend_logs(
         default=None,
         description="Filter logs by model ID (litellm model deployment id)",
     ),
-    model_group: Annotated[
+    model_group: Annotated[  # mutable-ok: FastAPI collects repeatable query parameters into a list
         list[str] | None,
         fastapi.Query(description="Filter logs by public model name, repeatable for multi-select"),
     ] = None,
@@ -3264,10 +3264,9 @@ async def ui_view_spend_logs(
                 sql_params.append(val)
                 p += 1
             elif val is not None and isinstance(val, Mapping):
-                selected: Final = val.get("in")
-                if isinstance(selected, list) and selected:
+                if isinstance((selected := val.get("in")), list) and selected:  # pyright: ignore[reportUnknownVariableType]  # the SQL filter mapping is generic here
                     sql_conditions.append(f"{sql_col} = ANY(${p}::text[])")
-                    sql_params.append(selected)
+                    sql_params.append(selected)  # pyright: ignore[reportUnknownArgumentType]  # the existing list filter accepts arbitrary SQL parameters
                     p += 1
 
         request_id_filter: Final = where_conditions.get("request_id")

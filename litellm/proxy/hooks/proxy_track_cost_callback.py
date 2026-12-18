@@ -269,7 +269,9 @@ def _upstream_attribution_fallback(request_data: Mapping[str, object]) -> Mappin
 
 
 def _is_attribution_value(value: object) -> bool:
-    return (isinstance(value, str) and bool(value)) or (isinstance(value, Mapping) and bool(value))
+    return (isinstance(value, str) and bool(value)) or (
+        isinstance(value, Mapping) and bool(value)  # pyright: ignore[reportUnknownArgumentType]  # a generic Mapping still has a runtime truth value
+    )
 
 
 async def _record_rescued_attempt(
@@ -751,7 +753,9 @@ class _ProxyDBLogger(CustomLogger):
             return
         if proxy_server.disable_spend_logs is True or _ProxyDBLogger._should_track_errors_in_db() is False:  # pyright: ignore[reportPrivateUsage]  # the writer's own setting read
             return
-        metadata: Final = _str_keyed_fields(get_litellm_metadata_from_kwargs(kwargs=dict(kwargs)))
+        metadata: Final = _str_keyed_fields(
+            get_litellm_metadata_from_kwargs(kwargs=dict(kwargs))  # pyright: ignore[reportUnknownArgumentType]  # litellm's routing metadata is untyped
+        )
         litellm_params: Final = _str_keyed_fields(kwargs.get("litellm_params"))
         if not _should_track_cost_callback(
             user_api_key=metadata.get("user_api_key"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict
@@ -875,7 +879,7 @@ class _ProxyDBLogger(CustomLogger):
         existing_metadata: Final[dict] = request_data.get("metadata", None) or {}
         existing_metadata.update(
             {
-                **_upstream_attribution_fallback(request_data),
+                **_upstream_attribution_fallback(request_data),  # pyright: ignore[reportUnknownArgumentType]  # request_data is the legacy logging dictionary
                 **_routed_metadata_fallback(request_fields),
                 **_proxy_stamped_request_fields(request_fields, request_route),
                 **_metadata,
@@ -910,7 +914,10 @@ class _ProxyDBLogger(CustomLogger):
         )
         request_data["litellm_params"].update(
             {
-                "api_base": _upstream_api_base_fallback(existing_litellm_params, request_data),
+                "api_base": _upstream_api_base_fallback(
+                    existing_litellm_params,
+                    request_data,  # pyright: ignore[reportUnknownArgumentType]  # request_data is the legacy logging dictionary
+                ),
                 "metadata": {
                     **existing_metadata,
                     **_redaction_opt_in_lifted_from_litellm_metadata(

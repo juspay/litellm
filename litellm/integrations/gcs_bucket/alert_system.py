@@ -250,6 +250,20 @@ def _mapping(value: object) -> Mapping[str, object] | None:
         return None
 
 
+def _json_mapping(content: bytes) -> Mapping[str, object]:
+    try:
+        return _MAPPING_ADAPTER.validate_json(content)
+    except ValueError:
+        return {}
+
+
+def _judge_threshold_from_env(value: str | None) -> float:
+    try:
+        return float(value) if value is not None else DEFAULT_JUDGE_THRESHOLD
+    except ValueError:
+        return DEFAULT_JUDGE_THRESHOLD
+
+
 def _sequence(value: object) -> tuple[object, ...]:
     if not isinstance(value, (list, tuple)):
         return ()
@@ -264,9 +278,9 @@ def _entropy(text: str) -> float:
 
 
 def _host_from_url(url: str) -> str:
-    remainder: Final = url.split("://", 1)[-1]
-    remainder: Final = remainder.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
-    remainder: Final = remainder.rsplit("@", 1)[-1]
+    remainder: Final = (
+        url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]
+    )
     return remainder.split(":", 1)[0]
 
 
@@ -619,10 +633,7 @@ async def _default_transport(url: str, headers: Mapping[str, str], body: str, ti
     outbound_headers: Final = {**dict(headers), "Host": original_host}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         response: Final = await client.post(validated_url, headers=outbound_headers, content=body)
-        try:
-            json_body: Final = _MAPPING_ADAPTER.validate_json(response.content)
-        except ValueError:
-            json_body: Final = {}
+        json_body: Final = _json_mapping(response.content)
         return HttpResult(status_code=response.status_code, json_body=json_body)
 
 
@@ -675,10 +686,7 @@ class AlertSystem:
     def from_env(cls) -> "AlertSystem":
         default_enabled: Final = get_secret_bool("LITELLM_ALERTS_ENABLED", True) is not False
         threshold_raw: Final = os.getenv("ALERT_JUDGE_THRESHOLD")
-        try:
-            threshold: Final = float(threshold_raw) if threshold_raw is not None else DEFAULT_JUDGE_THRESHOLD
-        except ValueError:
-            threshold: Final = DEFAULT_JUDGE_THRESHOLD
+        threshold: Final = _judge_threshold_from_env(threshold_raw)
         return cls(
             webhook_url=os.getenv("LITELLM_ALERT_WEBHOOK_URL", ""),
             xor_model=os.getenv("XOR_DECISIONS_MODEL", DEFAULT_XOR_DECISIONS_MODEL),
@@ -774,7 +782,9 @@ def _snapshot_value(value: object, ancestors: frozenset[int] = frozenset()) -> o
     if mapping is not None:
         return {key: _snapshot_value(item, path) for key, item in mapping.items()}
     if isinstance(value, (list, tuple)):
-        return tuple(_snapshot_value(item, path) for item in _sequence(value))
+        return tuple(
+            _snapshot_value(item, path) for item in _sequence(value)  # pyright: ignore[reportUnknownArgumentType]  # _sequence validates untyped JSON array elements
+        )
     return str(value)
 
 
@@ -815,6 +825,21 @@ def _build_judge_request(state: Mapping[str, object], model: str) -> DecisionsRe
     return DecisionsRequest.model_validate_json(body) if len(body.encode("utf-8")) <= MAX_JUDGE_BODY_BYTES else None
 
 
+def _conversation_excerpt(raw_messages: object) -> tuple[Mapping[str, str], ...]:
+    if isinstance(raw_messages, (list, tuple)):
+        entries: Final = tuple(
+            _excerpt_entry(message)
+            for message in _sequence(raw_messages)  # pyright: ignore[reportUnknownArgumentType]  # validates untyped message entries
+        )
+        if len(entries) <= MAX_CONVERSATION_ENTRIES:
+            return entries
+        elided: Final = len(entries) - MAX_CONVERSATION_ENTRIES
+        return (*entries[:5], {"content": f"… {elided} messages elided …"}, *entries[-15:])
+    if raw_messages:
+        return ({"content": _trim(str(raw_messages), STATE_TEXT_MAX_CHARS)},)
+    return ()
+
+
 def _prepare_event(
     snapshot: tuple[Mapping[str, object], tuple[ToolCallView, ...], str],
 ) -> Mapping[str, object] | None:
@@ -825,15 +850,7 @@ def _prepare_event(
     session_id: Final = kwargs.get("session_id")
     user_email: Final = kwargs.get("user_email")
     raw_messages: Final = kwargs.get("messages")
-    if isinstance(raw_messages, (list, tuple)):
-        conversation: Final = tuple(_excerpt_entry(message) for message in _sequence(raw_messages))
-        if len(conversation) > MAX_CONVERSATION_ENTRIES:
-            elided: Final = len(conversation) - MAX_CONVERSATION_ENTRIES
-            conversation: Final = (*conversation[:5], {"content": f"… {elided} messages elided …"}, *conversation[-15:])
-    elif raw_messages:
-        conversation: Final = ({"content": _trim(str(raw_messages), STATE_TEXT_MAX_CHARS)},)
-    else:
-        conversation: Final = ()
+    conversation: Final = _conversation_excerpt(raw_messages)
     flagged_tool_calls: Final = tuple(
         {"name": call.name, "arguments": call.arguments} for call, call_findings in per_call if call_findings
     )
@@ -948,7 +965,11 @@ def _response_messages(response: object) -> tuple[Mapping[str, object], ...]:
     choices: Final = mapping.get("choices") if mapping is not None else None
     if not isinstance(choices, list):
         return ()
-    return tuple(message for choice in _sequence(choices) if (message := _choice_message(choice)) is not None)
+    return tuple(
+        message
+        for choice in _sequence(choices)  # pyright: ignore[reportUnknownArgumentType]  # validates untyped response choices
+        if (message := _choice_message(choice)) is not None
+    )
 
 
 def _choice_message(choice: object) -> Mapping[str, object] | None:
@@ -978,7 +999,7 @@ def _message_text(content: object) -> str:
     if isinstance(content, list):
         return " ".join(
             str(part.get("text", ""))
-            for item in _sequence(content)
+            for item in _sequence(content)  # pyright: ignore[reportUnknownArgumentType]  # validates untyped message content parts
             if (part := _mapping(item)) is not None and part.get("type") == "text"
         )
     return ""

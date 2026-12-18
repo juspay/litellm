@@ -11,6 +11,7 @@ POST /bench/run/delete   - delete a run by id
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from enum import Enum
 from types import MappingProxyType
 from typing import Final
 
@@ -26,7 +27,7 @@ from litellm.types.llms.base import LiteLLMBaseModel
 
 router: Final = APIRouter()
 
-_TAGS: Final = ["bench runs"]
+_TAGS: Final[list[str | Enum]] = ["bench runs"]  # mutable-ok: FastAPI requires list-valued route tags
 
 
 class NewBenchRunRequest(LiteLLMBaseModel):
@@ -109,6 +110,7 @@ async def new_bench_run(
     data: NewBenchRunRequest,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),  # noqa: B008  # FastAPI dependency injection
 ) -> BenchRunResponse:
+    """Record a benchmark run and the deployment configuration that produced it."""
     _require_admin(user_api_key_dict)
 
     model_name: Final = data.model_name.strip()
@@ -138,13 +140,14 @@ async def list_bench_runs(
     return tuple(_as_response(row) for row in rows)
 
 
-@router.post("/bench/run/delete", tags=_TAGS)
+@router.post("/bench/run/delete", tags=_TAGS, response_model=Mapping[str, bool])
 @management_endpoint_wrapper
 async def delete_bench_run(
     request: Request,
     data: DeleteBenchRunRequest,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),  # noqa: B008  # FastAPI dependency injection
 ) -> Mapping[str, bool]:
+    """Delete a recorded benchmark run by its identifier."""
     _require_admin(user_api_key_dict)
 
     deleted: Final = await _repository().table.delete(where={"bench_run_id": data.bench_run_id})
