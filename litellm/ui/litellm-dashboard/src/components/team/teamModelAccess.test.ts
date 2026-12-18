@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   computeTeamModelBadges,
   normalizeTeamModelSelection,
+  servableTeamModelGrants,
   TeamAccessGroupModelGrant,
   teamPerModelLimitOptions,
+  withDormantGrants,
+  withoutDormantModels,
 } from "./teamModelAccess";
 
 const GRANTS: TeamAccessGroupModelGrant[] = [
@@ -119,5 +122,28 @@ describe("teamPerModelLimitOptions", () => {
 
   it("offers nothing when the team has no models it can call", () => {
     expect(teamPerModelLimitOptions(["no-default-models"], [], USER_MODELS)).toEqual([]);
+  });
+});
+
+describe("dormant team model grants", () => {
+  it("leaves grants no deployment serves out of the listed models", () => {
+    expect(withoutDormantModels(["gpt-4o", "retired", "haiku"], ["retired"])).toEqual(["gpt-4o", "haiku"]);
+    expect(withoutDormantModels(["gpt-4o"], null)).toEqual(["gpt-4o"]);
+  });
+
+  it("shows a team whose grants are all dormant as having no models, not every proxy model", () => {
+    expect(servableTeamModelGrants(["retired"], ["retired"])).toEqual(["no-default-models"]);
+    expect(servableTeamModelGrants([], ["retired"])).toEqual([]);
+    expect(teamPerModelLimitOptions(servableTeamModelGrants(["retired"], ["retired"]), [], ["gpt-4o"])).toEqual([]);
+  });
+
+  it("carries dormant grants through a save so the edit does not revoke them", () => {
+    expect(withDormantGrants(["gpt-4o"], ["retired", "gpt-4o"])).toEqual(["gpt-4o", "retired"]);
+    expect(withDormantGrants([], ["retired"])).toEqual(["retired"]);
+  });
+
+  it("sends an all-proxy-models or no-default-models choice exactly as made", () => {
+    expect(withDormantGrants(["all-proxy-models"], ["retired"])).toEqual(["all-proxy-models"]);
+    expect(withDormantGrants(["no-default-models"], ["retired"])).toEqual(["no-default-models"]);
   });
 });

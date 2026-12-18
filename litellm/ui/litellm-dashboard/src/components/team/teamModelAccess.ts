@@ -43,6 +43,31 @@ export function teamPerModelLimitOptions(
   );
 }
 
+// A dormant grant is one no deployment serves any more. The team keeps it, so re-adding a deployment restores
+// access, but it is neither shown nor offered while nothing can route it.
+export function withoutDormantModels(models: string[], dormantModels: readonly string[] | null | undefined): string[] {
+  const dormant = new Set(dormantModels ?? []);
+  return models.filter((model) => !dormant.has(model));
+}
+
+// For display: an empty list means every proxy model, so a team whose grants are all dormant reads as no models.
+export function servableTeamModelGrants(
+  models: string[],
+  dormantModels: readonly string[] | null | undefined,
+): string[] {
+  const servable = withoutDormantModels(models, dormantModels);
+  return models.length > 0 && servable.length === 0 ? [NO_DEFAULT_MODELS] : servable;
+}
+
+// The edit form only offers servable models, so a save would otherwise revoke every dormant grant. An
+// all-proxy-models or no-default-models selection replaces the whole list and is sent as chosen.
+export function withDormantGrants(selected: string[], dormantModels: readonly string[] | null | undefined): string[] {
+  if (selected.includes(ALL_PROXY_MODELS) || selected.includes(NO_DEFAULT_MODELS)) {
+    return selected;
+  }
+  return [...selected, ...(dormantModels ?? []).filter((model) => !selected.includes(model))];
+}
+
 export function normalizeTeamModelSelection(models: string[] | undefined): string[] {
   return models && models.length > 0 ? models : [NO_DEFAULT_MODELS];
 }

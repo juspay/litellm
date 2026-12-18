@@ -427,6 +427,17 @@ describe("TeamInfoView", () => {
       });
     });
 
+    it("does not list a granted model that no deployment serves", async () => {
+      vi.mocked(networking.teamInfoCall).mockResolvedValue(
+        createMockTeamData({ models: ["gpt-4.1", "retired-model"], dormant_models: ["retired-model"] }),
+      );
+
+      renderWithProviders(<TeamInfoView {...defaultProps} />);
+
+      expect(await screen.findByRole("link", { name: "gpt-4.1" })).toBeInTheDocument();
+      expect(screen.queryByText("retired-model")).not.toBeInTheDocument();
+    });
+
     it("links direct and access-group model badges to the models page filtered to that group", async () => {
       vi.mocked(networking.teamInfoCall).mockResolvedValue(
         createMockTeamData({
@@ -1225,6 +1236,34 @@ describe("TeamInfoView", () => {
         expect(screen.getByText(/Soft Budget Alerting Emails:/)).toBeInTheDocument();
         expect(screen.getByText(/alert1@test\.com, alert2@test\.com/)).toBeInTheDocument();
       });
+    });
+
+    it("keeps a dormant grant when the team's models are edited and saved", async () => {
+      const user = userEvent.setup({ delay: null });
+      mockUseAllProxyModels.mockReturnValue({
+        data: { data: [{ id: "gpt-4.1" }, { id: "claude-haiku-4-5" }] },
+        isLoading: false,
+      } as unknown as ReturnType<typeof useAllProxyModels>);
+      vi.mocked(networking.teamInfoCall).mockResolvedValue(
+        createMockTeamData({
+          models: ["gpt-4.1", "claude-haiku-4-5", "retired-model"],
+          dormant_models: ["retired-model"],
+        }),
+      );
+      vi.mocked(networking.teamUpdateCall).mockResolvedValue({ data: {}, team_id: "123" } as unknown as Awaited<
+        ReturnType<typeof networking.teamUpdateCall>
+      >);
+
+      renderWithProviders(<TeamInfoView {...defaultProps} />);
+      await user.click(await screen.findByRole("tab", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: /edit settings/i }));
+      const haikuChip = await screen.findByLabelText("claude-haiku-4-5");
+      expect(screen.queryByLabelText("retired-model")).not.toBeInTheDocument();
+      await user.click(within(haikuChip).getByRole("button"));
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+      await waitFor(() => expect(networking.teamUpdateCall).toHaveBeenCalled());
+      expect(vi.mocked(networking.teamUpdateCall).mock.calls[0][1].models).toEqual(["gpt-4.1", "retired-model"]);
     });
 
     it("should pass access_group_ids to teamUpdateCall when saving team settings", async () => {

@@ -83,7 +83,10 @@ import {
   ALL_PROXY_MODELS,
   computeTeamModelBadges,
   normalizeTeamModelSelection,
+  servableTeamModelGrants,
   TeamAccessGroupModelGrant,
+  withDormantGrants,
+  withoutDormantModels,
   teamPerModelLimitOptions,
   TeamModelBadge,
   TeamModelBadgeKind,
@@ -351,6 +354,7 @@ export interface TeamData {
     access_group_ids?: string[];
     default_team_member_models?: string[];
     access_group_models?: string[];
+    dormant_models?: string[] | null;
     access_group_mcp_server_ids?: string[];
     access_group_agent_ids?: string[];
     access_group_skill_names?: string[];
@@ -580,7 +584,7 @@ const toTeamFormValues = (
   policies: string[],
 ): TeamUpdateFormValues => ({
   team_alias: info.team_alias,
-  models: info.models.length === 0 ? [ALL_PROXY_MODELS] : info.models,
+  models: info.models.length === 0 ? [ALL_PROXY_MODELS] : withoutDormantModels(info.models, info.dormant_models),
   max_budget: info.max_budget,
   soft_budget: info.soft_budget,
   max_budget_alert_emails: [...budgetAlertRowsFromMetadata(info.metadata, KEY_MAX_BUDGET_ALERT_EMAILS_KEY)],
@@ -746,7 +750,9 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
       ] as const
     ).find(([failed]) => failed)?.[1] ?? null;
   const perModelLimitModels = useMemo(() => {
-    const selected = (isEditing ? watchedModels : undefined) ?? teamData?.team_info?.models ?? [];
+    const selected =
+      (isEditing ? watchedModels : undefined) ??
+      servableTeamModelGrants(teamData?.team_info?.models ?? [], teamData?.team_info?.dormant_models);
     return teamPerModelLimitOptions(selected, teamData?.team_info?.access_group_models ?? [], userModels);
   }, [isEditing, watchedModels, teamData, userModels]);
 
@@ -1218,7 +1224,9 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
       const updateData: any = {
         team_id: teamId,
         team_alias: values.team_alias,
-        ...(form.getFieldState("models").isDirty ? { models: normalizeTeamModelSelection(values.models) } : {}),
+        ...(form.getFieldState("models").isDirty
+          ? { models: normalizeTeamModelSelection(withDormantGrants(values.models ?? [], info.dormant_models)) }
+          : {}),
         tpm_limit: numberOrNull(values.tpm_limit),
         rpm_limit: numberOrNull(values.rpm_limit),
         tpd_limit: numberOrNull(values.tpd_limit),
@@ -1406,6 +1414,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
   }
 
   const { team_info: info } = teamData;
+  const servableTeamModels = servableTeamModelGrants(info.models, info.dormant_models);
 
   const updateLensPolicy = async (policy: LensPolicy): Promise<void> => {
     if (!accessToken || !canEditAsProxyAdmin) return;
@@ -1577,7 +1586,10 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                   id={id}
                   value={value ?? []}
                   onValueChange={onChange}
-                  options={(info.models.length > 0 ? info.models : [ALL_PROXY_MODELS]).map((model) => ({
+                  options={(info.models.length > 0
+                    ? withoutDormantModels(info.models, info.dormant_models)
+                    : [ALL_PROXY_MODELS]
+                  ).map((model) => ({
                     label: model,
                     value: model,
                   }))}
@@ -1630,7 +1642,11 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                 premiumUser={premiumUser}
                 value={teamMemberModelMaxBudget}
                 onChange={setTeamMemberModelMaxBudget}
-                availableModels={teamPerModelLimitOptions(info.models, info.access_group_models ?? [], userModels)}
+                availableModels={teamPerModelLimitOptions(
+                  servableTeamModels,
+                  info.access_group_models ?? [],
+                  userModels,
+                )}
                 hint={t("teams.teamInfo.editForm.teamMemberSettings.defaultPerModelBudgetHint")}
               />
             </div>
@@ -1830,19 +1846,21 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
           <Card className="block p-6">
             <p>{t("teams.teamInfo.overview.modelsTitle")}</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {computeTeamModelBadges(info.models, info.access_group_models || [], info.access_group_details).map(
-                (badge, index) => (
-                  <SimpleTooltip key={`${badge.kind}-${badge.label}-${index}`} content={badge.tooltip}>
-                    <span>
-                      <StatusBadge
-                        tone={TEAM_MODEL_BADGE_TONES[badge.kind]}
-                        label={badge.label}
-                        href={teamModelBadgeHref(badge, accessGroupNames)}
-                      />
-                    </span>
-                  </SimpleTooltip>
-                ),
-              )}
+              {computeTeamModelBadges(
+                servableTeamModels,
+                info.access_group_models || [],
+                info.access_group_details,
+              ).map((badge, index) => (
+                <SimpleTooltip key={`${badge.kind}-${badge.label}-${index}`} content={badge.tooltip}>
+                  <span>
+                    <StatusBadge
+                      tone={TEAM_MODEL_BADGE_TONES[badge.kind]}
+                      label={badge.label}
+                      href={teamModelBadgeHref(badge, accessGroupNames)}
+                    />
+                  </span>
+                </SimpleTooltip>
+              ))}
             </div>
           </Card>
 
@@ -2726,7 +2744,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
               <div>
                 <p className="font-medium">{t("teams.teamInfo.settingsView.models")}</p>
                 <div className="flex flex-wrap gap-2 mt-1">
-                  {info.models.map((model, index) => (
+                  {servableTeamModels.map((model, index) => (
                     <BadgeLink key={index} href={modelOrAccessGroupHref(model, accessGroupNames)}>
                       {model}
                     </BadgeLink>
@@ -3132,7 +3150,10 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                 </span>
               ),
               type: "multi-select" as const,
-              options: (info.models || []).map((m: string) => ({ label: m, value: m })),
+              options: withoutDormantModels(info.models, info.dormant_models).map((m: string) => ({
+                label: m,
+                value: m,
+              })),
               placeholder: t("teams.teamInfo.editMember.allowedModelsPlaceholder"),
               description:
                 canEditAsProxyAdmin && selectedEditMember?.user_id && !selectedEditMember.allowed_models?.length ? (
