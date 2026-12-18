@@ -12719,3 +12719,123 @@ def test_an_image_inside_an_anthropic_tool_result_is_an_image_bearing_message():
         )
         is True
     )
+
+
+_CHAT_BODY: Final = {"model": "kimi-k3", "messages": [{"role": "user", "content": "hello"}]}
+
+
+async def _after_pre_call(body: Mapping[str, object], general_settings: Mapping[str, object]) -> dict:
+    from litellm.proxy.litellm_pre_call_utils import add_litellm_data_to_request
+
+    request: Final = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 50000),
+            "server": ("localhost", 4000),
+        }
+    )
+    return await add_litellm_data_to_request(
+        data=copy.deepcopy(dict(body)),
+        request=request,
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings=dict(general_settings),
+        version="test-version",
+    )
+
+
+def _effort_fields(data: Mapping[str, object]) -> Mapping[str, object]:
+    return {key: data[key] for key in ("thinking_effort", "reasoning_effort", "chat_template_kwargs") if key in data}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_fields", "default", "expected"),
+    [
+        pytest.param(
+            {},
+            "low",
+            {
+                "reasoning_effort": "low",
+                "chat_template_kwargs": {"enable_thinking": True, "thinking": True, "reasoning_effort": "low"},
+            },
+            id="default-on-both-channels",
+        ),
+        pytest.param(
+            {"reasoning_effort": "max"},
+            "low",
+            {
+                "reasoning_effort": "max",
+                "chat_template_kwargs": {"enable_thinking": True, "thinking": True, "reasoning_effort": "max"},
+            },
+            id="client-value-wins-over-default",
+        ),
+        pytest.param(
+            {"thinking_effort": "none"},
+            None,
+            {
+                "reasoning_effort": "none",
+                "chat_template_kwargs": {"enable_thinking": False, "thinking": False, "reasoning_effort": "none"},
+            },
+            id="alias-none-turns-thinking-off-and-is-not-forwarded",
+        ),
+        pytest.param(
+            {"thinking_effort": "high", "chat_template_kwargs": {"thinking": False, "custom": 1}},
+            None,
+            {
+                "reasoning_effort": "high",
+                "chat_template_kwargs": {
+                    "enable_thinking": True,
+                    "thinking": False,
+                    "reasoning_effort": "high",
+                    "custom": 1,
+                },
+            },
+            id="client-template-kwargs-win",
+        ),
+        pytest.param({"reasoning_effort": "turbo"}, "low", {}, id="unsupported-value-dropped"),
+        pytest.param(
+            {"thinking_effort": "turbo", "reasoning_effort": "high"}, None, {}, id="unsupported-alias-drops-both"
+        ),
+        pytest.param({}, None, {}, id="nothing-configured-nothing-added"),
+        pytest.param(
+            {"reasoning_effort": {"effort": "high", "summary": "auto"}},
+            "low",
+            {"reasoning_effort": {"effort": "high", "summary": "auto"}},
+            id="object-form-left-as-sent",
+        ),
+    ],
+)
+async def test_the_pre_call_layer_resolves_thinking_effort_onto_both_reasoning_channels(
+    client_fields: Mapping[str, object], default: str | None, expected: Mapping[str, object]
+) -> None:
+    settings: Final = {} if default is None else {"default_thinking_effort": default}
+
+    data: Final = await _after_pre_call({**_CHAT_BODY, **client_fields}, settings)
+
+    assert _effort_fields(data) == expected
+
+
+@pytest.mark.asyncio
+async def test_requests_without_messages_are_untouched_by_the_default_thinking_effort() -> None:
+    data: Final = await _after_pre_call(
+        {"model": "text-embedding-3-small", "input": "hi", "thinking_effort": "low"}, {"default_thinking_effort": "low"}
+    )
+
+    assert _effort_fields(data) == {"thinking_effort": "low"}
+
+
+@pytest.mark.asyncio
+async def test_an_unsupported_effort_is_reported_with_the_accepted_values(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="LiteLLM Proxy"):
+        _ = await _after_pre_call({**_CHAT_BODY, "reasoning_effort": "turbo"}, {})
+
+    assert (
+        "Ignoring unsupported reasoning_effort='turbo'; accepted values: ['high', 'low', 'max', 'medium', 'none']"
+        in (caplog.text)
+    )

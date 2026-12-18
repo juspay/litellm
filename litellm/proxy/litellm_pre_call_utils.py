@@ -268,6 +268,84 @@ _BEDROCK_SESSION_ID_METADATA_KEYS: Final = ("sessionId", "threadId", "conversati
 # (covers UUIDs and most common session-id formats).
 _SESSION_ID_VALUE_RE: Final = re.compile(r"^[a-zA-Z0-9_\-]{8,}$")
 
+# The reasoning-effort values the proxy accepts and forwards. Scoped to the proxy pre-call layer: provider
+# transformations keep accepting their own supersets (e.g. "minimal", "xhigh"). Values pass through verbatim, with no
+# per-backend translation.
+PROXY_REASONING_EFFORT_VALUES: Final = frozenset({"none", "low", "medium", "high", "max"})
+
+
+_CHAT_TEMPLATE_KWARGS: Final = TypeAdapter(dict[str, object])
+
+
+def _client_chat_template_kwargs(value: object) -> Mapping[str, object]:
+    try:
+        return _CHAT_TEMPLATE_KWARGS.validate_python(value) if value is not None else {}
+    except PydanticValidationError:
+        return {}
+
+
+def resolved_thinking_effort(
+    data: Mapping[str, object], general_settings: Mapping[str, object] | None
+) -> tuple[object, Mapping[str, object]]:
+    """The effort a chat request asks for, and the body fields that carry it.
+
+    `thinking_effort` is a friendlier alias of `reasoning_effort`; the client's value wins over the proxy-configured
+    `general_settings.default_thinking_effort`. A supported value is sent on the two channels reasoning backends read
+    on /v1/chat/completions:
+
+    * top-level `reasoning_effort`, which vLLM's Harmony path (gpt-oss) consumes and every other vLLM model ignores;
+    * `chat_template_kwargs`, the only bridge into the Jinja template of template-driven reasoning models. Families read
+      different flags ("thinking" for DeepSeek-V3 / Kimi-K2, "enable_thinking" for Qwen3 / GLM / Nemotron), so both are
+      set, and "reasoning_effort" carries the graded value for templates that distinguish levels. Keys the client
+      already set in `chat_template_kwargs` win. SGLang does the same mapping from the top-level field, so there the
+      injection is redundant but harmless.
+
+    An unsupported string is dropped with a warning rather than forwarded. A non-string `reasoning_effort` (the
+    {"effort": ...} object form) is left exactly as sent."""
+    requested: Final = data.get("thinking_effort") or data.get("reasoning_effort")
+    effort: Final = (
+        requested
+        if requested is not None or general_settings is None
+        else general_settings.get("default_thinking_effort")
+    )
+    if effort is None or not isinstance(effort, str):
+        return effort, {}
+    if effort not in PROXY_REASONING_EFFORT_VALUES:
+        verbose_proxy_logger.warning(
+            "Ignoring unsupported reasoning_effort=%r; accepted values: %s",
+            effort,
+            sorted(PROXY_REASONING_EFFORT_VALUES),
+        )
+        return None, {}
+    client_kwargs: Final = _client_chat_template_kwargs(data.get("chat_template_kwargs"))
+    thinking: Final = effort != "none"
+    return effort, {
+        "reasoning_effort": effort,
+        "chat_template_kwargs": {
+            "enable_thinking": thinking,
+            "thinking": thinking,
+            "reasoning_effort": effort,
+            **client_kwargs,
+        },
+    }
+
+
+def apply_thinking_effort(
+    data: dict[str, object],  # mutable-ok: the pre-call layer edits the request body in place
+    general_settings: Mapping[str, object] | None,
+) -> None:
+    """Resolve `thinking_effort` / `reasoning_effort` (see `resolved_thinking_effort`) on a chat request body. A
+    request without `messages` is untouched, so embeddings, audio and the like are unaffected even when an admin sets
+    a default."""
+    if "messages" not in data:
+        return
+    effort: Final = resolved_thinking_effort(data, general_settings)
+    _ = data.pop("thinking_effort", None)
+    if effort[0] is None and isinstance(data.get("reasoning_effort"), str):
+        _ = data.pop("reasoning_effort", None)
+    data.update(effort[1])
+
+
 _SHA256_HEX_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 
 SCHEDULER_PRIORITY_HEADER: Final = "x-litellm-priority"
@@ -3126,6 +3204,8 @@ async def add_litellm_data_to_request(
         verbose_proxy_logger.debug(
             "Setting client-provided x-api-key as api_key parameter (will override deployment key)"
         )
+
+    apply_thinking_effort(data, general_settings)  # pyright: ignore[reportUnknownArgumentType]  # the request body arrives as a bare dict
 
     ##########################################################
     # Init - Proxy Server Request

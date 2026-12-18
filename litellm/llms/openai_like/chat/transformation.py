@@ -2,7 +2,7 @@
 OpenAI-like chat completion transformation
 """
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 import httpx
 from pydantic import TypeAdapter
@@ -41,6 +41,17 @@ class _ModelResponseFields(TypedDict, total=False, extra_items=object):
 
 
 class OpenAILikeChatConfig(OpenAIGPTConfig):
+    # Whether every model behind this config takes `reasoning_effort`. A managed provider that validates the field
+    # per model (Bedrock's runtime chat completions) turns it off and keeps its own per-model answer.
+    declares_reasoning_effort: ClassVar[bool] = True
+
+    def get_supported_openai_params(self, model: str) -> list[str]:  # mutable-ok: signature fixed by the base class
+        """Self-hosted servers (vLLM, SGLang, LMDeploy, ...) run reasoning models behind this generic provider.
+        Template-driven models read the effort from `chat_template_kwargs`, which the proxy pre-call layer sets;
+        declaring `reasoning_effort` keeps the top-level field on the body for vLLM's Harmony (gpt-oss) path too."""
+        params: Final = super().get_supported_openai_params(model)
+        return [*params, "reasoning_effort"] if self.declares_reasoning_effort else params
+
     def _get_openai_compatible_provider_info(
         self,
         api_base: str | None,

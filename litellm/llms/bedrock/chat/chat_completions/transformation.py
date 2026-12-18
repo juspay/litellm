@@ -20,7 +20,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 import httpx
 from pydantic import TypeAdapter
@@ -323,6 +323,8 @@ def with_max_completion_tokens(params: Mapping[str, object]) -> Mapping[str, obj
 
 
 class AmazonBedrockRuntimeChatCompletionsConfig(OpenAILikeChatConfig):
+    declares_reasoning_effort: ClassVar[bool] = False
+
     def __init__(self, aws_signer: BaseAWSLLM | None = None) -> None:
         super().__init__()
         self._aws_signer: Final = aws_signer or BaseAWSLLM()
