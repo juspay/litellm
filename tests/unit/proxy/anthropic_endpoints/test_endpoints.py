@@ -1801,3 +1801,37 @@ async def test_messages_request_not_served_from_cache_sends_no_cache_key(
     assert len(cached_proxy.provider.calls) == 2, "a bypassed cache must reach the provider every time"
     assert first[0].get("x-litellm-cache-key") is None
     assert repeat[0].get("x-litellm-cache-key") is None
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_messages_request_stamps_a_499_before_propagating() -> None:
+    import litellm.proxy.anthropic_endpoints.endpoints as ep
+
+    logging_obj: Final = MagicMock()
+    logging_obj.model_call_details = {"litellm_params": {}}
+    logging_obj.async_failure_handler = AsyncMock()
+    logging_obj._on_deferred_stream_complete = None
+    body: Final = {
+        "model": "claude-sonnet-4-5",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    request_data: Final = {**body, "litellm_logging_obj": logging_obj}
+
+    with (
+        patch.object(ep, "read_request_body", new=AsyncMock(return_value=request_data)),
+        patch.object(
+            ep.ProxyBaseLLMRequestProcessing,
+            "base_process_llm_request",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await ep.anthropic_response(
+            fastapi_response=Response(),
+            request=_messages_request(body),
+            user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+        )
+
+    metadata: Final = logging_obj.model_call_details["litellm_params"]["metadata"]
+    assert metadata["client_disconnected"] is True
+    assert metadata["error_information"]["error_code"] == "499"

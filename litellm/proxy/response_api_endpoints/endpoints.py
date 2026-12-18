@@ -75,6 +75,7 @@ from litellm.proxy.auth.user_api_key_auth import (
 from litellm.proxy.common_request_processing import (
     RESPONSES_SSE_FRAMING,
     ProxyBaseLLMRequestProcessing,
+    _log_non_streaming_client_disconnect,  # pyright: ignore[reportPrivateUsage]  # the cancellation handler every endpoint shares
     cost_headers,
     create_response,
     proxy_exception_from_route_error,
@@ -609,6 +610,12 @@ async def responses_api(
                     verbose_proxy_logger.error("Failed to store background response in managed objects table: %s", e)
 
         return response
+    except asyncio.CancelledError:
+        await _log_non_streaming_client_disconnect(
+            request=request,
+            request_data=processor.data,  # pyright: ignore[reportUnknownArgumentType]  # the proxy's legacy untyped request dict
+        )
+        raise
     except ModifyResponseException as e:
         # Guardrail passthrough: return violation message in Responses API format (200)
         _data: Final = e.request_data

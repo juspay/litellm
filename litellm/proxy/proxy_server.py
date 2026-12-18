@@ -13470,7 +13470,10 @@ async def chat_completion(
         else:
             return result
     except asyncio.CancelledError:
-        await _log_non_streaming_client_disconnect(request=request, request_data=base_llm_response_processor.data)
+        await _log_non_streaming_client_disconnect(
+            request=request,
+            request_data=base_llm_response_processor.data,  # pyright: ignore[reportUnknownArgumentType]  # the proxy's legacy untyped request dict
+        )
         raise
     except ModifyResponseException as e:
         if data.get("stream") is True:

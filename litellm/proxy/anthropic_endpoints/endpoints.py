@@ -2,6 +2,7 @@
 Unified /v1/messages endpoint - (Anthropic Spec)
 """
 
+import asyncio
 from collections.abc import AsyncGenerator, Mapping
 from types import MappingProxyType
 from typing import Final
@@ -28,6 +29,7 @@ from litellm.proxy.anthropic_endpoints.answered_status import with_answered_stat
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import (
     ProxyBaseLLMRequestProcessing,
+    _log_non_streaming_client_disconnect,  # pyright: ignore[reportPrivateUsage]  # the cancellation handler every endpoint shares
     create_response,
     log_llm_api_exception,
     proxy_exception_from_http_exception,
@@ -244,6 +246,12 @@ async def anthropic_response(
             request_id=request.headers.get("x-request-id"),
         )
         return JSONResponse(status_code=e.status_code, content=body)
+    except asyncio.CancelledError:
+        await _log_non_streaming_client_disconnect(
+            request=request,
+            request_data=base_llm_response_processor.data,  # pyright: ignore[reportUnknownArgumentType]  # the proxy's legacy untyped request dict
+        )
+        raise
     except Exception as raised:
         answered: Final = with_answered_status(raised)
         await proxy_logging_obj.post_call_failure_hook(

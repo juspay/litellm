@@ -7610,3 +7610,37 @@ async def test_a_responses_websocket_refused_after_admission_gives_its_parallel_
     ws.close.assert_awaited_once()
     assert await _admits(proxy_logging, key, "acompletion"), "the refused socket still holds the key's only slot"
     assert not await _admits(proxy_logging, key, "acompletion"), "the limiter under test must enforce the single slot"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_responses_request_stamps_a_499_before_propagating() -> None:
+    from fastapi import Response as FastAPIResponse
+
+    import litellm.proxy.response_api_endpoints.endpoints as ep
+
+    logging_obj: Final = MagicMock()
+    logging_obj.model_call_details = {"litellm_params": {}}
+    logging_obj.async_failure_handler = AsyncMock()
+    logging_obj._on_deferred_stream_complete = None
+    processor: Final = MagicMock()
+    processor.data = {"model": "gpt-4o", "litellm_logging_obj": logging_obj}
+    processor.base_process_llm_request = AsyncMock(side_effect=asyncio.CancelledError())
+    request: Final = _request_for("POST", "/v1/responses", b'{"model":"gpt-4o","input":"hello"}')
+
+    with (
+        patch.object(ep, "ProxyBaseLLMRequestProcessing", return_value=processor),
+        patch(
+            "litellm.proxy.response_polling.polling_handler.should_use_polling_for_request",
+            return_value=False,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await ep.responses_api(
+            request=request,
+            fastapi_response=FastAPIResponse(),
+            user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+        )
+
+    metadata: Final = logging_obj.model_call_details["litellm_params"]["metadata"]
+    assert metadata["client_disconnected"] is True
+    assert metadata["error_information"]["error_code"] == "499"
