@@ -810,6 +810,9 @@ from litellm.proxy.litellm_pre_call_utils import (
 from litellm.proxy.logging_endpoints.callback_logs_endpoints import (
     rust_control_plane_router,
 )
+from litellm.proxy.management_endpoints.audit_log_endpoints import (
+    router as audit_log_router,
+)
 from litellm.proxy.management_endpoints.auto_router_endpoints import (
     router as auto_router_management_router,
 )
@@ -23578,6 +23581,7 @@ app.include_router(caching_router)
 app.include_router(analytics_router)
 app.include_router(bench_run_router)
 app.include_router(service_account_router)
+app.include_router(audit_log_router)
 app.include_router(callback_management_endpoints_router)
 app.include_router(debugging_endpoints_router)
 app.include_router(rust_control_plane_router)

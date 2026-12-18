@@ -1349,6 +1349,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Logs
+         * @description Audit-log rows newest first, filtered and paginated, for proxy admins.
+         */
+        get: operations["get_audit_logs_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/{id}": {
         parameters: {
             query?: never;
@@ -29597,6 +29617,43 @@ export interface components {
              * @default 0
              */
             unnamed_teams_count: number;
+        };
+        /** AuditLogEntry */
+        AuditLogEntry: {
+            /** Action */
+            action: string;
+            /** Before Value */
+            before_value?: unknown;
+            /** Changed By */
+            changed_by?: string | null;
+            /** Changed By Api Key */
+            changed_by_api_key?: string | null;
+            /** Id */
+            id: string;
+            /** Object Id */
+            object_id: string;
+            /** Table Name */
+            table_name: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Updated Values */
+            updated_values?: unknown;
+        };
+        /** AuditLogPage */
+        AuditLogPage: {
+            /** Data */
+            data: components["schemas"]["AuditLogEntry"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+            /** Total Pages */
+            total_pages: number;
         };
         /**
          * AuditLogResponse
@@ -60011,6 +60068,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PaginatedAuditLogResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_logs_audit_logs_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by action: created, updated, deleted */
+                action?: string | null;
+                /** @description Filter by table name */
+                table_name?: string | null;
+                /** @description Filter by object ID */
+                object_id?: string | null;
+                /** @description Filter by who made the change */
+                changed_by?: string | null;
+                /** @description Earliest change, ISO 8601 */
+                start_date?: string | null;
+                /** @description Latest change, ISO 8601 */
+                end_date?: string | null;
+                /** @description Page number, 1-indexed */
+                page?: number;
+                /** @description Records per page */
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogPage"];
                 };
             };
             /** @description Validation Error */

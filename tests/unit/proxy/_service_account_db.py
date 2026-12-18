@@ -4,6 +4,7 @@ every row as an object with attribute access, as prisma-client-py returns them."
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType, SimpleNamespace
 from typing import Final
 
@@ -20,6 +21,7 @@ class Row(SimpleNamespace):
 
 _CONDITION: Final = TypeAdapter(Mapping[str, object])
 _LISTED: Final = TypeAdapter(tuple[object, ...])
+_MOMENT: Final = TypeAdapter(datetime)
 
 
 def _holds(value: object, condition: object) -> bool:
@@ -32,7 +34,16 @@ def _holds(value: object, condition: object) -> bool:
         return value != operators["not"]
     if "has" in operators:
         return operators["has"] in _LISTED.validate_python(value)
+    if "gte" in operators or "lte" in operators:
+        return _within(value, operators.get("gte"), operators.get("lte"))
     return value == condition
+
+
+def _within(value: object, earliest: object, latest: object) -> bool:
+    moment: Final = _MOMENT.validate_python(value)
+    return (earliest is None or moment >= _MOMENT.validate_python(earliest)) and (
+        latest is None or moment <= _MOMENT.validate_python(latest)
+    )
 
 
 def _matches(row: Row, where: Mapping[str, object] | None) -> bool:
@@ -72,9 +83,25 @@ class Table:
         return next((row for row in self.rows if _matches(row, where)), None)
 
     async def find_many(
-        self, where: Mapping[str, object] | None = None, include: object = None, take: int | None = None
+        self,
+        where: Mapping[str, object] | None = None,
+        include: object = None,
+        take: int | None = None,
+        skip: int | None = None,
+        order: Mapping[str, str] | None = None,
     ) -> Sequence[Row]:
-        return [row for row in self.rows if _matches(row, where)]
+        matched: Final = [row for row in self.rows if _matches(row, where)]
+        ordered: Final = (
+            matched
+            if not order
+            else sorted(
+                matched,
+                key=lambda row: getattr(row, next(iter(order))),
+                reverse=next(iter(order.values())) == "desc",
+            )
+        )
+        start: Final = skip or 0
+        return ordered[start : None if take is None else start + take]
 
     async def count(self, where: Mapping[str, object] | None = None) -> int:
         return len(await self.find_many(where))
