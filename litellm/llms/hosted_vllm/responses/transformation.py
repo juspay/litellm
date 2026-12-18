@@ -12,6 +12,7 @@ from typing import Final
 from litellm.litellm_core_utils.url_utils import join_api_base
 from litellm.llms.openai.responses.instruction_items import SystemItemPlacement
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
+from litellm.responses.codex_compat import hoist_codex_additional_tools
 from litellm.secret_managers.main import get_secret_str
 from litellm.types.llms.openai import ResponseInputParam
 from litellm.types.router import GenericLiteLLMParams
@@ -84,6 +85,32 @@ class HostedVLLMResponsesAPIConfig(OpenAIResponsesAPIConfig):
             model, self.custom_llm_provider.value, deployment_model_info(litellm_params)
         )
         return "instruction_items_into_instructions" if declared_system_first else None
+
+    def transform_responses_api_request(
+        self,
+        model: str,
+        input: str | ResponseInputParam,
+        response_api_optional_request_params: dict[str, object],  # mutable-ok: signature fixed by the override contract
+        litellm_params: GenericLiteLLMParams,
+        headers: dict[str, str],  # mutable-ok: same
+    ) -> dict[str, object]:  # mutable-ok: same
+        """Move Codex's ``additional_tools`` input item into ``tools`` before forwarding.
+
+        vLLM either answers 400 on that item (0.25.x) or ignores it and leaves the model with no tools at all, so
+        Codex's code-mode tools are only reachable once they are in the standard ``tools`` array."""
+        hoisted: Final = hoist_codex_additional_tools(input, response_api_optional_request_params.get("tools"))
+        request: Final[dict[str, object]] = super().transform_responses_api_request(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # parent types the body as a bare dict  # mutable-ok: same
+            model=model,
+            input=input if hoisted is None else hoisted.input,
+            response_api_optional_request_params=(
+                response_api_optional_request_params
+                if hoisted is None
+                else {**response_api_optional_request_params, "tools": list(hoisted.tools)}
+            ),
+            litellm_params=litellm_params,
+            headers=headers,
+        )
+        return request
 
     def supports_native_websocket(self) -> bool:
         """Hosted vLLM does not support native WebSocket for Responses API"""

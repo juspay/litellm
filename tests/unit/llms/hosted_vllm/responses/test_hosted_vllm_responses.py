@@ -453,3 +453,100 @@ def test_hosted_vllm_responses_forwards_the_input_unchanged_unless_a_system_firs
     body: Final = _sent_body(route)
     assert body["instructions"] == "You are terse."
     assert body["input"] == input_value
+
+
+_CODEX_USER_TURN: Final = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run ls"}]}
+_EXEC_GRAMMAR_TOOL: Final = {
+    "type": "custom",
+    "name": "exec",
+    "description": "Run code. " + "Full code-mode API reference. " * 600,
+    "format": {"type": "grammar", "syntax": "lark", "definition": "start: /.+/"},
+}
+_WAIT_TOOL: Final = {"type": "function", "name": "wait", "description": "Wait.", "parameters": {"type": "object"}}
+_EXEC_AS_FUNCTION: Final = {
+    "type": "function",
+    "name": "exec",
+    "description": _EXEC_GRAMMAR_TOOL["description"],
+    "parameters": {
+        "type": "object",
+        "properties": {"input": {"type": "string", "description": "Raw tool input, passed through verbatim."}},
+        "required": ["input"],
+    },
+}
+
+
+def _codex_additional_tools(*tools: Mapping[str, object]) -> Mapping[str, object]:
+    return {"type": "additional_tools", "role": "developer", "tools": list(tools)}
+
+
+def _send_codex_request(input_items: list[object], tools: list[object]) -> Mapping[str, object]:
+    route: Final = _vllm_responses_route("ok")
+    litellm.responses(
+        model="hosted_vllm/Qwen/Qwen3-8B",
+        input=input_items,
+        tools=tools,
+        api_base="https://test-vllm.example.com/v1",
+    )
+    return _sent_body(route)
+
+
+@respx.mock
+def test_codex_tools_declared_in_an_additional_tools_item_reach_vllm_as_top_level_functions() -> None:
+    body: Final = _send_codex_request(
+        [
+            _codex_additional_tools(
+                {"type": "namespace", "name": "functions", "tools": [_EXEC_GRAMMAR_TOOL, _WAIT_TOOL]}
+            ),
+            _CODEX_USER_TURN,
+        ],
+        [],
+    )
+
+    assert body["tools"] == [_EXEC_AS_FUNCTION, _WAIT_TOOL]
+    assert body["input"] == [_CODEX_USER_TURN]
+
+
+@respx.mock
+def test_nested_namespaces_are_flattened_and_nameless_builtins_are_kept() -> None:
+    web_search: Final = {"type": "web_search"}
+    body: Final = _send_codex_request(
+        [
+            _codex_additional_tools(
+                {
+                    "type": "namespace",
+                    "name": "mcp",
+                    "tools": [{"type": "namespace", "name": "fs", "tools": [_WAIT_TOOL]}, web_search],
+                }
+            ),
+            _CODEX_USER_TURN,
+        ],
+        [],
+    )
+
+    assert body["tools"] == [_WAIT_TOOL, web_search]
+
+
+@respx.mock
+def test_a_tool_the_caller_already_declared_keeps_its_declaration_and_later_duplicates_are_dropped() -> None:
+    declared_wait: Final = {**_WAIT_TOOL, "description": "declared by the caller"}
+    fs_read: Final = {"type": "function", "name": "read", "description": "fs read"}
+    git_read: Final = {"type": "function", "name": "read", "description": "git read"}
+    body: Final = _send_codex_request(
+        [
+            _codex_additional_tools(
+                {"type": "namespace", "name": "fs", "tools": [_WAIT_TOOL, fs_read]},
+                {"type": "namespace", "name": "git", "tools": [git_read]},
+            ),
+            _CODEX_USER_TURN,
+        ],
+        [declared_wait],
+    )
+
+    assert body["tools"] == [declared_wait, fs_read]
+
+
+@respx.mock
+def test_a_request_without_an_additional_tools_item_is_forwarded_as_sent() -> None:
+    body: Final = _send_codex_request([_CODEX_USER_TURN], [_WAIT_TOOL])
+
+    assert (body["tools"], body["input"]) == ([_WAIT_TOOL], [_CODEX_USER_TURN])
