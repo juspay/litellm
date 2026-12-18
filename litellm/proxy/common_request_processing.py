@@ -761,6 +761,35 @@ async def _cost_a_call_answered_past_its_total_timeout(
         await finalize_proxy_response_cost(logging_obj, response)
 
 
+async def _report_cancelled_llm_call(
+    proxy_logging_obj: "ProxyLogging",
+    user_api_key_dict: UserAPIKeyAuth,
+    request_data: dict[str, object],  # mutable-ok: the failure hook takes the request dict
+    route_type: str | None,
+) -> None:
+    """Report a request cancelled while the model was still answering as the same 499 failure the
+    `cancel_on_disconnect` path reports.
+
+    A raw CancelledError (a worker recycle or shutdown, or the client leaving before `cancel_on_disconnect` turned the
+    cancel into a 499) reaches no endpoint handler, so without this the failure hook never runs: no spend-log row is
+    written and the request's parallel-request slot and budget reservation wait for their TTL. Shielded, so the
+    unwinding cancellation cannot cancel the report too; a report that fails is logged and the cancellation goes on."""
+    try:
+        with anyio.CancelScope(shield=True):
+            await proxy_logging_obj.post_call_failure_hook(  # pyright: ignore[reportUnknownMemberType]  # the hook types its request dict as a bare dict
+                user_api_key_dict=user_api_key_dict,
+                original_exception=HTTPException(
+                    status_code=LITELLM_HTTP_STATUS_CLIENT_DISCONNECTED, detail=LITELLM_CLIENT_DISCONNECT_DETAIL
+                ),
+                request_data=request_data,
+                dispatched_call_type=route_type,
+            )
+    except Exception:  # noqa: BLE001  # a failed report must not replace the cancellation that is unwinding
+        verbose_proxy_logger.exception(
+            "Failed to report the cancelled request litellm_call_id=%s", request_data.get("litellm_call_id")
+        )
+
+
 async def _cancel_pending_gather_tasks(tasks: Sequence["asyncio.Task[object]"]) -> None:
     pending_tasks: Final = [task for task in tasks if not task.done()]
     for task in pending_tasks:
@@ -4167,6 +4196,13 @@ class ProxyBaseLLMRequestProcessing:
                     except asyncio.CancelledError:
                         if _total_timeout_expired():
                             await _cost_a_call_answered_past_its_total_timeout(llm_call_task, logging_obj)
+                        else:
+                            await _report_cancelled_llm_call(
+                                proxy_logging_obj,
+                                user_api_key_dict,
+                                self.data,  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # self.data is an untyped dict
+                                self.route_type,
+                            )
                         raise
                 finally:
                     del llm_responses

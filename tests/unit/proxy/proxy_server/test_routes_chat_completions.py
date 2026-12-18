@@ -9,14 +9,35 @@ Pins (PR2):
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from typing import Final
 from unittest.mock import AsyncMock, MagicMock
 
+import anyio
+import httpx
 import pytest
+from fastapi import FastAPI
+from pydantic import BaseModel, ConfigDict
 
 from litellm.proxy import common_request_processing, proxy_server
 
-from .conftest import normalize  # type: ignore[import-not-found]
+from .conftest import SlowProvider, normalize  # type: ignore[import-not-found]
+
+
+class _LoggedError(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    error_code: str
+
+
+class _LoggedMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    error_information: _LoggedError
+
 
 HAPPY_RESPONSE = {
     "id": "chatcmpl-test",
@@ -139,3 +160,56 @@ def test_chat_completion_pipeline_error(client, auth_as, patched_chat_error, pat
         response = client.post(path, json=payload)
     assert response.status_code == 400
     assert "error" in response.json() or response.text != ""
+
+
+async def _cancel_mid_answer(client: httpx.AsyncClient, path: str, body: Mapping[str, object]) -> None:
+    async def send() -> None:
+        _ = await client.post(path, json=dict(body))
+
+    async with anyio.create_task_group() as requests:
+        requests.start_soon(send)
+        await asyncio.sleep(0.5)
+        requests.cancel_scope.cancel()
+
+
+_SLOW_ROUTES: Final = (
+    ("/v1/chat/completions", {"model": "slow-model", "messages": [{"role": "user", "content": "hi"}]}),
+    ("/v1/messages", {"model": "slow-model", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}),
+    ("/v1/responses", {"model": "slow-model", "input": "hi"}),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "body"), _SLOW_ROUTES)
+async def test_a_request_cancelled_while_the_model_answers_writes_a_499_spend_row(
+    app: FastAPI,
+    auth_as: Callable[[], AbstractContextManager[object]],
+    slow_provider: SlowProvider,
+    path: str,
+    body: Mapping[str, object],
+) -> None:
+    with auth_as():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            await _cancel_mid_answer(client, path, body)
+    for _ in range(50):
+        if slow_provider.spend_rows():
+            break
+        await asyncio.sleep(0.05)
+
+    rows: Final = slow_provider.spend_rows()
+    assert [row["status"] for row in rows] == ["failure"]
+    assert _LoggedMetadata.model_validate_json(rows[0]["metadata"]).error_information.error_code == "499"
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_while_the_model_answers_frees_the_keys_only_parallel_slot(
+    app: FastAPI, auth_as: Callable[..., AbstractContextManager[object]], slow_provider: SlowProvider
+) -> None:
+    path, body = _SLOW_ROUTES[0]
+    with auth_as(max_parallel_requests=1):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            await _cancel_mid_answer(client, path, body)
+            slow_provider.answer_now.set()
+            next_request: Final = await client.post(path, json=dict(body))
+
+    assert next_request.status_code == 200, next_request.text

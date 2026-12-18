@@ -13,14 +13,19 @@ import os
 import sys
 from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Final, Iterator, List, Optional, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Final, Iterator, List, Optional, ParamSpec, TypeAlias, TypeVar
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 import litellm.proxy.utils as proxy_utils
+from litellm.proxy._types import SpendLogsPayload
+from litellm.proxy.spend_tracking.spend_tracking_utils import get_logging_payload
 
 if TYPE_CHECKING:
     import respx
@@ -665,6 +670,100 @@ def failed_spend_row(
 
     yield last_row
     ProxyLogging._callback_capabilities_cache.clear()
+
+
+_SpendRow: TypeAlias = tuple[dict[str, object] | None, object, datetime, datetime]
+
+
+class _RecordingSpendWriter:
+    def __init__(self) -> None:
+        self.rows: Final[list[_SpendRow]] = []  # mutable-ok: records each row the spend logger writes
+
+    async def update_database(
+        self,
+        *,
+        kwargs: dict[str, object] | None,
+        completion_response: object,
+        start_time: datetime,
+        end_time: datetime,
+        **_: object,  # kwargs-ok: the writer's other fields are not part of the row's payload
+    ) -> None:
+        self.rows.append((kwargs, completion_response, start_time, end_time))
+
+
+_SLOW_PROVIDER_ANSWER: Final = {
+    "id": "chatcmpl-slow",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "gpt-4o",
+    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "late"}}],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SlowProvider:
+    """An OpenAI deployment, `slow-model`, whose provider answers only once `answer_now` is set, behind the real
+    proxy hooks (parallel-request limiter and spend logger included)."""
+
+    answer_now: asyncio.Event
+    writer: _RecordingSpendWriter
+
+    def spend_rows(self) -> tuple[SpendLogsPayload, ...]:
+        return tuple(
+            get_logging_payload(kwargs=kwargs, response_obj=response, start_time=start, end_time=end)
+            for kwargs, response, start, end in self.writer.rows
+        )
+
+
+@pytest.fixture
+def slow_provider(monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter) -> Iterator[SlowProvider]:
+    import litellm
+    from litellm import Router
+    from litellm.proxy import proxy_server
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.hooks.proxy_track_cost_callback import ProxyDBLogger
+    from litellm.proxy.proxy_server import ProxyConfig
+    from litellm.proxy.utils import ProxyLogging
+
+    api_base: Final = "https://slow-provider.example/v1"
+    provider: Final = SlowProvider(answer_now=asyncio.Event(), writer=_RecordingSpendWriter())
+
+    async def answer_when_released(request: httpx.Request) -> httpx.Response:
+        _ = await provider.answer_now.wait()
+        return httpx.Response(200, json=_SLOW_PROVIDER_ANSWER)
+
+    _ = respx_mock.post(f"{api_base}/chat/completions").mock(side_effect=answer_when_released)
+    _ = respx_mock.post(f"{api_base}/responses").mock(side_effect=answer_when_released)
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": "slow-model",
+                "litellm_params": {"model": "openai/gpt-4o", "api_base": api_base, "api_key": "provider-key"},
+            }
+        ],
+        num_retries=0,
+    )
+    cache: Final = UserApiKeyCache()
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    monkeypatch.setattr(
+        litellm,
+        "callbacks",
+        [ProxyDBLogger(spend_writer=lambda: provider.writer)],  # pyright: ignore[reportArgumentType, reportReturnType]  # a recording stand-in for the database writer
+    )
+    proxy_logging: Final = ProxyLogging(user_api_key_cache=cache)
+    proxy_logging._init_litellm_callbacks(llm_router=router)  # pyright: ignore[reportPrivateUsage]  # registers the limiter the startup event would
+    monkeypatch.setattr(proxy_server, "llm_router", router)
+    monkeypatch.setattr(proxy_server, "llm_model_list", router.model_list)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # Router.model_list is an untyped list
+    monkeypatch.setattr(proxy_server, "prisma_client", None)
+    monkeypatch.setattr(proxy_server, "general_settings", {})
+    monkeypatch.setattr(proxy_server, "user_model", None)
+    monkeypatch.setattr(proxy_server, "proxy_config", ProxyConfig())
+    monkeypatch.setattr(proxy_server, "proxy_logging_obj", proxy_logging)
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", cache)
+    monkeypatch.setattr(proxy_server, "version", "test-version")
+    yield provider
+    ProxyLogging._callback_capabilities_cache.clear()  # pyright: ignore[reportPrivateUsage]  # the cache outlives the fixture's ProxyLogging
 
 
 AZURE_STREAM_CUT_ERROR: Final = "Response payload is not completed"
