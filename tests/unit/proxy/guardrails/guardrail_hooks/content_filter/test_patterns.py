@@ -351,3 +351,104 @@ def test_openai_key_pattern_scans_repeated_prefixes_without_stalling(prefix: str
     elapsed: Final = time.perf_counter() - started
     assert match is None
     assert elapsed < 1.0
+
+
+_CONTEXTUAL_FORK_PATTERNS: Final = (
+    "phone_number_international_contextual",
+    "upi_vpa",
+    "in_pan",
+    "in_gstin",
+    "payment_card_number_contextual",
+    "bank_account_number_contextual",
+    "cvv_contextual",
+    "card_expiry_date_contextual",
+    "card_expiry_month_contextual",
+    "card_expiry_year_contextual",
+    "otp_contextual",
+    "authorization_value_contextual",
+)
+
+
+async def _masked_with(pattern_names: tuple[str, ...], text: str) -> str:
+    from litellm.proxy.guardrails.guardrail_hooks.litellm_content_filter.content_filter import ContentFilterGuardrail
+    from litellm.types.guardrails import ContentFilterAction, ContentFilterPattern
+
+    guardrail: Final = ContentFilterGuardrail(
+        guardrail_name="contextual-pii",
+        patterns=[
+            ContentFilterPattern(pattern_type="prebuilt", pattern_name=name, action=ContentFilterAction.MASK)
+            for name in pattern_names
+        ],
+        pattern_redaction_format="[{pattern_name}_REDACTED]",
+    )
+    result: Final = await guardrail.apply_guardrail(inputs={"texts": [text]}, request_data={}, input_type="request")
+    return result["texts"][0]
+
+
+@pytest.mark.parametrize("pattern_name", _CONTEXTUAL_FORK_PATTERNS)
+def test_the_contextual_pii_patterns_a_guardrail_config_may_name_are_prebuilt(pattern_name: str) -> None:
+    assert pattern_name in PREBUILT_PATTERNS
+    assert get_compiled_pattern(pattern_name) is not None
+
+
+def test_a_upi_address_is_not_mistaken_for_an_email_address() -> None:
+    upi: Final = get_compiled_pattern("upi_vpa")
+
+    assert upi.search("alice@okhdfcbank") is not None
+    assert upi.search("alice@example.com") is None
+
+
+@pytest.mark.parametrize(
+    ("pattern_names", "text", "secrets"),
+    [
+        (
+            ("upi_vpa", "in_pan", "in_gstin", "bank_account_number_contextual"),
+            "PAN ABCDE1234F, GSTIN 27ABCDE1234F1Z5, UPI alice@okhdfcbank, account number 123456789012",
+            ("ABCDE1234F", "27ABCDE1234F1Z5", "alice@okhdfcbank", "123456789012"),
+        ),
+        (
+            (
+                "payment_card_number_contextual",
+                "cvv_contextual",
+                "card_expiry_date_contextual",
+                "card_expiry_month_contextual",
+                "card_expiry_year_contextual",
+            ),
+            "card 4111-1111-1111-1111, cvv 123, expiry 05/2028, expiry_month: 05, expiry_year: 2028",
+            ("4111-1111-1111-1111", "cvv 123", "05/2028"),
+        ),
+        (
+            ("phone_number_international_contextual", "otp_contextual", "authorization_value_contextual"),
+            "mobile +91 98765 43210, OTP 123456, Authorization: Bearer abcdef1234567890",
+            ("+91 98765 43210", "123456", "Bearer abcdef1234567890"),
+        ),
+    ],
+    ids=["india-identifiers", "card", "phone-otp-authorization"],
+)
+@pytest.mark.asyncio
+async def test_contextual_pii_is_masked_next_to_its_keyword(
+    pattern_names: tuple[str, ...], text: str, secrets: tuple[str, ...]
+) -> None:
+    masked: Final = await _masked_with(pattern_names, text)
+
+    assert [secret for secret in secrets if secret in masked] == []
+    assert all(f"[{name.upper()}_REDACTED]" in masked for name in pattern_names)
+
+
+@pytest.mark.asyncio
+async def test_contextual_pii_patterns_leave_the_same_values_alone_without_their_keyword() -> None:
+    text: Final = "Order 123456789012 has shard 123, batch month 05, year 2028, code 123456, reference ABCDE1234F."
+
+    masked: Final = await _masked_with(
+        (
+            "bank_account_number_contextual",
+            "cvv_contextual",
+            "card_expiry_month_contextual",
+            "card_expiry_year_contextual",
+            "otp_contextual",
+            "in_pan",
+        ),
+        text,
+    )
+
+    assert masked == text
