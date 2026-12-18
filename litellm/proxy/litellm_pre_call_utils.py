@@ -78,6 +78,7 @@ from litellm.litellm_core_utils.initialize_dynamic_callback_params import (
     iter_client_callback_metadata_dicts,
 )
 from litellm.litellm_core_utils.internal_call_metadata import MODEL_ACCESS_GROUP_METADATA_KEY
+from litellm.litellm_core_utils.prompt_templates.common_utils import audio_or_image_in_message_content
 from litellm.litellm_core_utils.safe_json_loads import safe_json_loads
 from litellm.litellm_core_utils.url_utils import (
     is_url_destination_allowed_by_host,
@@ -500,6 +501,7 @@ from litellm.types.utils import (
     StandardLoggingUserAPIKeyMetadata,
     SupportedCacheControls,
 )
+from litellm.utils import supports_vision
 
 _DESTINATION_ONLY_CALLBACK_VARS: Final[frozenset[str]] = frozenset(OTEL_DESTINATION_VARS)
 
@@ -3569,6 +3571,21 @@ async def add_litellm_data_to_request(
         getattr(request.state, "litellm_roi_estimator", False) is True
     )
 
+    vision_fallback: Final = _vision_fallback_for(data, general_settings, llm_router)
+    if vision_fallback is not None:
+        verbose_proxy_logger.info(
+            "vision fallback: rerouting a request carrying an image from %s to %s",
+            data.get("model"),
+            vision_fallback,
+        )
+        data[_metadata_variable_name].update(
+            {
+                "original_model": data.get("model"),
+                "vision_fallback_applied": True,
+            }
+        )
+        data.update({"model": vision_fallback})
+
     # Team/Project credential overrides from model_config
     _apply_credential_overrides_from_model_config(
         data=data,
@@ -4437,6 +4454,54 @@ def _extract_credential_from_entry(entry: object, provider: str | None = None) -
             if credential_name:
                 return credential_name
     return None
+
+
+def _carries_an_image(messages: object) -> bool:
+    """Whether any turn of the conversation sends an image the model has to read."""
+    if not isinstance(messages, Sequence) or isinstance(messages, (str, bytes)):
+        return False
+    return any(audio_or_image_in_message_content(message) for message in messages if isinstance(message, dict))
+
+
+def _deployment_supports_vision(model: str, llm_router: "Router | None") -> bool:
+    """Whether `model` can read an image, the cost map answering when the deployment says nothing.
+
+    A deployment's own `supports_vision` wins, since an operator who set it knows their endpoint
+    better than the cost map does. Group info reports a plain bool, so it cannot distinguish
+    "this group cannot see" from "nobody filled it in", and `supports_vision` from the cost map
+    answers for the model behind it. A name that is not a model group here, a direct provider
+    model for instance, has no deployment to ask and is left to the cost map.
+    """
+    if llm_router is not None and model in llm_router.model_group_alias.keys() | {
+        str(entry.get("model_name")) for entry in llm_router.get_model_list()
+    }:
+        group_info: Final = llm_router.get_model_group_info(model)
+        if group_info is not None and group_info.supports_vision:
+            return True
+    return supports_vision(model)
+
+
+def _vision_fallback_for(
+    data: Mapping[str, object],
+    general_settings: Mapping[str, object] | None,
+    llm_router: "Router | None",
+) -> str | None:
+    """The model to reroute this request to, or None when it should go where it was addressed.
+
+    Off unless `general_settings.vision_fallback_model` names a model, so an upgrade never moves a
+    request an operator did not ask to have moved. Reroutes only a request that carries an image
+    and is addressed to a model that cannot read one, which is the case that otherwise fails at the
+    provider with a message about the content type rather than about the model.
+    """
+    fallback: Final = None if general_settings is None else general_settings.get("vision_fallback_model")
+    if not isinstance(fallback, str) or not fallback:
+        return None
+    requested: Final = data.get("model")
+    if not isinstance(requested, str) or not requested or requested == fallback:
+        return None
+    if not _carries_an_image(data.get("messages")):
+        return None
+    return None if _deployment_supports_vision(requested, llm_router) else fallback
 
 
 def _get_enforced_params(general_settings: dict | None, user_api_key_dict: UserAPIKeyAuth) -> list | None:

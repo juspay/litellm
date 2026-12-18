@@ -53,8 +53,10 @@ from litellm.proxy.litellm_pre_call_utils import (
     LiteLLMProxyRequestSetup,
     _add_otel_traceparent_to_data,
     _apply_credential_overrides_from_model_config,
+    _carries_an_image,
     _extract_credential_from_entry,
     _get_enforced_params,
+    _vision_fallback_for,
     _match_and_track_policies,
     _promoted_trace_control_fields,
     _resolve_credential_from_model_config,
@@ -12565,3 +12567,121 @@ async def test_add_litellm_data_to_request_stamps_only_the_client_headers_it_for
     stamp: Final = updated["proxy_server_request"].get("forwarded_client_headers")
     assert (_forwarded_x_app_stamp(stamp), updated.get("headers")) == (expected_stamp, expected_headers)
     assert "cli-secret" not in json.dumps(stamp)
+
+
+_AN_IMAGE_TURN: Final = (
+    {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "what is in this picture"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/chart.png"}},
+        ],
+    },
+)
+
+
+def test_a_request_carrying_an_image_is_rerouted_off_a_model_that_cannot_read_one():
+    router: Final = litellm.Router(
+        model_list=[
+            {"model_name": "text-only", "litellm_params": {"model": "openai/o1-mini", "api_key": "test"}},
+            {"model_name": "sees", "litellm_params": {"model": "openai/gpt-4o", "api_key": "test"}},
+        ]
+    )
+
+    rerouted: Final = _vision_fallback_for(
+        {"model": "text-only", "messages": _AN_IMAGE_TURN},
+        {"vision_fallback_model": "sees"},
+        router,
+    )
+
+    assert rerouted == "sees"
+
+
+def test_a_request_without_an_image_keeps_the_model_it_addressed():
+    router: Final = litellm.Router(
+        model_list=[
+            {"model_name": "text-only", "litellm_params": {"model": "openai/o1-mini", "api_key": "test"}},
+        ]
+    )
+
+    rerouted: Final = _vision_fallback_for(
+        {"model": "text-only", "messages": [{"role": "user", "content": "hello"}]},
+        {"vision_fallback_model": "sees"},
+        router,
+    )
+
+    assert rerouted is None
+
+
+def test_a_model_that_already_reads_images_is_not_rerouted():
+    router: Final = litellm.Router(
+        model_list=[{"model_name": "sees", "litellm_params": {"model": "openai/gpt-4o", "api_key": "test"}}]
+    )
+
+    rerouted: Final = _vision_fallback_for(
+        {"model": "sees", "messages": _AN_IMAGE_TURN},
+        {"vision_fallback_model": "sees"},
+        router,
+    )
+
+    assert rerouted is None
+
+
+def test_no_reroute_happens_unless_a_vision_fallback_model_is_configured():
+    router: Final = litellm.Router(
+        model_list=[
+            {"model_name": "text-only", "litellm_params": {"model": "openai/o1-mini", "api_key": "test"}},
+        ]
+    )
+
+    rerouted: Final = _vision_fallback_for({"model": "text-only", "messages": _AN_IMAGE_TURN}, {}, router)
+
+    assert rerouted is None
+
+
+def test_a_deployment_that_claims_vision_is_trusted_over_the_cost_map():
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "declared",
+                "litellm_params": {"model": "openai/o1-mini", "api_key": "test"},
+                "model_info": {"id": "declared-deployment", "supports_vision": True},
+            }
+        ]
+    )
+
+    rerouted: Final = _vision_fallback_for(
+        {"model": "declared", "messages": _AN_IMAGE_TURN},
+        {"vision_fallback_model": "elsewhere"},
+        router,
+    )
+
+    assert rerouted is None
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "user", "content": "plain text"}],
+        [{"role": "tool", "content": 'a tool returned {"payload": "aGVsbG8="} and data:image/png text'}],
+        [{"role": "user", "content": [{"type": "text", "text": "no parts here"}]}],
+    ],
+)
+def test_tool_output_that_merely_mentions_base64_is_not_an_image(messages: list[dict]):
+    assert _carries_an_image(messages) is False
+
+
+def test_a_fallback_naming_the_requested_model_does_not_reroute_to_itself():
+    router: Final = litellm.Router(
+        model_list=[
+            {"model_name": "text-only", "litellm_params": {"model": "openai/o1-mini", "api_key": "test"}},
+        ]
+    )
+
+    rerouted: Final = _vision_fallback_for(
+        {"model": "text-only", "messages": _AN_IMAGE_TURN},
+        {"vision_fallback_model": "text-only"},
+        router,
+    )
+
+    assert rerouted is None
