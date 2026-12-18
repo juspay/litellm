@@ -3685,8 +3685,10 @@ async def test_centralized_common_checks_runs_for_standard_auth():
             setattr(_proxy_server_mod, k, v)
 
 
-async def _run_checks_for_cached_user(db_user: LiteLLM_UserTable, token: UserAPIKeyAuth) -> None:
-    """Run the centralized gate for `token` on /chat/completions with `db_user` as
+async def _run_checks_for_cached_user(
+    db_user: LiteLLM_UserTable, token: UserAPIKeyAuth, *, route: str = "/chat/completions"
+) -> None:
+    """Run the centralized gate for `token` on `route` with `db_user` as
     the cached row its user_id resolves to."""
     import litellm.proxy.proxy_server as _proxy_server_mod
     from fastapi import Request
@@ -3696,7 +3698,7 @@ async def _run_checks_for_cached_user(db_user: LiteLLM_UserTable, token: UserAPI
     from litellm.proxy.utils import ProxyLogging
 
     request = Request(scope={"type": "http"})
-    request._url = URL(url="/chat/completions")
+    request._url = URL(url=route)
     key_cache = UserApiKeyCache()
     key_cache.set_cache(key=AuthObject.user(db_user.user_id), value=db_user)
     attrs = {
@@ -3714,7 +3716,7 @@ async def _run_checks_for_cached_user(db_user: LiteLLM_UserTable, token: UserAPI
             user_api_key_auth_obj=token,
             request=request,
             request_data={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
-            route="/chat/completions",
+            route=route,
         )
     finally:
         for k, v in originals.items():
@@ -12857,3 +12859,26 @@ async def test_a_request_missing_a_required_customer_header_registers_no_custome
     assert rejected.value.code == "403"
     assert "Missing required customer header X-User-ID" in rejected.value.message
     assert tuple(database.litellm_customerorganizationtable.rows) == ()
+
+
+@pytest.mark.asyncio
+async def test_centralized_common_checks_judge_a_proxy_admin_by_the_budget_its_row_reports() -> None:
+    """The forced admin row must report the same cap as the row it replaces.
+
+    Only max_budget used to carry over. The row's rolling window and the rollover credit it
+    earns from budget_duration were dropped, so an admin sitting at exactly their base cap was
+    refused where the same row as a non-admin had headroom.
+    """
+    db_user: Final = LiteLLM_UserTable(
+        user_id="admin-user",
+        user_role="internal_user",
+        spend=15.0,
+        max_budget=10.0,
+        rollover_max_budget=20.0,
+        rollover_credit=10.0,
+        budget_duration="1mo",
+    )
+    assert db_user.effective_max_budget() == 20.0
+
+    token: Final = UserAPIKeyAuth(api_key="sk-test", user_id="admin-user", user_role=LitellmUserRoles.PROXY_ADMIN)
+    await _run_checks_for_cached_user(db_user, token)
