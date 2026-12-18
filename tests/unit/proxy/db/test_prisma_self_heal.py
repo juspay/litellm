@@ -296,6 +296,7 @@ async def test_db_health_watchdog_should_trigger_reconnect_on_db_error(
 
     client.attempt_db_reconnect.assert_awaited_once_with(
         reason="db_health_watchdog_connection_error",
+        force=True,
         timeout_seconds=7.0,
     )
 
@@ -327,6 +328,7 @@ async def test_db_health_watchdog_should_trigger_reconnect_on_probe_timeout(
 
     client.attempt_db_reconnect.assert_awaited_once_with(
         reason="db_health_watchdog_connection_error",
+        force=True,
         timeout_seconds=9.0,
     )
 
@@ -671,3 +673,53 @@ async def test_direct_reconnect_probe_success_clears_writer_unavailable(
 
     writer.query_raw.assert_awaited_once_with("SELECT current_setting('transaction_read_only') AS transaction_read_only")
     assert routing.writer_unavailable is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_recreate_leaves_the_working_client_in_place(mock_proxy_logging):
+    """A recreate that cannot connect must not retire the client that still works.
+
+    The old order installed the half-built replacement before connecting it and killed the old
+    engine first, so one failed connect turned a slow database into a proxy answering every
+    request with ClientNotConnectedError.
+    """
+    client = PrismaClient(database_url="mock://test", proxy_logging_obj=mock_proxy_logging)
+    working = client.db._original_prisma
+
+    fake_new_prisma = MagicMock()
+    fake_new_prisma.connect = AsyncMock(side_effect=RuntimeError("engine never came up"))
+
+    with (
+        patch.object(client.db, "_get_engine_pid", return_value=9999),
+        patch("litellm.proxy.db.prisma_client.os.kill") as mock_kill,
+        patch("litellm.proxy.db.prisma_client.asyncio.sleep", new_callable=AsyncMock),
+        patch("prisma.Prisma", return_value=fake_new_prisma),
+    ):
+        with pytest.raises(RuntimeError):
+            await client.db.recreate_prisma_client("postgresql://test")
+
+    assert client.db._original_prisma is working
+    mock_kill.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_the_replacement_is_connected_before_the_old_engine_is_retired(mock_proxy_logging):
+    """The request path keeps answering from the old engine until the new one is live."""
+    client = PrismaClient(database_url="mock://test", proxy_logging_obj=mock_proxy_logging)
+    order: list[str] = []
+
+    fake_new_prisma = MagicMock()
+    fake_new_prisma.connect = AsyncMock(side_effect=lambda *a, **k: order.append("connect"))
+
+    with (
+        patch.object(client.db, "_get_engine_pid", return_value=9999),
+        patch(
+            "litellm.proxy.db.prisma_client.os.kill",
+            side_effect=lambda pid, sig: order.append(f"kill {signal.Signals(sig).name}"),
+        ),
+        patch("litellm.proxy.db.prisma_client.asyncio.sleep", new_callable=AsyncMock),
+        patch("prisma.Prisma", return_value=fake_new_prisma),
+    ):
+        await client.db.recreate_prisma_client("postgresql://test")
+
+    assert order[:2] == ["connect", "kill SIGTERM"]

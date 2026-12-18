@@ -848,6 +848,27 @@ class PrismaWrapper:
             return False
 
         old_engine_pid: Final = self._get_engine_pid()
+        datasource: Final = DatasourceOverride(url=new_db_url) if self._recreate_uses_datasource else None
+        replacement: Final = (
+            Prisma(
+                **({"http": http_client} if http_client is not None else {}),
+                **({"datasource": datasource} if datasource is not None else {}),
+            )  # pyright: ignore[reportUnknownVariableType]  # Prisma's __init__ **kwargs is untyped in its stubs
+            if http_client is not None or datasource is not None
+            else Prisma()
+        )
+
+        await self._connect_prisma(replacement)
+        self._original_prisma = replacement
+        self._active_drain_tracker = self._instrument_prisma_client(self._original_prisma)
+        self._engine_generation += 1
+
+        # Let the owner (PrismaClient) re-arm its engine-death watcher on the
+        # newly-spawned engine PID. Scheduled, never awaited, so a slow watcher
+        # can't stall the refresh while we hold the reconnection lock.
+        if self.on_engine_replaced is not None:
+            self.on_engine_replaced()
+
         if old_engine_pid > 0:
             # Record BEFORE the kill so the engine-death watcher, which may
             # fire the instant the process dies, recognizes this as a planned
@@ -862,26 +883,6 @@ class PrismaWrapper:
                 self._expected_engine_deaths.clear()
             self._expected_engine_deaths.add(old_engine_pid)
             await self._kill_engine_process(old_engine_pid)
-
-        datasource: Final = DatasourceOverride(url=new_db_url) if self._recreate_uses_datasource else None
-        if http_client is not None and datasource is not None:
-            self._original_prisma = Prisma(http=http_client, datasource=datasource)
-        elif http_client is not None:
-            self._original_prisma = Prisma(http=http_client)
-        elif datasource is not None:
-            self._original_prisma = Prisma(datasource=datasource)
-        else:
-            self._original_prisma = Prisma()
-
-        await self._connect_prisma(self._original_prisma)
-        self._active_drain_tracker = self._instrument_prisma_client(self._original_prisma)
-        self._engine_generation += 1
-
-        # Let the owner (PrismaClient) re-arm its engine-death watcher on the
-        # newly-spawned engine PID. Scheduled, never awaited, so a slow watcher
-        # can't stall the refresh while we hold the reconnection lock.
-        if self.on_engine_replaced is not None:
-            self.on_engine_replaced()
 
         return True
 
