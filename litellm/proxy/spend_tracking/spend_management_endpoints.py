@@ -2679,7 +2679,7 @@ async def ui_view_error_stats(
     except HTTPException:
         raise
     except Exception as e:
-        verbose_proxy_logger.exception(f"Error in ui_view_error_stats: {e}")
+        verbose_proxy_logger.exception("Error in ui_view_error_stats: %s", e)
         raise handle_exception_on_proxy(e)
 
 
