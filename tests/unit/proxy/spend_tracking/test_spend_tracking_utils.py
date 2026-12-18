@@ -1032,6 +1032,50 @@ def test_get_logging_payload_does_not_map_missing_or_zero_cached_tokens(prompt_t
     assert "cache_read_input_tokens" not in additional_usage_values
 
 
+def _spend_log_row_for_usage(usage: litellm.Usage) -> dict:
+    return get_logging_payload(
+        kwargs={
+            "model": "gpt-4o-mini",
+            "litellm_params": {"metadata": {"user_api_key": "test-key"}},
+        },
+        response_obj=litellm.ModelResponse(
+            id="chatcmpl-test",
+            choices=[],
+            usage=usage,
+        ),
+        start_time=datetime.datetime.now(timezone.utc),
+        end_time=datetime.datetime.now(timezone.utc),
+    )
+
+
+def test_spend_log_row_reports_the_cache_read_column_a_provider_did_hit():
+    row = _spend_log_row_for_usage(
+        litellm.Usage(
+            prompt_tokens=10,
+            completion_tokens=2,
+            total_tokens=12,
+            prompt_tokens_details={"cached_tokens": 123},
+        )
+    )
+
+    assert row["cache_read_input_tokens"] == 123
+
+
+def test_spend_log_row_keeps_an_uninstrumented_provider_apart_from_a_total_miss():
+    silent = _spend_log_row_for_usage(litellm.Usage(prompt_tokens=10, completion_tokens=2, total_tokens=12))
+    missed = _spend_log_row_for_usage(
+        litellm.Usage(
+            prompt_tokens=10,
+            completion_tokens=2,
+            total_tokens=12,
+            prompt_tokens_details={"cached_tokens": 0},
+        )
+    )
+
+    assert silent["cache_read_input_tokens"] is None
+    assert missed["cache_read_input_tokens"] == 0
+
+
 def test_get_logging_payload_maps_openai_cache_write_tokens_to_cache_creation_input_tokens():
     additional_usage_values = _get_additional_usage_values_for_usage(
         litellm.Usage(

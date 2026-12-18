@@ -52,6 +52,7 @@ from litellm.litellm_core_utils.core_helpers import (
 from litellm.litellm_core_utils.hidden_params import served_from_cache
 from litellm.litellm_core_utils.internal_call_metadata import is_unbilled_non_inference_call
 from litellm.litellm_core_utils.litellm_logging import StandardLoggingPayloadSetup
+from litellm.litellm_core_utils.llm_cost_calc.cache_tokens import reported_cache_read_tokens
 from litellm.litellm_core_utils.prompt_templates.mid_conversation_system import message_field, parts_of
 from litellm.litellm_core_utils.ptu_pricing import azure_spillover
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps, strip_null_bytes
@@ -728,6 +729,14 @@ def _get_status_for_spend_log(
     return "success"
 
 
+def _logged_usage_object(usage: Mapping[str, object], clean_metadata: Mapping[str, object]) -> Mapping[str, object]:
+    """The usage object the row reports cache tokens from, the response's or the logged fallback."""
+    if "prompt_tokens_details" in usage:
+        return usage
+    logged: Final = clean_metadata.get("usage_object")
+    return logged if isinstance(logged, Mapping) else usage
+
+
 def logging_payload(
     kwargs: dict[str, Any],  # mutable-ok: the logging kwargs as litellm hands them over, untyped as they were
     response_obj: object,
@@ -1096,6 +1105,7 @@ def logging_payload(
             total_tokens=usage.get("total_tokens", standard_logging_total_tokens),
             prompt_tokens=usage.get("prompt_tokens", standard_logging_prompt_tokens),
             completion_tokens=usage.get("completion_tokens", standard_logging_completion_tokens),
+            cache_read_input_tokens=reported_cache_read_tokens(_logged_usage_object(usage, clean_metadata)),
             request_tags=request_tags,
             end_user=end_user_id or "",
             api_base=_api_base,

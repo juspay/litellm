@@ -4686,6 +4686,17 @@ def test_extract_cache_creation_tokens_openai_cache_write_alias():
     assert _extract_cache_creation_tokens(usage_obj) == 200
 
 
+def test_extract_cache_creation_tokens_vllm_created_cache_alias():
+    from litellm.proxy.spend_tracking.savings import extract_cache_creation_tokens as _extract_cache_creation_tokens
+
+    # vLLM served with --enable-prompt-tokens-details emits created_cache_tokens.
+    usage_obj = {
+        "prompt_tokens": 1000,
+        "prompt_tokens_details": {"created_cache_tokens": 400},
+    }
+    assert _extract_cache_creation_tokens(usage_obj) == 400
+
+
 def test_extract_cache_creation_tokens_openai_cache_creation_alias():
     from litellm.proxy.spend_tracking.savings import extract_cache_creation_tokens as _extract_cache_creation_tokens
 
