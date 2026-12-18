@@ -88,6 +88,8 @@ class KeyManagementEventHooks:
                 )
             )
 
+        await KeyManagementEventHooks._activate_service_account_key(response)
+
         # Send email notification - non-blocking, independent operation
         if data.send_invite_email is True:
             try:
@@ -104,6 +106,27 @@ class KeyManagementEventHooks:
             )
         except Exception as e:
             verbose_proxy_logger.warning("Failed to store virtual key in secret manager: %s", e)
+
+    @staticmethod
+    async def _activate_service_account_key(response: GenerateKeyResponse) -> None:
+        """A key issued to a service account (a user with a LiteLLM_ServiceAccountTable row) activates it and
+        blocks every other key it holds."""
+        from litellm.proxy.management_helpers.service_account_keys import activate_service_account_key
+
+        try:
+            from litellm.proxy.proxy_server import prisma_client, proxy_logging_obj, user_api_key_cache
+
+            if prisma_client is None:
+                return
+            await activate_service_account_key(
+                user_id=response.user_id,
+                new_key_token=response.token,
+                prisma_client=prisma_client,
+                user_api_key_cache=user_api_key_cache,
+                proxy_logging_obj=proxy_logging_obj,
+            )
+        except Exception as e:  # noqa: BLE001  # the key already exists; a failure here must not fail the other hooks
+            verbose_proxy_logger.exception("Failed to activate the service account of user %s: %s", response.user_id, e)
 
     @staticmethod
     async def async_key_updated_hook(

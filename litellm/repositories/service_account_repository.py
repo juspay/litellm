@@ -1,0 +1,73 @@
+"""
+Rows of LiteLLM_ServiceAccountTable.
+
+A service account is a LiteLLM user with a row here. Two flags drive its life:
+``is_active`` turns on when its first key is issued, and ``is_key_rotation_requested``
+is set by an owner who wants the key renewed. Together they give the three states the
+approval flow lists: a creation request (neither flag), an active account (active
+only) and a rotation request (both).
+"""
+
+from collections.abc import Mapping
+from datetime import datetime
+from enum import Enum
+from typing import Final
+
+from pydantic import BaseModel, ConfigDict
+
+from litellm.repositories.table_repositories import PrismaTableRepository
+
+
+class ServiceAccountState(str, Enum):
+    creation_requests = "creation_requests"
+    my_keys = "my_keys"
+    rotation_requests = "rotation_requests"
+
+
+class ServiceAccount(BaseModel):
+    model_config = ConfigDict(frozen=True, from_attributes=True)
+
+    user_id: str
+    owner_ids: tuple[str, ...] = ()
+    name: str | None = None
+    requested_models: tuple[str, ...] = ()
+    use_case: str | None = None
+    requested_rpm_limit: int | None = None
+    requested_parallel_requests_limit: int | None = None
+    is_active: bool = False
+    is_key_rotation_requested: bool = False
+    public_key: str | None = None
+    requester: str | None = None
+    created_at: datetime | None = None
+
+    @property
+    def state(self) -> ServiceAccountState | None:
+        """The pending or active state this row is in; None for an inactive row with a rotation flag, which no
+        flow writes."""
+        match (self.is_active, self.is_key_rotation_requested):
+            case (False, False):
+                return ServiceAccountState.creation_requests
+            case (True, False):
+                return ServiceAccountState.my_keys
+            case (True, True):
+                return ServiceAccountState.rotation_requests
+            case _:
+                return None
+
+
+_STATE_FLAGS: Final[Mapping[ServiceAccountState, Mapping[str, bool]]] = {
+    ServiceAccountState.creation_requests: {"is_active": False, "is_key_rotation_requested": False},
+    ServiceAccountState.my_keys: {"is_active": True, "is_key_rotation_requested": False},
+    ServiceAccountState.rotation_requests: {"is_active": True, "is_key_rotation_requested": True},
+}
+
+
+class ServiceAccountRepository(PrismaTableRepository[object]):
+    table_name = "litellm_serviceaccounttable"
+
+    async def get(self, user_id: str) -> ServiceAccount | None:
+        row: Final = await self.table.find_unique(where={"user_id": user_id})
+        return None if row is None else ServiceAccount.model_validate(row)
+
+    async def move_to(self, user_id: str, state: ServiceAccountState) -> None:
+        await self.table.update(where={"user_id": user_id}, data=_STATE_FLAGS[state])

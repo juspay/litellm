@@ -6,6 +6,7 @@ Validates that email and secret manager operations are independent and non-block
 
 import asyncio
 import json
+import logging
 from collections.abc import Sequence
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,6 +23,8 @@ from litellm.proxy._types import (
 from litellm.proxy.hooks.key_management_event_hooks import KeyManagementEventHooks
 from litellm.proxy.management_helpers.audit_logs import drain_audit_tasks
 from litellm.proxy.utils import hash_token
+from litellm.redis.stores.auth_cache import AuthObject
+from tests.unit.proxy._service_account_db import FakePrismaClient
 
 
 @pytest.mark.asyncio
@@ -863,3 +866,98 @@ async def test_secret_manager_optional_params_come_from_the_team_metadata(
     monkeypatch.setattr("litellm.proxy.auth.auth_checks.get_team_object", fake_get_team_object)
 
     assert await KeyManagementEventHooks._get_secret_manager_optional_params("team-a") == expected
+
+
+def _service_account_key_issued(user_id: str, token: str) -> GenerateKeyResponse:
+    return GenerateKeyResponse(key="sk-issued", token=token, token_id=token, user_id=user_id)
+
+
+@pytest.mark.asyncio
+async def test_a_key_issued_to_a_service_account_activates_it_and_blocks_its_other_keys(
+    service_account_db: FakePrismaClient,
+) -> None:
+    from litellm.proxy.proxy_server import user_api_key_cache
+
+    service_account_db.accounts.add(user_id="sa-1", is_active=True, is_key_rotation_requested=True)
+    service_account_db.keys.add(token="old-1", user_id="sa-1", blocked=False)
+    service_account_db.keys.add(token="old-2", user_id="sa-1", blocked=None)
+    service_account_db.keys.add(token="new", user_id="sa-1", blocked=False)
+    service_account_db.keys.add(token="someone-else", user_id="human", blocked=False)
+    user_api_key_cache.set_local(AuthObject.virtual_key("old-1"), {"token": "old-1"}, None)
+    assert user_api_key_cache.get_local(AuthObject.virtual_key("old-1")) is not None
+
+    await KeyManagementEventHooks.async_key_generated_hook(
+        GenerateKeyRequest(user_id="sa-1"), _service_account_key_issued("sa-1", "new"), UserAPIKeyAuth()
+    )
+
+    account: Final = service_account_db.accounts.get("sa-1")
+    assert account is not None
+    assert (account.is_active, account.is_key_rotation_requested) == (True, False)
+    blocked: Final = {row.token: row.blocked for row in service_account_db.keys.rows}
+    assert blocked == {"old-1": True, "old-2": True, "new": False, "someone-else": False}
+    old_key: Final = service_account_db.keys.get("old-1")
+    assert old_key is not None
+    assert old_key.settings_updated_at is not None
+    assert user_api_key_cache.get_local(AuthObject.virtual_key("old-1")) is None
+
+
+@pytest.mark.asyncio
+async def test_a_first_key_moves_a_creation_request_to_active(service_account_db: FakePrismaClient) -> None:
+    service_account_db.accounts.add(user_id="sa-1", is_active=False, is_key_rotation_requested=False)
+
+    await KeyManagementEventHooks.async_key_generated_hook(
+        GenerateKeyRequest(user_id="sa-1"), _service_account_key_issued("sa-1", "first"), UserAPIKeyAuth()
+    )
+
+    account: Final = service_account_db.accounts.get("sa-1")
+    assert account is not None
+    assert (account.is_active, account.is_key_rotation_requested) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_an_already_blocked_key_of_a_service_account_is_not_rewritten(service_account_db: FakePrismaClient) -> None:
+    service_account_db.accounts.add(user_id="sa-1", is_active=True)
+    service_account_db.keys.add(token="old", user_id="sa-1", blocked=True)
+
+    await KeyManagementEventHooks.async_key_generated_hook(
+        GenerateKeyRequest(user_id="sa-1"), _service_account_key_issued("sa-1", "new"), UserAPIKeyAuth()
+    )
+
+    old_key: Final = service_account_db.keys.get("old")
+    assert old_key is not None
+    assert getattr(old_key, "settings_updated_at", None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_key_for_a_user_without_a_service_account_leaves_its_other_keys_usable(
+    service_account_db: FakePrismaClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    service_account_db.keys.add(token="old", user_id="human", blocked=False)
+
+    with caplog.at_level(logging.ERROR, logger="LiteLLM Proxy"):
+        await KeyManagementEventHooks.async_key_generated_hook(
+            GenerateKeyRequest(user_id="human"), _service_account_key_issued("human", "new"), UserAPIKeyAuth()
+        )
+
+    assert "service account" not in caplog.text
+
+    old_key: Final = service_account_db.keys.get("old")
+    assert old_key is not None
+    assert old_key.blocked is False
+    assert service_account_db.accounts.rows == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_service_account_activation_is_logged_and_does_not_fail_the_hook(
+    service_account_db: FakePrismaClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    service_account_db.accounts.add(user_id="sa-1")
+    with (
+        patch.object(service_account_db.accounts, "update", AsyncMock(side_effect=ConnectionError("db down"))),
+        caplog.at_level(logging.ERROR, logger="LiteLLM Proxy"),
+    ):
+        await KeyManagementEventHooks.async_key_generated_hook(
+            GenerateKeyRequest(user_id="sa-1"), _service_account_key_issued("sa-1", "new"), UserAPIKeyAuth()
+        )
+
+    assert "Failed to activate the service account of user sa-1: db down" in caplog.text
