@@ -188,3 +188,65 @@ def test_param_missing_from_the_drop_list_still_raises_the_unsupported_param_400
         )
 
     assert raised.value.status_code == 400
+
+
+_KIMI_REPLAYED_TOOL_TURN: Final = [
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "functions.Bash:0", "name": "Bash", "input": {}}]},
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "functions.Bash:0", "content": "ok"}]},
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "custom_llm_provider"),
+    [
+        ("private-large", "hosted_vllm"),
+        ("gpt-4o", "openai"),
+    ],
+)
+def test_a_kimi_tool_call_id_reaches_a_non_anthropic_destination_unchanged(model: str, custom_llm_provider: str):
+    """Claude Code replays ids like functions.Bash:0. Only Anthropic rejects them, so a
+    non-Anthropic destination must receive the id the session already uses."""
+    from litellm.llms.anthropic.messages.native.utils import cleaned_native_messages
+
+    sent: Final = cleaned_native_messages(
+        _KIMI_REPLAYED_TOOL_TURN,
+        False,
+        model=model,
+        custom_llm_provider=custom_llm_provider,
+        rewrites_tool_use_ids=False,
+    )
+
+    assert sent[0]["content"][0]["id"] == "functions.Bash:0"
+    assert sent[1]["content"][0]["tool_use_id"] == "functions.Bash:0"
+
+
+def test_a_kimi_tool_call_id_is_rewritten_for_an_anthropic_destination():
+    from litellm.llms.anthropic.messages.native.utils import cleaned_native_messages
+
+    sent: Final = cleaned_native_messages(
+        _KIMI_REPLAYED_TOOL_TURN,
+        False,
+        model="claude-sonnet-4-5-20250929",
+        custom_llm_provider="anthropic",
+        rewrites_tool_use_ids=True,
+    )
+
+    assert sent[0]["content"][0]["id"] == "functions_Bash_0"
+    assert sent[1]["content"][0]["tool_use_id"] == "functions_Bash_0"
+
+
+@pytest.mark.parametrize(
+    ("model", "custom_llm_provider", "rewrites"),
+    [
+        ("private-large", "hosted_vllm", False),
+        ("gpt-4o", "openai", False),
+        ("claude-sonnet-4-5-20250929", "anthropic", True),
+        ("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude", "bedrock", True),
+    ],
+)
+def test_tool_use_ids_are_rewritten_exactly_when_the_destination_rejects_them(
+    model: str, custom_llm_provider: str, rewrites: bool
+):
+    from litellm.llms.anthropic.messages.native.utils import renames_tool_use_ids_up_front
+
+    assert renames_tool_use_ids_up_front(model, custom_llm_provider, None) is rewrites
