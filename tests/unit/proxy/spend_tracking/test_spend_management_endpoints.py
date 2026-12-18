@@ -220,6 +220,10 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
                 if eq:
                     where[key] = params[int(eq.group(1)) - 1]
                     break
+                eq_any = re.fullmatch(rf"{re.escape(sql_col)} = ANY\(\$(\d+)::text\[\]\)", cond)
+                if eq_any:
+                    where[key] = {"in": list(params[int(eq_any.group(1)) - 1])}
+                    break
 
     if date_bounds:
         where["startTime"] = date_bounds
@@ -4014,7 +4018,7 @@ async def test_ui_view_spend_logs_with_model_group(client, monkeypatch):
     ]
 
     def filter_by_model_group(where):
-        if "model_group" in where and where["model_group"] == "gpt-4":
+        if "model_group" in where and where["model_group"] == {"in": ["gpt-4"]}:
             return [mock_spend_logs[1]]
         return mock_spend_logs
 
@@ -4042,6 +4046,142 @@ async def test_ui_view_spend_logs_with_model_group(client, monkeypatch):
         assert data["total"] == 1
         assert len(data["data"]) == 1
         assert data["data"][0]["model_group"] == "gpt-4"
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_model_group_multi_select_returns_every_selected_group(client, monkeypatch):
+    mock_spend_logs = [
+        {
+            "id": "log1",
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-3.5-turbo",
+            "model_group": "gpt-3.5-turbo",
+            "status": "success",
+        },
+        {
+            "id": "log2",
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_2",
+            "team_id": "team1",
+            "spend": 0.10,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-4-0613",
+            "model_group": "gpt-4",
+            "status": "success",
+        },
+        {
+            "id": "log3",
+            "request_id": "req3",
+            "api_key": "sk-test-key",
+            "user": "test_user_3",
+            "team_id": "team1",
+            "spend": 0.20,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "claude-3-sonnet",
+            "model_group": "claude-3-sonnet",
+            "status": "success",
+        },
+    ]
+
+    def filter_by_model_group(where):
+        selected = {"in": ["gpt-3.5-turbo", "gpt-4"]}
+        if where.get("model_group") != selected:
+            return mock_spend_logs
+        return [log for log in mock_spend_logs if log["model_group"] in selected["in"]]
+
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.prisma_client",
+        make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_model_group),
+    )
+
+    start_date, end_date = _default_date_range()
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN)
+    try:
+        response = client.get(
+            "/spend/logs/ui",
+            params=[
+                ("model_group", "gpt-3.5-turbo"),
+                ("model_group", "gpt-4"),
+                ("start_date", start_date),
+                ("end_date", end_date),
+            ],
+            headers={"Authorization": "Bearer sk-test"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["total"] == 2
+        assert sorted(log["model_group"] for log in data["data"]) == ["gpt-3.5-turbo", "gpt-4"]
+    finally:
+        app.dependency_overrides.pop(ps.user_api_key_auth, None)
+
+
+@pytest.mark.asyncio
+async def test_ui_view_spend_logs_raw_sql_path_filters_model_group_multi_select(client, monkeypatch):
+    mock_spend_logs = [
+        {
+            "id": "log1",
+            "request_id": "req1",
+            "api_key": "sk-test-key",
+            "user": "test_user_1",
+            "team_id": "team1",
+            "spend": 0.05,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-3.5-turbo",
+            "model_group": "gpt-3.5-turbo",
+            "status": "success",
+        },
+        {
+            "id": "log2",
+            "request_id": "req2",
+            "api_key": "sk-test-key",
+            "user": "test_user_2",
+            "team_id": "team1",
+            "spend": 0.10,
+            "startTime": datetime.datetime.now(timezone.utc).isoformat(),
+            "model": "gpt-4-0613",
+            "model_group": "gpt-4",
+            "status": "success",
+        },
+    ]
+
+    def filter_by_model_group(where):
+        selected = {"in": ["gpt-4"]}
+        if where.get("model_group") != selected:
+            return mock_spend_logs
+        return [log for log in mock_spend_logs if log["model_group"] in selected["in"]]
+
+    monkeypatch.setattr(
+        "litellm.proxy.proxy_server.prisma_client",
+        make_ui_spend_logs_mock_prisma(mock_spend_logs, filter_by_model_group),
+    )
+
+    start_date, end_date = _default_date_range()
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN)
+    try:
+        response = client.get(
+            "/spend/logs/v2",
+            params=[
+                ("model_group", "gpt-4"),
+                ("start_date", start_date),
+                ("end_date", end_date),
+            ],
+            headers={"Authorization": "Bearer sk-test"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert [log["model_group"] for log in data["data"]] == ["gpt-4"]
     finally:
         app.dependency_overrides.pop(ps.user_api_key_auth, None)
 

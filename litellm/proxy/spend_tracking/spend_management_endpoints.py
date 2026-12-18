@@ -326,6 +326,15 @@ class _SpendLogWindow:
 _UNBOUNDED_SPEND_LOG_WINDOW: Final = _SpendLogWindow()
 
 
+def _clean_filter_list(values: Sequence[str] | None) -> tuple[str, ...] | None:
+    match values:
+        case None:
+            return None
+        case _:
+            cleaned: Final = tuple(value.strip() for value in values if value and value.strip())
+            return cleaned or None
+
+
 def _spend_log_id_filter(
     id_column: _SpendLogIdColumn, lookup_id: str, window: _SpendLogWindow
 ) -> tuple[str, tuple[object, ...]]:
@@ -2931,7 +2940,10 @@ async def ui_view_spend_logs(
         default=None,
         description="Filter logs by model ID (litellm model deployment id)",
     ),
-    model_group: str | None = fastapi.Query(default=None, description="Filter logs by model group"),
+    model_group: Annotated[
+        list[str] | None,
+        fastapi.Query(description="Filter logs by public model name, repeatable for multi-select"),
+    ] = None,
     key_alias: str | None = fastapi.Query(default=None, description="Filter logs by exact key alias match"),
     end_user: str | None = fastapi.Query(default=None, description="Filter logs by end user"),
     error_code: str | None = fastapi.Query(default=None, description="Filter logs by error code (e.g., '404', '500')"),
@@ -3084,6 +3096,7 @@ async def ui_view_spend_logs(
             end_date_obj = parse_date(end_date)
 
         # Build where conditions
+        model_group_values: Final = _clean_filter_list(model_group)
         where_conditions: Final[dict[str, object]] = {}
         if start_date_obj is not None and end_date_obj is not None:
             where_conditions["startTime"] = {
@@ -3113,8 +3126,8 @@ async def ui_view_spend_logs(
         if model_id is not None:
             where_conditions["model_id"] = model_id
 
-        if model_group is not None:
-            where_conditions["model_group"] = model_group
+        if model_group_values is not None:
+            where_conditions["model_group"] = {"in": list(model_group_values)}
 
         # Build metadata filters
         metadata_filters: Final = []
@@ -3250,6 +3263,12 @@ async def ui_view_spend_logs(
                 sql_conditions.append(f"{sql_col} = ${p}")
                 sql_params.append(val)
                 p += 1
+            elif val is not None and isinstance(val, Mapping):
+                selected: Final = val.get("in")
+                if isinstance(selected, list) and selected:
+                    sql_conditions.append(f"{sql_col} = ANY(${p}::text[])")
+                    sql_params.append(selected)
+                    p += 1
 
         request_id_filter: Final = where_conditions.get("request_id")
         exact_request_id_first: Final = f"(request_id = ${p}) DESC, " if isinstance(request_id_filter, str) else ""
