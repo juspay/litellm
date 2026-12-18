@@ -6524,3 +6524,41 @@ async def test_a_service_account_request_is_filed_under_the_user_id_new_user_gen
 
     assert response.user_id
     assert [account.user_id for account in user_tables.accounts.rows] == [response.user_id]
+
+
+@pytest.mark.asyncio
+async def test_delete_user_releases_the_service_accounts_the_deleted_users_owned_or_were(
+    mocker: MockerFixture,
+) -> None:
+    from litellm.proxy._types import DeleteUserRequest, LiteLLM_UserTable
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    leaver: Final = LiteLLM_UserTable(user_id="leaver", user_email="leaver@example.test", teams=[])
+    accounts: Final = FakePrismaClient().accounts
+    accounts.add(user_id="sa-gone", owner_ids=["someone", "else"], is_active=True)
+    accounts.add(user_id="sa-kept", owner_ids=["leaver", "stayer"], is_active=True)
+    prisma_client: Final = mocker.MagicMock()
+    prisma_client.db.litellm_serviceaccounttable = accounts
+    prisma_client.db.litellm_usertable.find_unique = mocker.AsyncMock(return_value=leaver)
+    prisma_client.db.litellm_teamtable.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_jwtkeymapping.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_verificationtoken.find_many = mocker.AsyncMock(return_value=[])
+    prisma_client.db.litellm_verificationtoken.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_invitationlink.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_organizationmembership.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_teammembership.delete_many = mocker.AsyncMock(return_value=0)
+    prisma_client.db.litellm_usertable.delete_many = mocker.AsyncMock(return_value=2)
+    _serve_locked_user_delete(prisma_client, leaver)
+    mocker.patch(
+        "litellm.proxy.proxy_server.prisma_client", prisma_client
+    )  # test-quality-ok: substitute the database dependency
+    mocker.patch(
+        "litellm.proxy.proxy_server.proxy_logging_obj", None
+    )  # test-quality-ok: delete_user reads it off proxy_server at call time
+
+    await delete_user(
+        data=DeleteUserRequest(user_ids=["leaver", "sa-gone"]),
+        user_api_key_dict=UserAPIKeyAuth(user_id="proxy-admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+    assert [(account.user_id, account.owner_ids) for account in accounts.rows] == [("sa-kept", ["stayer"])]

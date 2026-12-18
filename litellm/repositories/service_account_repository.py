@@ -8,7 +8,7 @@ approval flow lists: a creation request (neither flag), an active account (activ
 only) and a rotation request (both).
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from typing import Final
@@ -88,6 +88,10 @@ class ServiceAccountRepository(PrismaTableRepository[object]):
             data={"create": {"user_id": account.user_id, **fields}, "update": fields},
         )
 
+    async def list_owned_by(self, owner_id: str) -> tuple[ServiceAccount, ...]:
+        rows: Final = await self.table.find_many(where={"owner_ids": {"has": owner_id}})
+        return tuple(ServiceAccount.model_validate(row) for row in rows)
+
     async def move_to(self, user_id: str, state: ServiceAccountState) -> None:
         await self.table.update(where={"user_id": user_id}, data=_STATE_FLAGS[state])
 
@@ -96,3 +100,6 @@ class ServiceAccountRepository(PrismaTableRepository[object]):
 
     async def delete(self, user_id: str) -> None:
         await self.table.delete(where={"user_id": user_id})
+
+    async def delete_many(self, user_ids: Sequence[str]) -> int:
+        return await self.table.delete_many(where={"user_id": {"in": list(user_ids)}})

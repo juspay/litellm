@@ -102,6 +102,7 @@ from litellm.proxy.management_helpers.object_permission_utils import (  # noqa: 
     reject_clearing_app_grants,
     set_object_permission,
 )
+from litellm.proxy.management_helpers.service_account_owner_removal import release_service_accounts_of_deleted_users
 from litellm.proxy.management_helpers.team_roster_sync import user_tx_db
 from litellm.proxy.management_helpers.utils import (
     BUDGET_WINDOWS_ADAPTER,
@@ -3085,6 +3086,13 @@ async def delete_user(
             )
 
     # End of Audit logging
+
+    await release_service_accounts_of_deleted_users(
+        prisma_client=prisma_client,
+        deleted_user_ids=data.user_ids,
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=proxy_logging_obj,
+    )
 
     ## DELETE ASSOCIATED KEYS
     key_filter: Final[_UserIdInFilter] = {"user_id": {"in": data.user_ids}}

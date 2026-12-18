@@ -69,6 +69,7 @@ SERVICE_ACCOUNT_EMAIL_DOMAIN: Final = "juspay.in"
 DEFAULT_SERVICE_ACCOUNT_RPM_LIMIT: Final = 150
 DEFAULT_SERVICE_ACCOUNT_PARALLEL_REQUESTS_LIMIT: Final = 10
 SERVICE_ACCOUNT_NOTICE_TASK: Final = "service-account-notice"
+_PENDING_NOTICES: Final[set[asyncio.Task[None]]] = set()  # mutable-ok: strong refs keep notice tasks alive
 _SERVICE_ACCOUNT_ALLOWED_ROUTES: Final = ("llm_api_routes",)
 _YEARS: Final = re.compile(r"(\d+)y")
 _DAYS_PER_YEAR: Final = 365
@@ -212,10 +213,12 @@ async def file_service_account_request(
         return
     account: Final = requested.model_copy(update={"user_id": user_id})
     await ServiceAccountRepository(prisma_client).file_creation_request(account)
-    _ = asyncio.create_task(
+    task: Final = asyncio.create_task(
         notify_service_account_event(prisma_client, account, "creation requested", account.requester),
         name=SERVICE_ACCOUNT_NOTICE_TASK,
     )
+    _PENDING_NOTICES.add(task)
+    task.add_done_callback(_PENDING_NOTICES.discard)
 
 
 def _database() -> "PrismaClient":
