@@ -1637,3 +1637,62 @@ class TestClientToolSearchStream:
 
         assert not [c for c in chunks if c["type"] == "content_block_start"]
         assert [_delta(c, "stop_reason") for c in chunks if c["type"] == "message_delta"] == ["end_turn"]
+
+
+def _blocks_and_deltas(chunks: list) -> list[tuple[str, int, object]]:
+    return [
+        (chunk["type"], chunk["index"], chunk.get("content_block") or chunk.get("delta"))
+        for chunk in chunks
+        if chunk["type"] in ("content_block_start", "content_block_delta")
+    ]
+
+
+def test_reasoning_after_text_without_item_ids_opens_a_thinking_block() -> None:
+    chunks: Final = _process_all(
+        [
+            {"type": "response.output_text.delta", "delta": "Hi"},
+            {"type": "response.reasoning_summary_text.delta", "delta": "thinking more"},
+            {"type": "response.output_text.delta", "delta": " there"},
+        ]
+    )
+
+    assert _blocks_and_deltas(chunks) == [
+        ("content_block_start", 0, {"type": "text", "text": ""}),
+        ("content_block_delta", 0, {"type": "text_delta", "text": "Hi"}),
+        ("content_block_start", 1, {"type": "thinking", "thinking": "", "signature": ""}),
+        ("content_block_delta", 1, {"type": "thinking_delta", "thinking": "thinking more"}),
+        ("content_block_start", 2, {"type": "text", "text": ""}),
+        ("content_block_delta", 2, {"type": "text_delta", "text": " there"}),
+    ]
+
+
+def test_text_and_reasoning_sharing_an_item_id_each_get_a_block_of_their_own_type() -> None:
+    chunks: Final = _process_all(
+        [
+            {"type": "response.reasoning_text.delta", "item_id": "item_1", "delta": "plan"},
+            {"type": "response.output_text.delta", "item_id": "item_1", "delta": "answer"},
+            {"type": "response.output_text.delta", "item_id": "item_1", "delta": "!"},
+        ]
+    )
+
+    assert _blocks_and_deltas(chunks) == [
+        ("content_block_start", 0, {"type": "thinking", "thinking": "", "signature": ""}),
+        ("content_block_delta", 0, {"type": "thinking_delta", "thinking": "plan"}),
+        ("content_block_start", 1, {"type": "text", "text": ""}),
+        ("content_block_delta", 1, {"type": "text_delta", "text": "answer"}),
+        ("content_block_delta", 1, {"type": "text_delta", "text": "!"}),
+    ]
+
+
+def test_an_empty_reasoning_delta_after_text_opens_nothing() -> None:
+    chunks: Final = _process_all(
+        [
+            {"type": "response.output_text.delta", "delta": "Hi"},
+            {"type": "response.reasoning_summary_text.delta", "delta": ""},
+        ]
+    )
+
+    assert _blocks_and_deltas(chunks) == [
+        ("content_block_start", 0, {"type": "text", "text": ""}),
+        ("content_block_delta", 0, {"type": "text_delta", "text": "Hi"}),
+    ]

@@ -5,6 +5,7 @@ import json
 import threading
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Iterator, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 import anyio
@@ -172,6 +173,7 @@ class AnthropicResponsesStreamWrapper:
         # Track open function_call items by item_id so we can emit tool_use start
         self._pending_tool_ids: dict[str, str] = {}  # item_id -> call_id / name accumulator
         self._tool_input_settled_blocks: frozenset[int] = frozenset()
+        self._block_types: Mapping[int, object] = MappingProxyType({})
         self._sent_message_start = False
         self._sent_message_stop = False
         self._stream_failed = False
@@ -211,6 +213,7 @@ class AnthropicResponsesStreamWrapper:
         block_idx = self._next_block_index()
         if item_id:
             self._item_id_to_block_index[item_id] = block_idx
+        self._block_types = MappingProxyType({**self._block_types, block_idx: content_block.get("type")})
         self._chunk_queue.append(
             {
                 "type": "content_block_start",
@@ -219,6 +222,23 @@ class AnthropicResponsesStreamWrapper:
             }
         )
         return block_idx
+
+    def _delta_block(self, item_id: str | None) -> int:
+        """The item's block, or the current one for a delta without an item id; -1 when there is none."""
+        return self._item_id_to_block_index.get(item_id, -1) if item_id else self._current_block_index
+
+    def _has_block(self, item_id: str | None, block_type: str) -> bool:
+        block_idx: Final = self._delta_block(item_id)
+        return block_idx >= 0 and self._block_types.get(block_idx) == block_type
+
+    def _block_for_delta(self, item_id: str | None, content_block: Mapping[str, object]) -> int:
+        """The block a text or reasoning delta goes into. A strict Anthropic client rejects a thinking_delta in a
+        text block and a text_delta in a thinking block, so when the item's block is missing or of the other type a
+        new block of the right type is opened."""
+        block_type: Final = content_block.get("type")
+        if isinstance(block_type, str) and self._has_block(item_id, block_type):
+            return self._delta_block(item_id)
+        return self._open_block(item_id, content_block)
 
     def _emit_mcp_call(self, item: object) -> None:
         tool_use, result = LiteLLMAnthropicToResponsesAPIAdapter.mcp_blocks_from_call(item)
@@ -373,12 +393,8 @@ class AnthropicResponsesStreamWrapper:
         if event_type == "response.output_text.delta":
             item_id = getattr(event, "item_id", None) or (event.get("item_id") if isinstance(event, dict) else None)
             delta = getattr(event, "delta", "") or _dict_value(event, "delta", "")
-            block_idx = self._item_id_to_block_index.get(item_id, -1) if item_id else self._current_block_index
-            if block_idx < 0:
-                # Some providers (e.g. LMStudio) skip response.output_item.added,
-                # so no text block is open yet; synthesize content_block_start
-                # instead of emitting a delta with index -1
-                block_idx = self._open_block(item_id, {"type": "text", "text": ""})
+            # Some providers (e.g. LMStudio) skip response.output_item.added, so no text block is open yet.
+            block_idx = self._block_for_delta(item_id, {"type": "text", "text": ""})
             self._chunk_queue.append(
                 {
                     "type": "content_block_delta",
@@ -411,14 +427,9 @@ class AnthropicResponsesStreamWrapper:
         if event_type in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
             item_id = getattr(event, "item_id", None) or (event.get("item_id") if isinstance(event, dict) else None)
             delta = getattr(event, "delta", "") or _dict_value(event, "delta", "")
-            block_idx = self._item_id_to_block_index.get(item_id, -1) if item_id else self._current_block_index
-            if block_idx < 0:
-                if not delta:
-                    return
-                block_idx = self._open_block(
-                    item_id,
-                    {"type": "thinking", "thinking": "", "signature": ""},
-                )
+            if not delta:
+                return
+            block_idx = self._block_for_delta(item_id, {"type": "thinking", "thinking": "", "signature": ""})
             self._chunk_queue.append(
                 {
                     "type": "content_block_delta",
