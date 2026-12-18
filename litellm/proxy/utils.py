@@ -229,6 +229,7 @@ from litellm.litellm_core_utils.served_output_texts import (
     served_stream_output_texts,
 )
 from litellm.litellm_core_utils.token_counter import offload_token_count, usage_tokenizer_model
+from litellm.litellm_core_utils.token_digest import token_digest
 from litellm.litellm_core_utils.total_deadline import TotalTimeoutExpired
 from litellm.llms import load_guardrail_translation_mappings
 from litellm.llms.base_llm.guardrail_translation.utils import stream_item_field, stream_item_items
@@ -6612,11 +6613,8 @@ class PrismaClient:
             # Default to success if metadata parsing fails
             return "success"
 
-    def hash_token(self, token: str):
-        # Hash the string using SHA-256
-        hashed_token: Final = hashlib.sha256(token.encode()).hexdigest()
-
-        return hashed_token
+    def hash_token(self, token: str) -> str:
+        return token_digest(token)
 
     def jsonify_object(self, data: Mapping[str, object]) -> dict[str, object]:
         db_data: Final[dict[str, object]] = copy.deepcopy(dict(data))
@@ -9056,13 +9054,8 @@ async def send_email(
     return True
 
 
-def hash_token(token: str):
-    import hashlib
-
-    # Hash the string using SHA-256
-    hashed_token: Final = hashlib.sha256(token.encode()).hexdigest()
-
-    return hashed_token
+def hash_token(token: str) -> str:
+    return token_digest(token)
 
 
 def _is_pbkdf2_row(stored: str) -> bool:
@@ -9072,7 +9065,6 @@ def _is_pbkdf2_row(stored: str) -> bool:
 def hash_password(password: str) -> str:
     """Hash a password using scrypt with a random salt, or PBKDF2 in FIPS mode."""
     import base64
-    import hashlib
     import os
 
     if fips_mode_active():

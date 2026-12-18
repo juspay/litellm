@@ -3383,3 +3383,61 @@ async def test_master_key_impersonates_on_uncached_and_cached_requests(monkeypat
     second: Final = await authenticate()
     assert (first.user_id, first.impersonated_by) == (subject_id, "litellm_proxy_master_key")
     assert (second.user_id, second.impersonated_by) == (subject_id, "litellm_proxy_master_key")
+
+
+_FORK_PEPPER: Final = "fork-pepper-for-tests"
+_FORK_KEY: Final = "sk-a1b2c3d4"
+# The digests the fork stored for _FORK_KEY: HMAC-SHA256 under LITELLM_SALT_KEY=_FORK_PEPPER since its #280,
+# and plain SHA-256 before.
+_FORK_PEPPERED_DIGEST: Final = "25973a8d5855590da96ee39a9be5aa6e91be93072f25f999a495997fb895ab59"
+_FORK_LEGACY_DIGEST: Final = "f393cd8b654baaa3028cd002c5ea4414e557ecc5b3d499c189664e8afe82c501"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_digest", "env", "authenticates"),
+    [
+        (_FORK_PEPPERED_DIGEST, {"LITELLM_PEPPERED_TOKEN_DIGESTS": "true"}, True),
+        (_FORK_PEPPERED_DIGEST, {}, False),
+        (_FORK_LEGACY_DIGEST, {"LITELLM_PEPPERED_TOKEN_DIGESTS": "true"}, False),
+        (
+            _FORK_LEGACY_DIGEST,
+            {"LITELLM_PEPPERED_TOKEN_DIGESTS": "true", "LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS": "true"},
+            True,
+        ),
+        (_FORK_LEGACY_DIGEST, {}, True),
+    ],
+    ids=["peppered", "peppered-row-plain-proxy", "legacy-row-peppered-proxy", "legacy-row-allowed", "plain"],
+)
+async def test_a_key_the_fork_stored_authenticates_under_the_digest_it_was_stored_with(
+    monkeypatch: pytest.MonkeyPatch,
+    rust_auth_stores: RustAuthStores,
+    stored_digest: str,
+    env: dict[str, str],
+    authenticates: bool,
+) -> None:
+    server: Final = litellm.proxy.proxy_server
+    monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_PEPPER)
+    for name in ("LITELLM_PEPPERED_TOKEN_DIGESTS", "LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    rust_auth_stores.key.rows[stored_digest] = {"token": stored_digest, "key_alias": "fork-key"}
+    monkeypatch.setattr(server, "master_key", MASTER_KEY)
+    monkeypatch.setattr(server, "general_settings", {})
+    monkeypatch.setattr(server, "user_api_key_cache", UserApiKeyCache())
+    monkeypatch.setattr(server, "prisma_client", prisma_with_empty_config())
+    monkeypatch.setattr(server, "llm_router", None)
+    monkeypatch.setattr(server, "user_custom_auth", None)
+    request: Final = StarletteRequest(
+        {"type": "http", "method": "POST", "path": "/chat/completions", "headers": []},
+        receive=AsyncMock(return_value={"type": "http.request", "body": b'{"model": "m"}', "more_body": False}),
+    )
+
+    if authenticates:
+        identity: Final = await user_api_key_auth(request=request, api_key=f"Bearer {_FORK_KEY}")
+        assert (identity.key_alias, identity.token) == ("fork-key", stored_digest)
+    else:
+        with pytest.raises(ProxyException) as refused:
+            await user_api_key_auth(request=request, api_key=f"Bearer {_FORK_KEY}")
+        assert refused.value.code == "401"

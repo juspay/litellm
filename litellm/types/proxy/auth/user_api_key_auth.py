@@ -46,12 +46,9 @@ def is_jwt(token: str | None) -> bool:
 
 
 def hash_token(token: str) -> str:
-    import hashlib
+    from litellm.litellm_core_utils.token_digest import token_digest
 
-    # Hash the string using SHA-256
-    hashed_token: Final = hashlib.sha256(token.encode()).hexdigest()
-
-    return hashed_token
+    return token_digest(token)
 
 
 _UntypedDict: TypeAlias = dict[Any, Any]

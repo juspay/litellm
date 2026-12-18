@@ -1,6 +1,9 @@
 use std::fmt;
 
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::{
+    digest::{SHA256, digest},
+    hmac,
+};
 use litellm_secret_value::SecretValue;
 use subtle::ConstantTimeEq;
 
@@ -42,6 +45,17 @@ impl Token {
         KeyHash(hex::encode(digest(&SHA256, self.expose().as_bytes())))
     }
 
+    /// The hash the key is stored under in a proxy that uses `digest`.
+    pub fn hash_with(&self, digest: &TokenDigest) -> KeyHash {
+        match digest {
+            TokenDigest::Sha256 => self.hash(),
+            TokenDigest::Peppered { pepper, .. } => {
+                let key = hmac::Key::new(hmac::HMAC_SHA256, pepper.expose().as_bytes());
+                KeyHash(hex::encode(hmac::sign(&key, self.expose().as_bytes())))
+            }
+        }
+    }
+
     pub(crate) fn masked(&self) -> String {
         let chars: Vec<char> = self.expose().chars().collect();
         if chars.len() <= 8 {
@@ -67,6 +81,52 @@ impl MasterKey {
         token.is_ascii()
             && master_key.is_ascii()
             && bool::from(token.as_bytes().ct_eq(master_key.as_bytes()))
+    }
+}
+
+const PEPPERED_DIGESTS_ENV: &str = "LITELLM_PEPPERED_TOKEN_DIGESTS";
+const LEGACY_DIGESTS_ENV: &str = "LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS";
+const SALT_KEY_ENV: &str = "LITELLM_SALT_KEY";
+
+/// How a virtual key is digested before it is stored or looked up. The fork this proxy replaces
+/// stored HMAC-SHA256 digests keyed with `LITELLM_SALT_KEY`; `LITELLM_PEPPERED_TOKEN_DIGESTS`
+/// keeps reading and writing those, and `LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS` also accepts keys
+/// stored before the fork turned the pepper on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum TokenDigest {
+    #[default]
+    Sha256,
+    Peppered {
+        pepper: SecretValue,
+        accept_sha256: bool,
+    },
+}
+
+impl TokenDigest {
+    pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let enabled = |name: &str| {
+            env(name).is_some_and(|value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true")
+            })
+        };
+        match env(SALT_KEY_ENV).filter(|pepper| !pepper.is_empty()) {
+            Some(pepper) if enabled(PEPPERED_DIGESTS_ENV) => Self::Peppered {
+                pepper: SecretValue::from(pepper),
+                accept_sha256: enabled(LEGACY_DIGESTS_ENV),
+            },
+            _ => Self::Sha256,
+        }
+    }
+
+    /// The other hash a key may be stored under, tried when the first finds nothing.
+    pub fn fallback(&self, token: &Token) -> Option<KeyHash> {
+        match self {
+            Self::Peppered {
+                accept_sha256: true,
+                ..
+            } => Some(token.hash()),
+            _ => None,
+        }
     }
 }
 
@@ -173,5 +233,91 @@ mod tests {
             Shown::Presented(&Token::new(token)).abbreviated(min_custom_key_length),
             expected
         );
+    }
+
+    const PEPPER: &str = "fork-pepper-for-tests";
+
+    fn env_of(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    fn peppered(accept_sha256: bool) -> TokenDigest {
+        TokenDigest::Peppered {
+            pepper: SecretValue::from(PEPPER.to_owned()),
+            accept_sha256,
+        }
+    }
+
+    /// Digests the fork's `token_hash_utils.hash_token` returned with `LITELLM_SALT_KEY=PEPPER`.
+    #[rstest]
+    #[case::virtual_key(
+        "sk-a1b2c3d4",
+        "25973a8d5855590da96ee39a9be5aa6e91be93072f25f999a495997fb895ab59"
+    )]
+    #[case::master_key(
+        "sk-master",
+        "9ac53740f4c122ee4b37a7ae035fbd1a08c4a773a6931301e89d33d62eaae33d"
+    )]
+    fn peppered_hash_matches_the_fork(#[case] token: &str, #[case] expected: &str) {
+        assert_eq!(
+            Token::new(token).hash_with(&peppered(false)).as_str(),
+            expected
+        );
+    }
+
+    #[test]
+    fn sha256_digest_is_the_plain_hash() {
+        let token = Token::new("sk-a1b2c3d4");
+        assert_eq!(token.hash_with(&TokenDigest::Sha256), token.hash());
+    }
+
+    #[rstest]
+    #[case::off_by_default(&[("LITELLM_SALT_KEY", PEPPER)], TokenDigest::Sha256)]
+    #[case::needs_the_salt_key(&[("LITELLM_PEPPERED_TOKEN_DIGESTS", "true")], TokenDigest::Sha256)]
+    #[case::empty_salt_key(
+        &[("LITELLM_PEPPERED_TOKEN_DIGESTS", "1"), ("LITELLM_SALT_KEY", "")],
+        TokenDigest::Sha256
+    )]
+    #[case::on(
+        &[("LITELLM_PEPPERED_TOKEN_DIGESTS", " TRUE "), ("LITELLM_SALT_KEY", PEPPER)],
+        peppered(false)
+    )]
+    #[case::with_legacy(
+        &[
+            ("LITELLM_PEPPERED_TOKEN_DIGESTS", "1"),
+            ("LITELLM_SALT_KEY", PEPPER),
+            ("LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS", "true"),
+        ],
+        peppered(true)
+    )]
+    #[case::legacy_flag_other_value(
+        &[
+            ("LITELLM_PEPPERED_TOKEN_DIGESTS", "1"),
+            ("LITELLM_SALT_KEY", PEPPER),
+            ("LITELLM_ALLOW_LEGACY_TOKEN_DIGESTS", "no"),
+        ],
+        peppered(false)
+    )]
+    fn digest_from_env(
+        #[case] vars: &'static [(&'static str, &'static str)],
+        #[case] expected: TokenDigest,
+    ) {
+        assert_eq!(TokenDigest::from_env(&env_of(vars)), expected);
+    }
+
+    #[rstest]
+    #[case::plain(TokenDigest::Sha256, false)]
+    #[case::peppered_only(peppered(false), false)]
+    #[case::peppered_with_legacy(peppered(true), true)]
+    fn only_a_legacy_accepting_digest_falls_back_to_sha256(
+        #[case] digest: TokenDigest,
+        #[case] falls_back: bool,
+    ) {
+        let token = Token::new("sk-a1b2c3d4");
+        assert_eq!(digest.fallback(&token), falls_back.then(|| token.hash()));
     }
 }

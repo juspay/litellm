@@ -22,7 +22,7 @@ pub(super) async fn presented<H: AuthHost>(
     let end_user = request_end_user(host, Some(token), requested_end_user, settings)
         .await
         .map_err(Error::into_end_user_refusal)?;
-    let hash = token.hash();
+    let hash = token.hash_with(&settings.digest);
     let key = found_key(host, token, settings, &hash).await?;
     Ok(Lookup {
         hash,
@@ -81,6 +81,24 @@ async fn found_key<H: AuthHost>(
     match Error::absent_unless_declined(host.cached_key(hash).await)? {
         None if !token.is_virtual_key() && settings.ui_login => host.ui_key(token).await,
         cached => Ok(cached),
+    }
+}
+
+/// The key row stored under `hash`, or, when the digest accepts a second hash for a presented key,
+/// under that one.
+pub(super) async fn stored_key<H: AuthHost>(
+    host: &H,
+    presented: Option<&Token>,
+    hash: &KeyHash,
+    end_user: &EndUserRow<H>,
+    settings: &KeySettings,
+) -> Result<Option<Keyed<KeyRow<H>>>, Error> {
+    if let Some(key) = host.db_key(hash, end_user).await? {
+        return Ok(Some(key));
+    }
+    match presented.and_then(|token| settings.digest.fallback(token)) {
+        Some(fallback) => host.db_key(&fallback, end_user).await,
+        None => Ok(None),
     }
 }
 

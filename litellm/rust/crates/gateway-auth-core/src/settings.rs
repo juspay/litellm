@@ -1,7 +1,7 @@
 use litellm_config::{GeneralSettings, JwtAuthSettings, RolePermissions};
 
 use crate::{
-    MasterKey,
+    MasterKey, TokenDigest,
     authn::{jwt::JwtSettings, key::KeySettings},
     authz::RoutePolicy,
     client_address::ClientAddresses,
@@ -105,6 +105,7 @@ impl Settings {
                 min_custom_key_length: env("MINIMUM_CUSTOM_KEY_LENGTH")
                     .and_then(|length| length.trim().parse().ok())
                     .unwrap_or(16),
+                digest: TokenDigest::from_env(env),
             },
             jwt: JwtSettings {
                 has_db: facts.has_db,

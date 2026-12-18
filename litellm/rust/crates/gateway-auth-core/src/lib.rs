@@ -44,7 +44,7 @@ pub use routes::{
     RouteNotExposed, matches_wildcard,
 };
 pub use settings::{Allowlists, HostFacts, Settings};
-pub use token::{KeyHash, MasterKey, Token};
+pub use token::{KeyHash, MasterKey, Token, TokenDigest};
 
 use crate::{
     authn::key::KeySource,

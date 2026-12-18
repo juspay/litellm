@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 
-use crate::{AuthHost, KeyHash, MasterKey, Token, host::Rows, outcome::Refused, token::Shown};
+use crate::{
+    AuthHost, KeyHash, MasterKey, Token, TokenDigest, host::Rows, outcome::Refused, token::Shown,
+};
 
 mod expiry;
 mod lookup;
@@ -33,6 +35,8 @@ pub struct KeySettings {
     pub master_key_only_routes: HashSet<String>,
     /// `MINIMUM_CUSTOM_KEY_LENGTH`: shorter keys are never echoed back in an error, not even in part.
     pub min_custom_key_length: usize,
+    /// How keys are digested, from `LITELLM_PEPPERED_TOKEN_DIGESTS`.
+    pub digest: TokenDigest,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,10 +159,12 @@ pub(crate) async fn verify<H: AuthHost>(
         lookup::Gate::MasterKey => return Ok(Verified::MasterKey { hash, end_user }),
         lookup::Gate::Denied(denial) => return Err(Refused::new(denial, row.as_ref())),
         lookup::Gate::Held(key) => (key, shown),
-        lookup::Gate::Unread => match host.db_key(&hash, &end_user).await? {
-            Some(key) => (key, Shown::Stored(&hash)),
-            None => return Err(Refused::new(crate::KeyDenial::NotFound { hash }, None)),
-        },
+        lookup::Gate::Unread => {
+            match lookup::stored_key(host, presented, &hash, &end_user, settings).await? {
+                Some(key) => (key, Shown::Stored(&hash)),
+                None => return Err(Refused::new(crate::KeyDenial::NotFound { hash }, None)),
+            }
+        }
     };
     expiry::usable(&key.record, request.now, shown, settings)
         .map_err(|denial| Refused::new(denial, Some(&key.row)))?;
