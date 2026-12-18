@@ -1925,24 +1925,26 @@ export const userFilterUICall = async (accessToken: string, params: URLSearchPar
 /**
  * Optional query params for /spend/logs/ui - matches backend spend_management_endpoints.py
  */
+type LogFilterQueryValue = string | string[];
+
 interface UiSpendLogsParams {
   api_key?: string;
-  team_id?: string;
+  team_id?: LogFilterQueryValue;
   request_id?: string;
   session_id?: string;
-  user_id?: string;
-  end_user?: string;
-  status_filter?: string;
-  cache_hit_filter?: string;
+  user_id?: LogFilterQueryValue;
+  end_user?: LogFilterQueryValue;
+  status_filter?: LogFilterQueryValue;
+  cache_hit_filter?: LogFilterQueryValue;
   used_client_oauth_token?: string;
   span_type?: string;
   /** Filter by model name (e.g. "gpt-4") */
   model?: string;
-  model_group?: string;
+  model_group?: LogFilterQueryValue;
   /** Filter by model ID (litellm model deployment id) */
-  model_id?: string;
-  key_alias?: string;
-  error_code?: string;
+  model_id?: LogFilterQueryValue;
+  key_alias?: LogFilterQueryValue;
+  error_code?: LogFilterQueryValue;
   error_message?: string;
   /** Comma separated error classes, so a chart can narrow the table to what was clicked. */
   error_classes?: string;
@@ -1988,6 +1990,10 @@ export const uiSpendLogsCall = async ({
       if (value == null) continue;
       if (key === "min_spend" || key === "max_spend") {
         queryParams.append(key, value.toString());
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== "") queryParams.append(key, item);
+        }
       } else if (typeof value === "boolean") {
         if (value) queryParams.append(key, "true");
       } else if (typeof value === "string" && value !== "") {
@@ -2028,15 +2034,18 @@ export interface ErrorStatsQuery {
   startDate: string;
   endDate: string;
   apiKey?: string;
-  teamId?: string;
+  teamId?: LogFilterQueryValue;
   requestId?: string;
-  userId?: string;
-  endUser?: string;
-  statusFilter?: string;
+  userId?: LogFilterQueryValue;
+  endUser?: LogFilterQueryValue;
+  statusFilter?: LogFilterQueryValue;
+  cacheHitFilter?: LogFilterQueryValue;
   model?: string;
-  modelId?: string;
-  modelGroup?: string;
-  keyAlias?: string;
+  modelId?: LogFilterQueryValue;
+  modelGroup?: LogFilterQueryValue;
+  keyAlias?: LogFilterQueryValue;
+  errorCode?: LogFilterQueryValue;
+  errorMessage?: string;
 }
 
 /** Error counts per error class over time, for the failure logs view. */
@@ -2051,10 +2060,13 @@ export const errorStatsCall = async (query: ErrorStatsQuery) => {
     user_id: filters.userId || undefined,
     end_user: filters.endUser || undefined,
     status_filter: filters.statusFilter || undefined,
+    cache_hit_filter: filters.cacheHitFilter || undefined,
     model: filters.model || undefined,
     model_id: filters.modelId || undefined,
     model_group: filters.modelGroup || undefined,
     key_alias: filters.keyAlias || undefined,
+    error_code: filters.errorCode || undefined,
+    error_message: filters.errorMessage || undefined,
   };
   try {
     return await apiClient.get(`/spend/logs/error_stats`, { accessToken, query: params });
@@ -2297,8 +2309,14 @@ export const keyListCall = async (
   }
 };
 
+export interface KeyAliasInfo {
+  key_alias: string;
+  blocked?: boolean;
+  expires?: string | Date | null;
+}
+
 export interface PaginatedKeyAliasResponse {
-  aliases: string[];
+  aliases: (string | KeyAliasInfo)[];
   total_count: number;
   current_page: number;
   total_pages: number;
@@ -6800,10 +6818,13 @@ export const userDauCall = async (accessToken: string, filters: UserAgentDateRan
   apiClient.get(`/user/dau`, { accessToken, query: userCountQuery(filters) });
 
 export const userWauCall = async (accessToken: string, filters: UserAgentFilterOptions = {}) =>
-  apiClient.get(`/user/wau`, { accessToken, query: {
-    custom_llm_provider: filters.customLlmProvider || undefined,
-    team_id: filters.teamId || undefined,
-  } });
+  apiClient.get(`/user/wau`, {
+    accessToken,
+    query: {
+      custom_llm_provider: filters.customLlmProvider || undefined,
+      team_id: filters.teamId || undefined,
+    },
+  });
 
 export const userMauCall = async (accessToken: string, months: number, filters: UserAgentFilterOptions = {}) =>
   apiClient.get(`/user/mau`, {
@@ -6819,7 +6840,13 @@ interface LeaderboardQuery extends UserAgentDateRangeOptions {
   accessToken: string;
 }
 
-export const leaderboardCall = async ({ accessToken, startDate, endDate, customLlmProvider, teamId }: LeaderboardQuery) => {
+export const leaderboardCall = async ({
+  accessToken,
+  startDate,
+  endDate,
+  customLlmProvider,
+  teamId,
+}: LeaderboardQuery) => {
   /**
    * Get every active user by request count for a date range
    */

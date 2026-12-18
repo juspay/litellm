@@ -2,7 +2,7 @@
 until one settles both, so the result is what grouping every row would give."""
 
 import math
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol, TypeAlias
 
@@ -53,7 +53,7 @@ class _Request:
     offset: int
     page_limit: int
     sort_desc: bool
-    status: str | None
+    status: str | tuple[str, ...] | None
     cap: int
 
     def first_read_size(self) -> int | None:
@@ -96,12 +96,22 @@ def _parse_session_cursor(session_cursor: str | None) -> tuple[str, str, str] | 
     return (last_activity, session_key, api_key)
 
 
+def _normalize_status(status: str | Iterable[str] | None) -> str | tuple[str, ...] | None:
+    if status is None:
+        return None
+    values: Final = (status,) if isinstance(status, str) else status
+    statuses: Final = tuple(value.strip() for value in values if value.strip())
+    if not statuses:
+        return None
+    return statuses[0] if len(statuses) == 1 else statuses
+
+
 async def read_session_page(
     db: _SupportsQueryRaw,
     *,
     where_clause: str,
     params: Sequence[object],
-    status: str | None,
+    status: str | Iterable[str] | None,
     page: int,
     page_size: int,
     sort_desc: bool,
@@ -109,10 +119,11 @@ async def read_session_page(
     cap: int,
 ) -> SessionPage:
     """One page of sessions after ``session_cursor``, or after ``(page - 1) * page_size`` sessions, keeping only those
-    whose outcome is ``status`` when given. ``where_clause`` reads ``params`` as ``$1`` onward."""
+    whose outcome matches ``status`` when given. ``where_clause`` reads ``params`` as ``$1`` onward."""
     cursor: Final = _parse_session_cursor(session_cursor)
     offset: Final = (page - 1) * page_size if cursor is None else 0
-    request: Final = _Request(cursor, offset, min(page_size, cap - offset), sort_desc, status, cap)
+    normalized_status: Final = _normalize_status(status)
+    request: Final = _Request(cursor, offset, min(page_size, cap - offset), sort_desc, normalized_status, cap)
     return await _session_page(_sql_reader(db, where_clause, params, request), request)
 
 
@@ -133,11 +144,14 @@ async def _session_page(read: _Reader, request: _Request) -> SessionPage:
 
 
 def _sessions_sql(request: _Request, status_index: int) -> str:
-    """Each session's last activity, from its rows in ``scanned``, keeping only sessions whose outcome is the status."""
+    """Each session's last activity, from its rows in ``scanned``, keeping only sessions with a selected outcome."""
     if request.status is None:
         return (
             'SELECT session_key, api_key, MAX("startTime") AS last_activity FROM scanned GROUP BY session_key, api_key'
         )
+    status_value: Final = (
+        f"ANY(${status_index}::text[])" if isinstance(request.status, tuple) else f"${status_index}"
+    )
     return f"""
         SELECT session_key, api_key, last_activity
         FROM (
@@ -149,13 +163,19 @@ def _sessions_sql(request: _Request, status_index: int) -> str:
             FROM scanned
             ORDER BY session_key, api_key, {SESSION_REPRESENTATIVE_ORDER_SQL}
         ) AS outcomes
-        WHERE COALESCE(status, 'success') = ${status_index}
+        WHERE COALESCE(status, 'success') = {status_value}
     """
 
 
 def _sql_reader(db: _SupportsQueryRaw, where_clause: str, params: Sequence[object], request: _Request) -> _Reader:
     status_index: Final = len(params) + 1
-    status_args: Final = () if request.status is None else (request.status,)
+    status_args: Final = (
+        ()
+        if request.status is None
+        else (list(request.status),)
+        if isinstance(request.status, tuple)
+        else (request.status,)
+    )
     cursor_index: Final = status_index + len(status_args)
     after_cursor: Final = (
         f"WHERE (last_activity, session_key, api_key) {'<' if request.sort_desc else '>'} "

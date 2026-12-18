@@ -23,6 +23,7 @@ import {
   getLogsWindowEndBound,
   LOG_FILTER_IDS,
   type PaginatedResponse,
+  getFilterArray,
   getFilterValue,
   getLiveTailRefetchInterval,
   useLogFilterLogic,
@@ -104,7 +105,8 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
   const [selectedErrorClasses, setSelectedErrorClasses] = useState<readonly string[]>([]);
   const queryColumnFilters = useMemo<ColumnFiltersState>(() => {
     const others = columnFilters.filter((filter) => filter.id !== LOG_FILTER_IDS.SEARCH);
-    const withSearch = debouncedSearch === "" ? others : [...others, { id: LOG_FILTER_IDS.SEARCH, value: debouncedSearch }];
+    const withSearch =
+      debouncedSearch === "" ? others : [...others, { id: LOG_FILTER_IDS.SEARCH, value: debouncedSearch }];
     return selectedErrorClasses.length === 0
       ? withSearch
       : [...withSearch, { id: LOG_FILTER_IDS.ERROR_CLASS, value: [...selectedErrorClasses] }];
@@ -136,24 +138,22 @@ export default function RequestLogsPanel({ accessToken, token, userRole, userID,
   );
 
   const errorStatsQueryOptions: UseQueryOptions<ErrorStats> = {
-    queryKey: [
-      "errorStats",
-      logsWindow.start_date,
-      logsWindow.end_date,
-      queryColumnFilters,
-    ],
+    queryKey: ["errorStats", logsWindow.start_date, logsWindow.end_date, queryColumnFilters],
     queryFn: () =>
       errorStatsCall({
         accessToken,
         startDate: logsWindow.start_date,
         endDate: logsWindow.end_date,
-        keyAlias: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.KEY_ALIAS),
-        teamId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.TEAM_ID),
-        userId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.USER_ID),
-        endUser: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.END_USER),
-        statusFilter: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.STATUS),
-        modelId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.MODEL_ID),
-        modelGroup: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL),
+        keyAlias: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.KEY_ALIAS),
+        teamId: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.TEAM_ID),
+        userId: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.USER_ID),
+        endUser: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.END_USER),
+        statusFilter: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.STATUS),
+        cacheHitFilter: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.CACHE_STATUS),
+        modelId: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.MODEL_ID),
+        modelGroup: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL),
+        errorCode: getFilterArray(queryColumnFilters, LOG_FILTER_IDS.ERROR_CODE),
+        errorMessage: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.ERROR_MESSAGE),
         apiKey: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.KEY_HASH),
         requestId: getFilterValue(queryColumnFilters, LOG_FILTER_IDS.REQUEST_ID),
       }),

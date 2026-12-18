@@ -2158,6 +2158,63 @@ export interface paths {
         patch: operations["bedrock_proxy_route_bedrock__endpoint__patch"];
         trace?: never;
     };
+    "/bench/run/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Bench Run
+         * @description Delete a recorded benchmark run by its identifier.
+         */
+        post: operations["delete_bench_run_bench_run_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bench/run/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bench Runs */
+        get: operations["list_bench_runs_bench_run_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bench/run/new": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New Bench Run
+         * @description Record a benchmark run and the deployment configuration that produced it.
+         */
+        post: operations["new_bench_run_bench_run_new_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bespoke/v1/systemone": {
         parameters: {
             query?: never;
@@ -8703,12 +8760,15 @@ export interface paths {
          *
          *     Returns:
          *         {
-         *             "aliases": List[str],
+         *             "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
          *             "total_count": int,
          *             "current_page": int,
          *             "total_pages": int,
          *             "size": int,
          *         }
+         *
+         *     "blocked" and "expires" are only included for proxy-admin callers. Non-admin
+         *     callers retain the legacy string aliases so their existing response contract stays compatible.
          */
         get: operations["key_aliases_key_aliases_get"];
         put?: never;
@@ -30560,6 +30620,55 @@ export interface components {
          * @enum {string}
          */
         BedrockGuardrailOutputScope: "INTERVENTIONS" | "FULL";
+        /** BenchRunResponse */
+        BenchRunResponse: {
+            /** Bench Run Id */
+            bench_run_id: string;
+            /** Bench Type */
+            bench_type?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by?: string | null;
+            /** Data Parallel Size */
+            data_parallel_size?: number | null;
+            /** Deployment Server */
+            deployment_server?: string | null;
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Kv Cache Dtype */
+            kv_cache_dtype?: string | null;
+            /** Max Concurrency */
+            max_concurrency?: number | null;
+            /** Max Num Batched Tokens */
+            max_num_batched_tokens?: number | null;
+            /** Model Name */
+            model_name: string;
+            /** Num Speculative Tokens */
+            num_speculative_tokens?: number | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Pipeline Parallel Size */
+            pipeline_parallel_size?: number | null;
+            /** Raw Command */
+            raw_command?: string | null;
+            /** Raw Results */
+            raw_results?: string | null;
+            /** Speculative Draft Model */
+            speculative_draft_model?: string | null;
+            /** Tensor Parallel Size */
+            tensor_parallel_size?: number | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Updated By */
+            updated_by?: string | null;
+        };
         /** BillingPeriod */
         BillingPeriod: {
             /**
@@ -34079,6 +34188,11 @@ export interface components {
              * @description anthropic-beta header values the Vertex AI pass-through routes (/vertex_ai/* and /vertex-ai/*) remove before calling Vertex, for a beta a Vertex Claude model rejects, whether the client sent them as anthropic-beta or x-pass-anthropic-beta. Every other value the client sent is forwarded unchanged, and the header is left out when no value remains. Unset forwards the header as sent.
              */
             vertex_ai_pass_through_drop_anthropic_betas?: string[] | null;
+            /**
+             * Vision Fallback Model
+             * @description Model to reroute a request to when it carries an image and the requested model cannot read one. Must be a vision-capable model on this proxy's model_list. Unset disables the reroute.
+             */
+            vision_fallback_model?: string | null;
         };
         /** ConfigList */
         ConfigList: {
@@ -35547,6 +35661,11 @@ export interface components {
             budget_deleted: boolean;
             /** Message */
             message: string;
+        };
+        /** DeleteBenchRunRequest */
+        DeleteBenchRunRequest: {
+            /** Bench Run Id */
+            bench_run_id: string;
         };
         /**
          * DeleteCustomerRequest
@@ -43352,6 +43471,41 @@ export interface components {
              * @constant
              */
             type: "namespace";
+        };
+        /** NewBenchRunRequest */
+        NewBenchRunRequest: {
+            /** Bench Type */
+            bench_type?: string | null;
+            /** Created By */
+            created_by?: string | null;
+            /** Data Parallel Size */
+            data_parallel_size?: number | null;
+            /** Deployment Server */
+            deployment_server?: string | null;
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Kv Cache Dtype */
+            kv_cache_dtype?: string | null;
+            /** Max Concurrency */
+            max_concurrency?: number | null;
+            /** Max Num Batched Tokens */
+            max_num_batched_tokens?: number | null;
+            /** Model Name */
+            model_name: string;
+            /** Num Speculative Tokens */
+            num_speculative_tokens?: number | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Pipeline Parallel Size */
+            pipeline_parallel_size?: number | null;
+            /** Raw Command */
+            raw_command?: string | null;
+            /** Raw Results */
+            raw_results?: string | null;
+            /** Speculative Draft Model */
+            speculative_draft_model?: string | null;
+            /** Tensor Parallel Size */
+            tensor_parallel_size?: number | null;
         };
         /**
          * NewCustomerRequest
@@ -61224,6 +61378,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_bench_run_bench_run_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteBenchRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_bench_runs_bench_run_list_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BenchRunResponse"][];
+                };
+            };
+        };
+    };
+    new_bench_run_bench_run_new_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewBenchRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BenchRunResponse"];
                 };
             };
             /** @description Validation Error */
@@ -83187,28 +83429,34 @@ export interface operations {
             query?: {
                 /** @description Filter by api key */
                 api_key?: string | null;
-                /** @description Filter by team_id */
-                team_id?: string | null;
+                /** @description Filter by team_id, repeatable */
+                team_id?: string | string[] | null;
                 /** @description Filter by request_id */
                 request_id?: string | null;
                 /** @description Time from which to start viewing error stats */
                 start_date?: string | null;
                 /** @description Time till which to view error stats */
                 end_date?: string | null;
-                /** @description Filter by user_id */
-                user_id?: string | null;
-                /** @description Filter by end user */
-                end_user?: string | null;
-                /** @description Filter by status (e.g., success, failure) */
-                status_filter?: string | null;
+                /** @description Filter by user_id, repeatable */
+                user_id?: string | string[] | null;
+                /** @description Filter by end user, repeatable */
+                end_user?: string | string[] | null;
+                /** @description Filter by status, repeatable */
+                status_filter?: string | string[] | null;
+                /** @description Filter by hit or miss, repeatable; miss includes unset state */
+                cache_hit_filter?: string | string[] | null;
                 /** @description Filter by model */
                 model?: string | null;
-                /** @description Filter by model ID (litellm model deployment id) */
-                model_id?: string | null;
-                /** @description Filter by public model name */
-                model_group?: string | null;
-                /** @description Filter by key alias */
-                key_alias?: string | null;
+                /** @description Filter by model ID, repeatable */
+                model_id?: string | string[] | null;
+                /** @description Filter by public model, repeatable */
+                model_group?: string | string[] | null;
+                /** @description Filter by key alias, repeatable */
+                key_alias?: string | string[] | null;
+                /** @description Filter by error code, repeatable */
+                error_code?: string | string[] | null;
+                /** @description Filter by error message (partial match) */
+                error_message?: string | null;
             };
             header?: never;
             path?: never;
@@ -83277,14 +83525,14 @@ export interface operations {
             query?: {
                 /** @description Get spend logs based on api key */
                 api_key?: string | null;
-                /** @description Get spend logs based on user_id */
-                user_id?: string | null;
+                /** @description Get spend logs based on user_id, repeatable */
+                user_id?: string | string[] | null;
                 /** @description request_id to get spend logs for specific request_id */
                 request_id?: string | null;
                 /** @description Filter spend logs by session_id (partial string match) */
                 session_id?: string | null;
-                /** @description Filter spend logs by team_id */
-                team_id?: string | null;
+                /** @description Filter spend logs by team_id, repeatable */
+                team_id?: string | string[] | null;
                 /** @description Filter logs with spend greater than or equal to this value */
                 min_spend?: number | null;
                 /** @description Filter logs with spend less than or equal to this value */
@@ -83297,26 +83545,26 @@ export interface operations {
                 page?: number;
                 /** @description Number of items per page */
                 page_size?: number;
-                /** @description Filter logs by status (e.g., success, failure) */
-                status_filter?: string | null;
-                /** @description Filter logs by cache state: 'hit' or 'miss'. Miss includes legacy rows with a null/unknown cache state */
-                cache_hit_filter?: string | null;
+                /** @description Filter logs by status, repeatable */
+                status_filter?: string | string[] | null;
+                /** @description Filter logs by hit or miss, repeatable. Miss includes legacy unset or unknown cache state */
+                cache_hit_filter?: string | string[] | null;
                 /** @description Filter logs by the credential the upstream call used: true for a client-forwarded Anthropic OAuth token, false for the deployment's configured key. Rows written before this flag existed match neither */
                 used_client_oauth_token?: boolean | null;
                 /** @description Filter logs by span type: llm, agent, mcp, or batch */
                 span_type?: string | null;
                 /** @description Filter logs by model */
                 model?: string | null;
-                /** @description Filter logs by model ID (litellm model deployment id) */
-                model_id?: string | null;
-                /** @description Filter logs by model group */
-                model_group?: string | null;
-                /** @description Filter logs by exact key alias match */
-                key_alias?: string | null;
-                /** @description Filter logs by end user */
-                end_user?: string | null;
-                /** @description Filter logs by error code (e.g., '404', '500') */
-                error_code?: string | null;
+                /** @description Filter logs by model ID, repeatable */
+                model_id?: string | string[] | null;
+                /** @description Filter logs by public model name, repeatable for multi-select */
+                model_group?: string | string[] | null;
+                /** @description Filter logs by key alias, repeatable */
+                key_alias?: string | string[] | null;
+                /** @description Filter logs by end user, repeatable */
+                end_user?: string | string[] | null;
+                /** @description Filter logs by error code, repeatable */
+                error_code?: string | string[] | null;
                 /** @description Filter logs by error message (partial string match) */
                 error_message?: string | null;
                 /** @description Comma separated error classes to include, e.g. 'RateLimitError,Timeout' */
@@ -83401,14 +83649,14 @@ export interface operations {
             query?: {
                 /** @description Get spend logs based on api key */
                 api_key?: string | null;
-                /** @description Get spend logs based on user_id */
-                user_id?: string | null;
+                /** @description Get spend logs based on user_id, repeatable */
+                user_id?: string | string[] | null;
                 /** @description request_id to get spend logs for specific request_id */
                 request_id?: string | null;
                 /** @description Filter spend logs by session_id (partial string match) */
                 session_id?: string | null;
-                /** @description Filter spend logs by team_id */
-                team_id?: string | null;
+                /** @description Filter spend logs by team_id, repeatable */
+                team_id?: string | string[] | null;
                 /** @description Filter logs with spend greater than or equal to this value */
                 min_spend?: number | null;
                 /** @description Filter logs with spend less than or equal to this value */
@@ -83421,26 +83669,26 @@ export interface operations {
                 page?: number;
                 /** @description Number of items per page */
                 page_size?: number;
-                /** @description Filter logs by status (e.g., success, failure) */
-                status_filter?: string | null;
-                /** @description Filter logs by cache state: 'hit' or 'miss'. Miss includes legacy rows with a null/unknown cache state */
-                cache_hit_filter?: string | null;
+                /** @description Filter logs by status, repeatable */
+                status_filter?: string | string[] | null;
+                /** @description Filter logs by hit or miss, repeatable. Miss includes legacy unset or unknown cache state */
+                cache_hit_filter?: string | string[] | null;
                 /** @description Filter logs by the credential the upstream call used: true for a client-forwarded Anthropic OAuth token, false for the deployment's configured key. Rows written before this flag existed match neither */
                 used_client_oauth_token?: boolean | null;
                 /** @description Filter logs by span type: llm, agent, mcp, or batch */
                 span_type?: string | null;
                 /** @description Filter logs by model */
                 model?: string | null;
-                /** @description Filter logs by model ID (litellm model deployment id) */
-                model_id?: string | null;
-                /** @description Filter logs by model group */
-                model_group?: string | null;
-                /** @description Filter logs by exact key alias match */
-                key_alias?: string | null;
-                /** @description Filter logs by end user */
-                end_user?: string | null;
-                /** @description Filter logs by error code (e.g., '404', '500') */
-                error_code?: string | null;
+                /** @description Filter logs by model ID, repeatable */
+                model_id?: string | string[] | null;
+                /** @description Filter logs by public model name, repeatable for multi-select */
+                model_group?: string | string[] | null;
+                /** @description Filter logs by key alias, repeatable */
+                key_alias?: string | string[] | null;
+                /** @description Filter logs by end user, repeatable */
+                end_user?: string | string[] | null;
+                /** @description Filter logs by error code, repeatable */
+                error_code?: string | string[] | null;
                 /** @description Filter logs by error message (partial string match) */
                 error_message?: string | null;
                 /** @description Comma separated error classes to include, e.g. 'RateLimitError,Timeout' */

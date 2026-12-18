@@ -4,6 +4,7 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { chooseSelectOption, renderWithProviders, testQueryClient } from "../../../../tests/test-utils";
+import type { Team } from "../../key_team_helpers/key_list";
 import { ERROR_CODE_OPTIONS } from "../constants";
 import { LOG_FILTER_IDS } from "./useLogFilterLogic";
 import { RequestLogsFilters } from "./RequestLogsFilters";
@@ -39,23 +40,32 @@ const emptyInfiniteQuery = {
 
 const LOGS_WINDOW = { start_date: "2026-07-23 00:00:00", end_date: "2026-07-24 00:00:00" };
 
-function renderFilters(filters: Record<string, string> = {}) {
+type FilterState = Record<string, string | string[] | undefined>;
+
+function renderFilters(filters: FilterState = {}, teams: Team[] = []) {
   const set = vi.fn();
   renderWithProviders(
-    <RequestLogsFilters get={(id: string) => filters[id]} set={set} teams={[]} logsWindow={LOGS_WINDOW} />,
+    <RequestLogsFilters get={(id: string) => filters[id]} set={set} teams={teams} logsWindow={LOGS_WINDOW} />,
   );
   return { set };
 }
 
-function StatefulFilters() {
-  const [filters, setFilters] = useState<Record<string, string | undefined>>({});
+function StatefulFilters({
+  teams = [],
+  onChange = vi.fn(),
+}: {
+  teams?: Team[];
+  onChange?: (id: string, value: unknown) => void;
+}) {
+  const [filters, setFilters] = useState<Record<string, unknown>>({});
   return (
     <RequestLogsFilters
       get={(id: string) => filters[id]}
-      set={(id: string, value: unknown) =>
-        setFilters((previous) => ({ ...previous, [id]: typeof value === "string" ? value : undefined }))
-      }
-      teams={[]}
+      set={(id: string, value: unknown) => {
+        setFilters((previous) => ({ ...previous, [id]: value }));
+        onChange(id, value);
+      }}
+      teams={teams}
       logsWindow={LOGS_WINDOW}
     />
   );
@@ -129,7 +139,7 @@ describe("RequestLogsFilters", () => {
 
     await chooseSelectOption(user, await screen.findByPlaceholderText("Search an internal user"), "alice@example.com");
 
-    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.USER_ID, "alice@example.com");
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.USER_ID, ["alice@example.com"]);
   });
 
   it("pushes the User ID picker query to the paginated user lookup", async () => {
@@ -164,7 +174,7 @@ describe("RequestLogsFilters", () => {
     renderFilters();
 
     await user.click(await screen.findByPlaceholderText("Search an internal user"));
-    const list = await screen.findByTestId("paginated-search-select-list");
+    const list = await screen.findByTestId("paginated-multi-select-list");
     Object.defineProperty(list, "scrollTop", { value: 90, configurable: true });
     Object.defineProperty(list, "clientHeight", { value: 10, configurable: true });
     Object.defineProperty(list, "scrollHeight", { value: 100, configurable: true });
@@ -173,8 +183,8 @@ describe("RequestLogsFilters", () => {
     await waitFor(() => expect(fetchNextPage).toHaveBeenCalled());
   });
 
-  it("scopes the Key Alias lookup to the selected team", async () => {
-    renderFilters({ [LOG_FILTER_IDS.TEAM_ID]: "team-42" });
+  it("scopes the Key Alias lookup to the first selected team", async () => {
+    renderFilters({ [LOG_FILTER_IDS.TEAM_ID]: ["team-42", "team-other"] });
 
     await waitFor(() => expect(useInfiniteKeyAliases).toHaveBeenCalled());
     expect(useInfiniteKeyAliases).toHaveBeenCalledWith(50, undefined, "team-42");
@@ -252,7 +262,7 @@ describe("RequestLogsFilters", () => {
     renderFilters();
 
     await user.click(await screen.findByPlaceholderText("Search an end user"));
-    const list = await screen.findByTestId("paginated-search-select-list");
+    const list = await screen.findByTestId("paginated-multi-select-list");
     Object.defineProperty(list, "scrollTop", { value: 90, configurable: true });
     Object.defineProperty(list, "clientHeight", { value: 10, configurable: true });
     Object.defineProperty(list, "scrollHeight", { value: 100, configurable: true });
@@ -275,7 +285,9 @@ describe("RequestLogsFilters", () => {
   ])("shows the human label on the Status trigger for %s", async (status, label) => {
     renderFilters(status === "" ? {} : { [LOG_FILTER_IDS.STATUS]: status });
 
-    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(
+      status === "" ? await screen.findByPlaceholderText(label) : await screen.findByText(label),
+    ).toBeInTheDocument();
   });
 
   it.each([
@@ -285,7 +297,9 @@ describe("RequestLogsFilters", () => {
   ])("shows the human label on the Cache trigger for %s", async (cacheState, label) => {
     renderFilters(cacheState === "" ? {} : { [LOG_FILTER_IDS.CACHE_STATUS]: cacheState });
 
-    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(
+      cacheState === "" ? await screen.findByPlaceholderText(label) : await screen.findByText(label),
+    ).toBeInTheDocument();
   });
 
   it.each([
@@ -337,10 +351,10 @@ describe("RequestLogsFilters", () => {
     const user = userEvent.setup();
     const { set } = renderFilters();
 
-    await user.click(await screen.findByText("All Requests"));
+    await user.click(await screen.findByPlaceholderText("All Requests"));
     await user.click(await screen.findByRole("option", { name: label }));
 
-    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.CACHE_STATUS, expected);
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.CACHE_STATUS, [expected]);
   });
 
   it.each([
@@ -373,7 +387,7 @@ describe("RequestLogsFilters", () => {
     await user.click(await screen.findByPlaceholderText("Select or type an error code"));
     await user.click(await screen.findByRole("option", { name: "429 - Rate Limited" }));
 
-    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.ERROR_CODE, "429");
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.ERROR_CODE, ["429"]);
   });
 
   it("offers every error code again after one was picked", async () => {
@@ -385,9 +399,8 @@ describe("RequestLogsFilters", () => {
     await user.click(await screen.findByRole("option", { name: "429 - Rate Limited" }));
     await user.click(input);
 
-    const list = await screen.findByTestId("error-code-filter-list");
-    expect(within(list).getAllByRole("option")).toHaveLength(ERROR_CODE_OPTIONS.length);
-    expect(within(list).queryByText(/^Use custom code:/)).not.toBeInTheDocument();
+    expect(await screen.findAllByRole("option")).toHaveLength(ERROR_CODE_OPTIONS.length);
+    expect(screen.queryByText(/^Use custom code:/)).not.toBeInTheDocument();
   });
 
   it("filters by an error code the list does not offer", async () => {
@@ -399,27 +412,134 @@ describe("RequestLogsFilters", () => {
     await user.type(input, "418");
     await user.click(await screen.findByRole("option", { name: "Use custom code: 418" }));
 
-    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.ERROR_CODE, "418");
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.ERROR_CODE, ["418"]);
   });
 
-  it("selecting All Requests clears the cache filter", async () => {
+  it("clears the cache selection through the undefined filter contract", async () => {
     const user = userEvent.setup();
-    const { set } = renderFilters({ [LOG_FILTER_IDS.CACHE_STATUS]: "hit" });
+    const { set } = renderFilters({ [LOG_FILTER_IDS.CACHE_STATUS]: ["hit"] });
 
-    await user.click(await screen.findByText("Cache Hit"));
-    await user.click(await screen.findByRole("option", { name: "All Requests" }));
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
 
     expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.CACHE_STATUS, undefined);
   });
 
   it("clears the raw Error Code combobox through the undefined filter contract", async () => {
     const user = userEvent.setup();
-    const { set } = renderFilters({ [LOG_FILTER_IDS.ERROR_CODE]: "429" });
-    const input = await screen.findByPlaceholderText("Select or type an error code");
+    const { set } = renderFilters({ [LOG_FILTER_IDS.ERROR_CODE]: ["429"] });
 
-    await user.click(input);
-    await user.click(screen.getByRole("button", { name: "Clear", hidden: true }));
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
 
     expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.ERROR_CODE, undefined);
+  });
+
+  it("keeps comma-bearing team values atomic across cumulative selections", async () => {
+    const user = userEvent.setup();
+    const set = vi.fn();
+    const teams = [
+      { team_id: "team-a", team_alias: "Alpha" },
+      { team_id: "team,b", team_alias: "Comma Team" },
+    ] as Team[];
+    renderWithProviders(<StatefulFilters teams={teams} onChange={set} />);
+
+    const input = await screen.findByPlaceholderText("Search or select a team");
+    await user.click(input);
+    await user.click(await screen.findByText("Alpha"));
+    await user.click(input);
+    await user.click(await screen.findByText("Comma Team"));
+
+    expect(set).toHaveBeenLastCalledWith(LOG_FILTER_IDS.TEAM_ID, ["team-a", "team,b"]);
+    expect(screen.getByLabelText("Alpha")).toBeInTheDocument();
+    expect(screen.getByLabelText("Comma Team")).toBeInTheDocument();
+  });
+
+  it("shows supplied alias statuses and leaves legacy string aliases badge-free", async () => {
+    vi.mocked(useInfiniteKeyAliases).mockReturnValue({
+      ...emptyInfiniteQuery,
+      data: {
+        pages: [
+          {
+            aliases: [
+              "legacy-alias",
+              { key_alias: "active-alias", blocked: false, expires: null },
+              { key_alias: "blocked-alias", blocked: true, expires: "2020-01-01T00:00:00Z" },
+              { key_alias: "expired-alias", blocked: false, expires: new Date("2020-01-01T00:00:00Z") },
+            ],
+            total_count: 4,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+        pageParams: [1],
+      },
+    } as unknown as ReturnType<typeof useInfiniteKeyAliases>);
+    const user = userEvent.setup();
+    const { set } = renderFilters();
+
+    await user.click(await screen.findByPlaceholderText("Search a key alias"));
+
+    const legacyOption = await screen.findByRole("option", { name: "legacy-alias" });
+    expect(within(legacyOption).queryByText(/Active|Blocked|Expired/)).not.toBeInTheDocument();
+    expect(within(screen.getByRole("option", { name: /active-alias/ })).getByText("Active")).toBeInTheDocument();
+    const blockedOption = screen.getByRole("option", { name: /blocked-alias/ });
+    expect(within(blockedOption).getByText("Blocked")).toBeInTheDocument();
+    expect(within(blockedOption).queryByText("Expired")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("option", { name: /expired-alias/ })).getByText("Expired")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("option", { name: /active-alias/ }));
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.KEY_ALIAS, ["active-alias"]);
+  });
+
+  it("uses only the server-provided API base as the model option sublabel", async () => {
+    vi.mocked(useInfiniteModelInfo).mockReturnValue({
+      ...emptyInfiniteQuery,
+      data: {
+        pages: [
+          {
+            data: [
+              {
+                model_name: "GPT-4",
+                model_info: { id: "model-1" },
+                litellm_params: { api_base: "https://gateway.example.com:8443/v1" },
+              },
+              {
+                model_name: "Claude",
+                model_info: { id: "model-2" },
+                litellm_params: { model: "anthropic/claude" },
+              },
+            ],
+            total_count: 2,
+            current_page: 1,
+            total_pages: 1,
+            size: 50,
+          },
+        ],
+        pageParams: [1],
+      },
+    } as unknown as ReturnType<typeof useInfiniteModelInfo>);
+    const user = userEvent.setup();
+    renderFilters();
+
+    await user.click(await screen.findByPlaceholderText("Search a model"));
+
+    const withApiBase = await screen.findByRole("option", { name: /model-1/ });
+    expect(within(withApiBase).getByText("GPT-4 (model-1)")).toBeInTheDocument();
+    expect(within(withApiBase).getByText("API Base: https://gateway.example.com:8443/v1")).toBeInTheDocument();
+    const withoutApiBase = screen.getByRole("option", { name: /model-2/ });
+    expect(within(withoutApiBase).getByText("Claude (model-2)")).toBeInTheDocument();
+    expect(within(withoutApiBase).queryByText(/API Base/)).not.toBeInTheDocument();
+  });
+
+  it("adds a custom public model containing a comma as one filter value", async () => {
+    const user = userEvent.setup();
+    const { set } = renderFilters();
+
+    const input = await screen.findByPlaceholderText("Enter public model or search tool…");
+    await user.click(input);
+    await user.type(input, "public,model");
+    await user.click(await screen.findByRole("option", { name: 'Create "public,model"' }));
+
+    expect(set).toHaveBeenCalledWith(LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, ["public,model"]);
   });
 });

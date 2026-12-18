@@ -563,7 +563,7 @@ describe("teamInfoCall", () => {
   });
 });
 
-describe("uiSpendLogsCall exclude_internal_health_checks serialization", () => {
+describe("uiSpendLogsCall query serialization", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
@@ -618,6 +618,53 @@ describe("uiSpendLogsCall exclude_internal_health_checks serialization", () => {
     await callWith({});
 
     expect(lastUrl(mockFetch).searchParams.has("exclude_internal_health_checks")).toBe(false);
+  });
+
+  it("appends every selected value separately without comma-joining or dropping namespaces", async () => {
+    const mockFetch = mockOkFetch();
+
+    await callWith({
+      team_id: ["team-a", "team,b"],
+      user_id: ["user/1", "skill:search"],
+      status_filter: ["success", ""],
+      cache_hit_filter: [],
+      model_group: ["public,a", "skill:search"],
+      error_code: ["429", "custom,code"],
+      key_alias: "legacy-alias",
+      error_message: "rate limited",
+    });
+
+    const url = lastUrl(mockFetch);
+    expect(`${url.pathname}${url.search}`).toBe(
+      "/spend/logs/ui?start_date=2026-01-01+00%3A00%3A00&end_date=2026-01-02+00%3A00%3A00&page=1&page_size=50&team_id=team-a&team_id=team%2Cb&user_id=user%2F1&user_id=skill%3Asearch&status_filter=success&model_group=public%2Ca&model_group=skill%3Asearch&error_code=429&error_code=custom%2Ccode&key_alias=legacy-alias&error_message=rate+limited",
+    );
+  });
+
+  it("omits empty arrays, blank array entries, and blank scalar filters", async () => {
+    const mockFetch = mockOkFetch();
+
+    await callWith({ team_id: [], key_alias: ["", ""], status_filter: [], search: "" });
+
+    const url = lastUrl(mockFetch);
+    expect(`${url.pathname}${url.search}`).toBe(
+      "/spend/logs/ui?start_date=2026-01-01+00%3A00%3A00&end_date=2026-01-02+00%3A00%3A00&page=1&page_size=50",
+    );
+  });
+
+  it("keeps scalar request filters and boolean flags on their existing query shape", async () => {
+    const mockFetch = mockOkFetch();
+
+    await callWith({
+      api_key: "hash,1",
+      request_id: "req-1",
+      exclude_internal_health_checks: true,
+      group_by_session: true,
+    });
+
+    const url = lastUrl(mockFetch);
+    expect(`${url.pathname}${url.search}`).toBe(
+      "/spend/logs/ui?start_date=2026-01-01+00%3A00%3A00&end_date=2026-01-02+00%3A00%3A00&page=1&page_size=50&api_key=hash%2C1&request_id=req-1&exclude_internal_health_checks=true&group_by_session=true",
+    );
   });
 });
 

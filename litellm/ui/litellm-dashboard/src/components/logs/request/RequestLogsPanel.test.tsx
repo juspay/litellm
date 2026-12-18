@@ -84,13 +84,16 @@ vi.mock("../detail", () => ({
 
 const debounce = vi.hoisted(() => ({ settled: null as string | null }));
 
-vi.mock("@tanstack/react-pacer/debouncer", () => ({
+vi.mock("@tanstack/react-pacer/debouncer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-pacer/debouncer")>()),
   useDebouncedValue: vi.fn((value: unknown) => [debounce.settled ?? value, { cancel: vi.fn(), flush: vi.fn() }]),
 }));
 
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
 import { DEBOUNCE_WAIT_MS } from "@/utils/debounceConstants";
 import { errorStatsCall, uiSpendLogsCall } from "../../networking";
+import { fetchAllTeams } from "@/components/key_team_helpers/filter_helpers";
+import type { Team } from "../../key_team_helpers/key_list";
 
 const logEntry = (overrides: Partial<LogEntry>): LogEntry => ({
   request_id: "req-1",
@@ -186,6 +189,27 @@ describe("RequestLogsPanel", () => {
     expect(query?.startDate).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(query?.endDate).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(lastCall()?.start_date).toBe(query?.startDate);
+  });
+
+  it("uses the same multi-value filter for the table and failure aggregation", async () => {
+    vi.mocked(fetchAllTeams).mockResolvedValue([
+      { team_id: "team-a", team_alias: "Alpha" },
+      { team_id: "team,b", team_alias: "Comma Team" },
+    ] as Team[]);
+    const user = userEvent.setup();
+    renderPanel();
+
+    await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled());
+    await user.click(screen.getByTestId("datatable-filters-trigger"));
+    const input = await screen.findByPlaceholderText("Search or select a team");
+    await user.click(input);
+    await user.click(await screen.findByText("Alpha"));
+    await user.click(input);
+    await user.click(await screen.findByText("Comma Team"));
+    await user.click(screen.getByTestId("filter-drawer-apply"));
+
+    await waitFor(() => expect(lastCall()?.params?.team_id).toEqual(["team-a", "team,b"]));
+    await waitFor(() => expect(vi.mocked(errorStatsCall).mock.calls.at(-1)?.[0].teamId).toEqual(["team-a", "team,b"]));
   });
 
   it("narrows the table to the error classes clicked in the aggregation", async () => {

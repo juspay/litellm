@@ -134,7 +134,10 @@ export function PaginatedMultiSelect({
           {(item: SearchSelectOption) => (
             <ComboboxItem key={item.value} value={item}>
               <span className="flex min-w-0 flex-col">
-                <span className="truncate">{item.label}</span>
+                <span className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate">{item.label}</span>
+                  {item.badge}
+                </span>
                 {item.sublabel != null && item.sublabel !== "" && (
                   <span className="truncate text-xs text-muted-foreground">{item.sublabel}</span>
                 )}

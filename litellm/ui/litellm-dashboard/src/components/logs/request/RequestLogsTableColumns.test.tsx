@@ -391,6 +391,16 @@ describe("Request ID column", () => {
   });
 });
 
+describe("Public Model Name column", () => {
+  it("shows the public model group separately from the served model", () => {
+    renderRows([logEntry({ model: "provider/gpt-4o", model_group: "customer-facing-gpt" })]);
+
+    expect(screen.getByRole("columnheader", { name: "Public Model Name" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "customer-facing-gpt" })).toBeInTheDocument();
+    expect(screen.getByText("provider/gpt-4o")).toBeInTheDocument();
+  });
+});
+
 describe("Model column", () => {
   it("keeps a long conversation's inline cell to the latest call's model", () => {
     const conversationCall: Partial<LogEntry> = {

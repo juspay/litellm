@@ -104,6 +104,16 @@ export const getFilterList = (columnFilters: ColumnFiltersState, columnId: strin
   return Array.isArray(entry?.value) ? entry.value.filter((value): value is string => typeof value === "string") : [];
 };
 
+export const getFilterArray = (columnFilters: ColumnFiltersState, columnId: string): string[] | undefined => {
+  const entry = columnFilters.find((filter) => filter.id === columnId);
+  const rawValues = Array.isArray(entry?.value) ? entry.value : [entry?.value];
+  const values = rawValues
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.trim())
+    .filter((value) => value !== "");
+  return values.length > 0 ? values : undefined;
+};
+
 export const getFilterValue = (columnFilters: ColumnFiltersState, columnId: string): string | undefined => {
   const entry = columnFilters.find((filter) => filter.id === columnId);
   if (typeof entry?.value !== "string") return undefined;
@@ -152,8 +162,6 @@ export function useLogFilterLogic({
   const getRequestOptions = () => {
     const window = formatLogsWindow(startTime, endTime, isCustomDate);
 
-    const userIdFilter = getFilterValue(columnFilters, LOG_FILTER_IDS.USER_ID);
-
     return {
       accessToken: accessToken ?? "",
       start_date: window.start_date,
@@ -162,23 +170,22 @@ export function useLogFilterLogic({
       page_size: pageSize,
       params: {
         api_key: getFilterValue(columnFilters, LOG_FILTER_IDS.KEY_HASH),
-        team_id: getFilterValue(columnFilters, LOG_FILTER_IDS.TEAM_ID),
+        team_id: getFilterArray(columnFilters, LOG_FILTER_IDS.TEAM_ID),
         request_id: getFilterValue(columnFilters, LOG_FILTER_IDS.REQUEST_ID),
         search: getFilterValue(columnFilters, LOG_FILTER_IDS.SEARCH),
         session_id: getFilterValue(columnFilters, LOG_FILTER_IDS.SESSION_ID),
-        user_id: userIdFilter,
-        end_user: getFilterValue(columnFilters, LOG_FILTER_IDS.END_USER),
-        status_filter: getFilterValue(columnFilters, LOG_FILTER_IDS.STATUS),
-        cache_hit_filter: getFilterValue(columnFilters, LOG_FILTER_IDS.CACHE_STATUS),
+        user_id: getFilterArray(columnFilters, LOG_FILTER_IDS.USER_ID),
+        end_user: getFilterArray(columnFilters, LOG_FILTER_IDS.END_USER),
+        status_filter: getFilterArray(columnFilters, LOG_FILTER_IDS.STATUS),
+        cache_hit_filter: getFilterArray(columnFilters, LOG_FILTER_IDS.CACHE_STATUS),
         used_client_oauth_token: getFilterValue(columnFilters, LOG_FILTER_IDS.CREDENTIAL),
         span_type: getFilterValue(columnFilters, LOG_FILTER_IDS.SPAN_TYPE),
-        model_id: getFilterValue(columnFilters, LOG_FILTER_IDS.MODEL_ID),
-        model_group: getFilterValue(columnFilters, LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL),
-        key_alias: getFilterValue(columnFilters, LOG_FILTER_IDS.KEY_ALIAS),
-        error_code: getFilterValue(columnFilters, LOG_FILTER_IDS.ERROR_CODE),
+        model_id: getFilterArray(columnFilters, LOG_FILTER_IDS.MODEL_ID),
+        model_group: getFilterArray(columnFilters, LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL),
+        key_alias: getFilterArray(columnFilters, LOG_FILTER_IDS.KEY_ALIAS),
+        error_code: getFilterArray(columnFilters, LOG_FILTER_IDS.ERROR_CODE),
         error_message: getFilterValue(columnFilters, LOG_FILTER_IDS.ERROR_MESSAGE),
-        error_classes:
-          getFilterList(columnFilters, LOG_FILTER_IDS.ERROR_CLASS).join(",") || undefined,
+        error_classes: getFilterList(columnFilters, LOG_FILTER_IDS.ERROR_CLASS).join(",") || undefined,
         sort_by: sortBy,
         sort_order: sortOrder,
         exclude_internal_health_checks: excludeInternalHealthChecks,

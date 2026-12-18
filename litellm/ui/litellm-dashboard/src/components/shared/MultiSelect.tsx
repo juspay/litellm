@@ -36,6 +36,8 @@ interface MultiSelectProps {
   disabled?: boolean;
   loading?: boolean;
   allowCustomValues?: boolean;
+  splitCustomValuesOnCommas?: boolean;
+  formatCustomOptionLabel?: (value: string) => string;
   className?: string;
   contentClassName?: string;
 }
@@ -65,6 +67,8 @@ export function MultiSelect({
   disabled = false,
   loading = false,
   allowCustomValues = false,
+  splitCustomValuesOnCommas = true,
+  formatCustomOptionLabel,
   className,
   contentClassName,
 }: MultiSelectProps) {
@@ -88,16 +92,25 @@ export function MultiSelect({
   const customOptionExists = safeOptions.some((option) => option.value.toLowerCase() === customOption.toLowerCase());
   const items =
     allowCustomValues && customOption && !customOptionExists
-      ? [...safeOptions, { label: t("shared.multiSelect.createOption", { value: customOption }), value: customOption }]
+      ? [
+          ...safeOptions,
+          {
+            label:
+              formatCustomOptionLabel?.(customOption) ?? t("shared.multiSelect.createOption", { value: customOption }),
+            value: customOption,
+          },
+        ]
       : safeOptions;
 
   const canClear = (selected: MultiSelectOption[]) => selected.length > 0 && !disabled && !loading;
   const inputPlaceholder = selectedOptions.length ? undefined : placeholder;
 
   const handleValueChange = (selected: MultiSelectOption[]) => {
-    const next = allowCustomValues
-      ? selected.flatMap((option) => (value.includes(option.value) ? [option.value] : splitOnCommas(option.value)))
-      : selected.map((option) => option.value);
+    const next = selected.flatMap((option) =>
+      allowCustomValues && splitCustomValuesOnCommas && !value.includes(option.value)
+        ? splitOnCommas(option.value)
+        : [option.value],
+    );
     onValueChange(Array.from(new Set(next)));
     setQuery("");
   };

@@ -113,6 +113,18 @@ describe("MultiSelect", () => {
     expect(onValueChange).toHaveBeenCalledWith(["udp", "kafka", "terraform"]);
   });
 
+  it("keeps a typed custom value atomic when comma splitting is disabled", async () => {
+    const { onValueChange, input } = renderMultiSelect({
+      allowCustomValues: true,
+      splitCustomValuesOnCommas: false,
+    });
+
+    await userEvent.type(input, "public,model");
+    await userEvent.click(await screen.findByText('Create "public,model"'));
+
+    expect(onValueChange).toHaveBeenCalledWith(["public,model"]);
+  });
+
   it("leaves an already selected value that contains a comma alone when a later entry is added", async () => {
     const onValueChange = vi.fn();
     render(

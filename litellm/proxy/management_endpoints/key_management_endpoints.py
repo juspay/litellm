@@ -7911,38 +7911,53 @@ async def list_keys(
         raise proxy_exception_for(e, default_status_code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR) from e
 
 
+def _isoformat_expires(expires: object) -> str | None:
+    if expires is None:
+        return None
+    if isinstance(expires, datetime):
+        return expires.isoformat()
+    return str(expires)
+
+
+class _KeyAliasRow(TypedDict):
+    key_alias: ReadOnly[str]
+    blocked: ReadOnly[bool]
+    expires: ReadOnly[str | None]
+
+
+def _admin_alias(row: Mapping[str, object]) -> _KeyAliasRow:
+    blocked = row.get("blocked")
+    return {
+        "key_alias": str(row["key_alias"]),
+        "blocked": blocked is not None and bool(blocked),
+        "expires": _isoformat_expires(row.get("expires")),
+    }
+
+
 async def _apply_non_admin_alias_scope(
     user_api_key_dict: UserAPIKeyAuth,
     prisma_client: PrismaClient,
-    query_params: list[object],
-    where_parts: list[str],
-) -> None:
-    """Append SQL scope conditions so non-admin users only see aliases for
-    keys they own or keys belonging to teams they are members of."""
-    scope_conditions: Final[list[str]] = []
-    if user_api_key_dict.user_id:
-        query_params.append(user_api_key_dict.user_id)
-        scope_conditions.append(f"user_id = ${len(query_params)}")
-
-    # Look up the user's teams from the user table
-    user_teams: list[str] = []
-    if user_api_key_dict.user_id:
-        user_row: Final = await _prisma_table(UserRepository(prisma_client)).find_unique(
-            where={"user_id": user_api_key_dict.user_id}
-        )
-        if user_row is not None:
-            user_teams = getattr(user_row, "teams", []) or []
-
-    if user_teams:
-        team_placeholders: Final = ", ".join(f"${len(query_params) + i + 1}" for i in range(len(user_teams)))
-        query_params.extend(user_teams)
-        scope_conditions.append(f"team_id IN ({team_placeholders})")
-
-    if scope_conditions:
-        where_parts.append(f"({' OR '.join(scope_conditions)})")
-    else:
-        # No user_id and no teams — return nothing
-        where_parts.append("FALSE")
+    parameter_count: int,
+) -> tuple[tuple[object, ...], str]:
+    """Return SQL scope additions for keys owned by the user or their teams."""
+    user_id: Final = user_api_key_dict.user_id
+    user_row: Final = (
+        await _prisma_table(UserRepository(prisma_client)).find_unique(where={"user_id": user_id})
+        if user_id
+        else None
+    )
+    user_teams: Final = tuple(getattr(user_row, "teams", ()) or ()) if user_row is not None else ()
+    scope_parameters: Final = (*((user_id,) if user_id else ()), *user_teams)
+    scope_conditions: Final = (
+        *((f"user_id = ${parameter_count + 1}",) if user_id else ()),
+        *(
+            (f"team_id IN ({', '.join(f'${parameter_count + i + 2}' for i in range(len(user_teams)))})",)
+            if user_teams
+            else ()
+        ),
+    )
+    scope_query: Final = f"({' OR '.join(scope_conditions)})" if scope_conditions else "FALSE"
+    return scope_parameters, scope_query
 
 
 @router.get(
@@ -7966,12 +7981,15 @@ async def key_aliases(
 
     Returns:
         {
-            "aliases": List[str],
+            "aliases": List[{"key_alias": str, "blocked": bool, "expires": str | None}],
             "total_count": int,
             "current_page": int,
             "total_pages": int,
             "size": int,
         }
+
+    "blocked" and "expires" are only included for proxy-admin callers. Non-admin
+    callers retain the legacy string aliases so their existing response contract stays compatible.
     """
     try:
         from litellm.proxy.proxy_server import prisma_client
@@ -8001,7 +8019,11 @@ async def key_aliases(
             LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
         ]
         if not is_proxy_admin:
-            await _apply_non_admin_alias_scope(user_api_key_dict, prisma_client, query_params, where_parts)
+            alias_scope_parameters, alias_scope_query = await _apply_non_admin_alias_scope(
+                user_api_key_dict, prisma_client, len(query_params)
+            )
+            query_params.extend(alias_scope_parameters)
+            where_parts.append(alias_scope_query)
 
         if search:
             query_params.append(f"%{search}%")
@@ -8020,15 +8042,20 @@ async def key_aliases(
         aliases_params: Final = query_params + [size, (page - 1) * size]
         limit_idx: Final = len(aliases_params) - 1
         offset_idx: Final = len(aliases_params)
+        alias_columns: Final = "key_alias, blocked, expires" if is_proxy_admin else "key_alias"
         aliases_sql: Final = (
-            f"SELECT key_alias"
+            f"SELECT {alias_columns}"
             f' FROM "LiteLLM_VerificationToken"'
             f" WHERE {where_sql}"
             f" ORDER BY key_alias ASC"
             f" LIMIT ${limit_idx} OFFSET ${offset_idx}"
         )
         alias_rows: Final = await query_raw_rows(prisma_client.db, aliases_sql, *aliases_params)
-        aliases: Final = [row["key_alias"] for row in alias_rows if row.get("key_alias")]
+        aliases: Final[Sequence[str] | Sequence[_KeyAliasRow]] = (
+            [_admin_alias(row) for row in alias_rows if row.get("key_alias")]
+            if is_proxy_admin
+            else [str(row["key_alias"]) for row in alias_rows if row.get("key_alias")]
+        )
 
         total_pages: Final = -(-total_count // size) if total_count > 0 else 0
         verbose_proxy_logger.debug(

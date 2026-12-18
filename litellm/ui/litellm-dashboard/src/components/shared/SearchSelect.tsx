@@ -19,6 +19,8 @@ export interface SearchSelectOption {
   sublabel?: string;
   /** Optional leading glyph (e.g. a provider logo); not matched when searching. */
   icon?: React.ReactNode;
+  /** Optional trailing status detail rendered by multi-value selectors. */
+  badge?: React.ReactNode;
 }
 
 interface CustomValue {

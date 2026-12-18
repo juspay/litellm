@@ -219,7 +219,11 @@ def _reconstruct_ui_where_from_sql(sql_query, params):
             for sql_col, key in eq_cols.items():
                 eq = re.fullmatch(rf"{re.escape(sql_col)} = \$(\d+)", cond)
                 if eq:
-                    where[key] = params[int(eq.group(1)) - 1]
+                    where[key] = (
+                        {"in": [params[int(eq.group(1)) - 1]]}
+                        if sql_col == "model_group"
+                        else params[int(eq.group(1)) - 1]
+                    )
                     break
                 eq_any = re.fullmatch(rf"{re.escape(sql_col)} = ANY\(\$(\d+)::text\[\]\)", cond)
                 if eq_any:
@@ -9546,3 +9550,184 @@ def test_spend_calculate_rejection_body_is_openai_shaped(client):
     assert error["type"] == "invalid_request_error"
     assert error["param"] is None
     assert error["code"] == "400"
+
+
+def _observe_empty_spend_log_queries(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    observer: Final = MagicMock()
+    monkeypatch.setattr(
+        ps,
+        "prisma_client",
+        make_ui_spend_logs_mock_prisma([], lambda _where: [], query_observer=observer),
+    )
+    return observer
+
+
+def test_ui_view_spend_logs_repeated_filters_bind_whole_values_and_keep_scalar_filters(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observer: Final = _observe_empty_spend_log_queries(monkeypatch)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        ps.user_api_key_auth,
+        lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin-user"),
+    )
+    repeated_params: Final = (
+        ("team_id", "team,west"),
+        ("team_id", "team-east"),
+        ("user_id", "user,west"),
+        ("user_id", "user-east"),
+        ("status_filter", "success"),
+        ("status_filter", "failure"),
+        ("cache_hit_filter", "hit"),
+        ("cache_hit_filter", "miss"),
+        ("model_id", "deployment,west"),
+        ("model_id", "deployment-east"),
+        ("model_group", "model,west"),
+        ("model_group", "model-east"),
+        ("end_user", "customer,west"),
+        ("end_user", "customer-east"),
+        ("key_alias", "alias,west"),
+        ("key_alias", "alias-east"),
+        ("error_code", "429,500"),
+        ("error_code", "503"),
+    )
+
+    response: Final = client.get(
+        "/spend/logs/ui",
+        params=[
+            *repeated_params,
+            ("request_id", "request,one"),
+            ("error_message", "rate limit, retry"),
+            ("span_type", "agent"),
+            ("start_date", "2026-01-01 00:00:00"),
+            ("end_date", "2026-01-01 01:00:00"),
+        ],
+        headers={"Authorization": "Bearer sk-test"},
+    )
+
+    assert response.status_code == 200, response.text
+    queries: Final = [call.args for call in observer.call_args_list]
+    page_sql, page_params, _ = _spend_logs_page_query(queries)
+    placeholder_numbers: Final = sorted({int(number) for number in re.findall(r"\$(\d+)", page_sql)})
+    assert placeholder_numbers == list(range(1, len(page_params) + 1))
+    array_filters: Final = (
+        (r"team_id = ANY\(\$(\d+)::text\[\]\)", ["team,west", "team-east"]),
+        (r'"user" = ANY\(\$(\d+)::text\[\]\)', ["user,west", "user-east"]),
+        (r"model_id = ANY\(\$(\d+)::text\[\]\)", ["deployment,west", "deployment-east"]),
+        (r"model_group = ANY\(\$(\d+)::text\[\]\)", ["model,west", "model-east"]),
+        (r"end_user = ANY\(\$(\d+)::text\[\]\)", ["customer,west", "customer-east"]),
+        (r"key_alias = ANY\(\$(\d+)::text\[\]\)", ["alias,west", "alias-east"]),
+        (r"error_code' = ANY\(\$(\d+)::text\[\]\)", ["429,500", "503"]),
+    )
+    for expression, expected_values in array_filters:
+        match = re.search(expression, page_sql)
+        assert match is not None, expression
+        assert page_params[int(match.group(1)) - 1] == expected_values
+    status_match: Final = re.search(r"\(status = ANY\(\$(\d+)::text\[\]\) OR status IS NULL\)", page_sql)
+    assert status_match is not None
+    assert page_params[int(status_match.group(1)) - 1] == ["success", "failure"]
+    assert "(LOWER(cache_hit) = 'true' OR (cache_hit IS NULL OR LOWER(cache_hit) != 'true'))" in page_sql
+    request_match: Final = re.search(r"\(request_id = \$(\d+) OR litellm_call_id = \$\1\)", page_sql)
+    assert request_match is not None
+    assert page_params[int(request_match.group(1)) - 1] == "request,one"
+    message_match: Final = re.search(r"error_message' LIKE \$(\d+)", page_sql)
+    assert message_match is not None
+    assert page_params[int(message_match.group(1)) - 1] == "%rate limit, retry%"
+    assert "call_type = 'asend_message'" in page_sql
+
+
+def test_ui_view_spend_logs_repeated_failure_statuses_exclude_unset_status(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observer: Final = _observe_empty_spend_log_queries(monkeypatch)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        ps.user_api_key_auth,
+        lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin-user"),
+    )
+
+    response: Final = client.get(
+        "/spend/logs/ui",
+        params=[
+            ("status_filter", "failure"),
+            ("status_filter", "error"),
+            ("start_date", "2026-01-01 00:00:00"),
+            ("end_date", "2026-01-01 01:00:00"),
+        ],
+        headers={"Authorization": "Bearer sk-test"},
+    )
+
+    assert response.status_code == 200, response.text
+    queries: Final = [call.args for call in observer.call_args_list]
+    page_sql, page_params, _ = _spend_logs_page_query(queries)
+    status_match: Final = re.search(r"status = ANY\(\$(\d+)::text\[\]\)", page_sql)
+    assert status_match is not None
+    assert page_params[int(status_match.group(1)) - 1] == ["failure", "error"]
+    assert "status IS NULL" not in page_sql
+
+
+def test_ui_view_spend_logs_repeated_cache_filter_rejects_comma_separated_value(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observer: Final = _observe_empty_spend_log_queries(monkeypatch)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        ps.user_api_key_auth,
+        lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin-user"),
+    )
+
+    response: Final = client.get(
+        "/spend/logs/ui",
+        params=[
+            ("cache_hit_filter", "hit"),
+            ("cache_hit_filter", "hit,miss"),
+            ("start_date", "2026-01-01 00:00:00"),
+            ("end_date", "2026-01-01 01:00:00"),
+        ],
+        headers={"Authorization": "Bearer sk-test"},
+    )
+
+    assert response.status_code == 400, response.text
+    observer.assert_not_called()
+
+
+def test_ui_view_spend_logs_denies_any_unauthorized_repeated_team_before_spending_sql(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observer: Final = MagicMock()
+    allowed_team: Final = LiteLLM_TeamTable(
+        team_id="team-allowed",
+        members_with_roles=[Member(user_id="caller", role="admin")],
+        team_member_permissions=[],
+    )
+    team_lookup: Final = AsyncMock(
+        side_effect=lambda where: allowed_team if where["team_id"] == "team-allowed" else None
+    )
+    monkeypatch.setattr(
+        ps,
+        "prisma_client",
+        make_ui_spend_logs_mock_prisma([], lambda _where: [], team_lookup, observer),
+    )
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        ps.user_api_key_auth,
+        lambda: UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER, user_id="caller"),
+    )
+
+    response: Final = client.get(
+        "/spend/logs/ui",
+        params=[
+            ("team_id", "team-allowed"),
+            ("team_id", "team-unauthorized"),
+            ("start_date", "2026-01-01 00:00:00"),
+            ("end_date", "2026-01-01 01:00:00"),
+        ],
+        headers={"Authorization": "Bearer sk-test"},
+    )
+
+    assert response.status_code == 403, response.text
+    assert [call.kwargs["where"]["team_id"] for call in team_lookup.await_args_list] == [
+        "team-allowed",
+        "team-unauthorized",
+    ]
+    observer.assert_not_called()

@@ -76,40 +76,71 @@ describe("useLogFilterLogic", () => {
   }
 
   describe("column filters map onto backend query params", () => {
-    const cases: ReadonlyArray<{ id: string; value: string; param: string }> = [
+    const cases: ReadonlyArray<{ id: string; value: string; param: string; multi?: boolean }> = [
       { id: LOG_FILTER_IDS.KEY_HASH, value: "sk-hash-1", param: "api_key" },
-      { id: LOG_FILTER_IDS.TEAM_ID, value: "team-1", param: "team_id" },
+      { id: LOG_FILTER_IDS.TEAM_ID, value: "team-1", param: "team_id", multi: true },
       { id: LOG_FILTER_IDS.REQUEST_ID, value: "req-1", param: "request_id" },
       { id: LOG_FILTER_IDS.SESSION_ID, value: "sess-1", param: "session_id" },
-      { id: LOG_FILTER_IDS.END_USER, value: "end-user-1", param: "end_user" },
-      { id: LOG_FILTER_IDS.STATUS, value: "failure", param: "status_filter" },
-      { id: LOG_FILTER_IDS.CACHE_STATUS, value: "hit", param: "cache_hit_filter" },
-      { id: LOG_FILTER_IDS.CACHE_STATUS, value: "miss", param: "cache_hit_filter" },
+      { id: LOG_FILTER_IDS.END_USER, value: "end-user-1", param: "end_user", multi: true },
+      { id: LOG_FILTER_IDS.STATUS, value: "failure", param: "status_filter", multi: true },
+      { id: LOG_FILTER_IDS.CACHE_STATUS, value: "hit", param: "cache_hit_filter", multi: true },
+      { id: LOG_FILTER_IDS.CACHE_STATUS, value: "miss", param: "cache_hit_filter", multi: true },
       { id: LOG_FILTER_IDS.CREDENTIAL, value: "true", param: "used_client_oauth_token" },
       { id: LOG_FILTER_IDS.CREDENTIAL, value: "false", param: "used_client_oauth_token" },
       { id: LOG_FILTER_IDS.SPAN_TYPE, value: "batch", param: "span_type" },
       { id: LOG_FILTER_IDS.SPAN_TYPE, value: "mcp", param: "span_type" },
-      { id: LOG_FILTER_IDS.MODEL_ID, value: "model-uuid-1", param: "model_id" },
-      { id: LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, value: "acme-public-model", param: "model_group" },
-      { id: LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, value: "acme-search-tool", param: "model_group" },
-      { id: LOG_FILTER_IDS.KEY_ALIAS, value: "alias-1", param: "key_alias" },
-      { id: LOG_FILTER_IDS.ERROR_CODE, value: "429", param: "error_code" },
+      { id: LOG_FILTER_IDS.MODEL_ID, value: "model-uuid-1", param: "model_id", multi: true },
+      { id: LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, value: "acme-public-model", param: "model_group", multi: true },
+      { id: LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, value: "acme-search-tool", param: "model_group", multi: true },
+      { id: LOG_FILTER_IDS.KEY_ALIAS, value: "alias-1", param: "key_alias", multi: true },
+      { id: LOG_FILTER_IDS.ERROR_CODE, value: "429", param: "error_code", multi: true },
       { id: LOG_FILTER_IDS.ERROR_MESSAGE, value: "rate limited", param: "error_message" },
-      { id: LOG_FILTER_IDS.USER_ID, value: "user-9", param: "user_id" },
+      { id: LOG_FILTER_IDS.USER_ID, value: "user-9", param: "user_id", multi: true },
       { id: LOG_FILTER_IDS.SEARCH, value: "any-id", param: "search" },
     ];
 
-    it.each(cases)("sends $id as $param", async ({ id, value, param }) => {
+    it.each(cases)("sends $id as $param", async ({ id, value, param, multi }) => {
       renderFilterHook({ columnFilters: [{ id, value }] });
 
       await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled());
-      expect(lastCallParams()?.params).toMatchObject({ [param]: value });
+      expect(lastCallParams()?.params).toMatchObject({ [param]: multi ? [value] : value });
+    });
+
+    it("preserves every selected value as an array item, including embedded commas", async () => {
+      renderFilterHook({
+        columnFilters: [
+          { id: LOG_FILTER_IDS.TEAM_ID, value: ["team-a", "team,b"] },
+          { id: LOG_FILTER_IDS.USER_ID, value: ["user-a", "user,b"] },
+          { id: LOG_FILTER_IDS.END_USER, value: ["customer-a", "customer,b"] },
+          { id: LOG_FILTER_IDS.STATUS, value: ["success", "failure"] },
+          { id: LOG_FILTER_IDS.CACHE_STATUS, value: ["hit", "miss"] },
+          { id: LOG_FILTER_IDS.MODEL_ID, value: ["model-a", "model,b"] },
+          { id: LOG_FILTER_IDS.PUBLIC_MODEL_OR_SEARCH_TOOL, value: ["public,a", "skill:search"] },
+          { id: LOG_FILTER_IDS.KEY_ALIAS, value: ["alias-a", "alias,b"] },
+          { id: LOG_FILTER_IDS.ERROR_CODE, value: ["429", "custom,code"] },
+        ],
+      });
+
+      await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled());
+      expect(lastCallParams()?.params).toMatchObject({
+        team_id: ["team-a", "team,b"],
+        user_id: ["user-a", "user,b"],
+        end_user: ["customer-a", "customer,b"],
+        status_filter: ["success", "failure"],
+        cache_hit_filter: ["hit", "miss"],
+        model_id: ["model-a", "model,b"],
+        model_group: ["public,a", "skill:search"],
+        key_alias: ["alias-a", "alias,b"],
+        error_code: ["429", "custom,code"],
+      });
     });
 
     it("omits params for filters that are absent, blank, or whitespace-only", async () => {
       renderFilterHook({
         columnFilters: [
           { id: LOG_FILTER_IDS.TEAM_ID, value: "   " },
+          { id: LOG_FILTER_IDS.KEY_ALIAS, value: [] },
+          { id: LOG_FILTER_IDS.STATUS, value: ["", "   "] },
           { id: LOG_FILTER_IDS.KEY_HASH, value: "" },
         ],
       });
@@ -117,6 +148,8 @@ describe("useLogFilterLogic", () => {
       await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled());
       const params = lastCallParams()?.params;
       expect(params?.team_id).toBeUndefined();
+      expect(params?.key_alias).toBeUndefined();
+      expect(params?.status_filter).toBeUndefined();
       expect(params?.api_key).toBeUndefined();
       expect(params?.error_code).toBeUndefined();
     });
@@ -220,7 +253,7 @@ describe("useLogFilterLogic", () => {
       });
 
       await waitFor(() => expect(uiSpendLogsCall).toHaveBeenCalled());
-      expect(lastCallParams()?.params).toMatchObject({ user_id: "someone-else" });
+      expect(lastCallParams()?.params).toMatchObject({ user_id: ["someone-else"] });
     });
   });
 

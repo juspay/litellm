@@ -226,6 +226,43 @@ async def test_error_stats_treats_success_as_success_or_unset(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
+async def test_error_stats_mixed_successes_and_failures_keep_unset_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        status_filter=["success", "failure"],
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert "status = ANY($3::text[]) OR status IS NULL" in sql_query
+    assert params[2:] == [["success", "failure"]]
+
+
+@pytest.mark.asyncio
+async def test_error_stats_rejects_unknown_cache_filters_before_querying(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    with pytest.raises(ProxyException) as error:
+        await _error_stats(
+            log_team_lookup=_lookup_never_called(),
+            cache_hit_filter=["hit", "not-a-cache-state"],
+            start_date="2026-01-01 00:00:00",
+            end_date="2026-01-01 01:00:00",
+            user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+        )
+
+    assert error.value.code == "400"
+    assert error.value.param == "cache_hit_filter"
+    prisma.db.query_raw.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_error_stats_refuses_a_team_the_caller_does_not_administer(monkeypatch: pytest.MonkeyPatch) -> None:
     prisma: Final = SimpleNamespace(
         db=SimpleNamespace(query_raw=AsyncMock(return_value=[]), litellm_teamtable=SimpleNamespace(find_unique=AsyncMock(return_value=None))),
@@ -385,3 +422,34 @@ async def test_every_placeholder_still_has_a_parameter_after_the_error_filters_a
     numbers: Final = _placeholders(sql_query)
     assert numbers == list(range(1, len(numbers) + 1))
     assert len(params) == len(numbers)
+
+
+@pytest.mark.asyncio
+async def test_error_stats_success_keeps_non_admin_scope_bindings_contiguous_without_status_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    async def permitted_teams(auth: UserAPIKeyAuth) -> tuple[str, ...]:
+        assert auth.user_id == "user-a"
+        return ("team-a",)
+
+    await _error_stats(
+        log_team_lookup=permitted_teams,
+        status_filter="success",
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER, user_id="user-a"),
+    )
+
+    sql_query, *params = prisma.db.query_raw.await_args.args
+    assert "status = 'success' OR status IS NULL" in sql_query
+    assert '("user" = $3 OR team_id = ANY($4::text[]))' in sql_query
+    assert sorted(set(_placeholders(sql_query))) == [1, 2, 3, 4]
+    assert params == [
+        datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 1, 1, 1, 0, tzinfo=timezone.utc),
+        "user-a",
+        ("team-a",),
+    ]

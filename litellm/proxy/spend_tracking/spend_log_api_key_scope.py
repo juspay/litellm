@@ -24,6 +24,16 @@ SELECT DISTINCT api_key FROM (
 LIMIT $4
 """
 
+_USERS_API_KEYS_SQL: Final = """
+SELECT DISTINCT api_key FROM (
+    SELECT api_key FROM "LiteLLM_DailyUserSpend"
+    WHERE user_id = ANY($1::text[]) AND date >= $2 AND date <= $3
+    UNION ALL
+    SELECT token AS api_key FROM "LiteLLM_VerificationToken" WHERE user_id = ANY($1::text[])
+) owned
+LIMIT $4
+"""
+
 _TEAM_API_KEYS_SQL: Final = """
 SELECT DISTINCT api_key FROM (
     SELECT api_key FROM "LiteLLM_DailyTeamSpend"
@@ -57,13 +67,32 @@ def _daily_dates_around(start: date, end: date) -> tuple[str, str]:
 
 
 async def spend_log_api_keys_for_user(
-    prisma_client: PrismaClient, user_id: str, start: date, end: date
+    prisma_client: PrismaClient, user_id: str | Sequence[str], start: date, end: date
 ) -> tuple[str, ...] | None:
-    """The api_keys that can carry this user's spend logs in the window, or None when there are too many to help."""
+    """The api_keys that can carry selected users' spend logs in the window, or None when there are too many to help."""
     first, last = _daily_dates_around(start, end)
+    if isinstance(user_id, str) or len(user_id) == 1:
+        selected_user: Final = user_id if isinstance(user_id, str) else user_id[0]
+        return _narrowing_keys(
+            await query_raw_within_statement_timeout(
+                prisma_client,
+                _USER_API_KEYS_SQL,
+                selected_user,
+                first,
+                last,
+                SPEND_LOG_API_KEY_SCOPE_MAX_KEYS + 1,
+                what=_WHAT,
+            )
+        )
     return _narrowing_keys(
         await query_raw_within_statement_timeout(
-            prisma_client, _USER_API_KEYS_SQL, user_id, first, last, SPEND_LOG_API_KEY_SCOPE_MAX_KEYS + 1, what=_WHAT
+            prisma_client,
+            _USERS_API_KEYS_SQL,
+            list(user_id),
+            first,
+            last,
+            SPEND_LOG_API_KEY_SCOPE_MAX_KEYS + 1,
+            what=_WHAT,
         )
     )
 

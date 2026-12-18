@@ -338,6 +338,14 @@ export const getRequestLogsTableColumns = (
     cell: ({ row }) => <TruncatedText value={readMetaString(row.original.metadata, "user_api_key_alias")} />,
   },
   {
+    id: "model_group",
+    accessorKey: "model_group",
+    header: t("aiHub.modelHubColumns.publicModelName"),
+    size: 180,
+    enableSorting: false,
+    cell: ({ row }) => <TruncatedText value={row.original.model_group} />,
+  },
+  {
     id: "model",
     accessorKey: "model",
     header: ({ column }) => (

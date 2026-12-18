@@ -325,3 +325,63 @@ async def test_a_status_filtered_read_binds_the_status_between_the_filters_and_t
         "sess-9",
         "key-a",
     )
+
+
+@pytest.mark.parametrize("status", [pytest.param(" failure ", id="scalar"), pytest.param(["failure"], id="single-list")])
+@pytest.mark.asyncio
+async def test_one_selected_retains_scalar_status_binding(status: str | list[str]) -> None:
+    db: Final = _TableDb(rows=50, sessions=40)
+    await read_session_page(
+        db,
+        where_clause="model = $1",
+        params=("gpt-4o",),
+        status=status,
+        page=1,
+        page_size=3,
+        sort_desc=True,
+        session_cursor=None,
+        cap=100,
+    )
+    ((sql, args),) = db.calls
+    assert _bound(sql, args, r"COALESCE\(status, 'success'\) = \$(\d+)\s*\)") == ("failure",)
+
+
+@pytest.mark.parametrize("status", [pytest.param(["", "  "], id="blank-list"), pytest.param("", id="blank-scalar")])
+@pytest.mark.asyncio
+async def test_blank_statuses_do_not_add_a_filter(status: str | list[str]) -> None:
+    db: Final = _TableDb(rows=50, sessions=40)
+    await read_session_page(
+        db,
+        where_clause="model = $1",
+        params=("gpt-4o",),
+        status=status,
+        page=1,
+        page_size=3,
+        sort_desc=True,
+        session_cursor=None,
+        cap=100,
+    )
+    ((sql, args),) = db.calls
+    assert "COALESCE(status" not in sql
+    assert args == ("gpt-4o",)
+
+
+@pytest.mark.asyncio
+async def test_multiple_statuses_bind_an_array_without_splitting_commas() -> None:
+    db: Final = _TableDb(rows=50, sessions=40)
+    await read_session_page(
+        db,
+        where_clause="model = $1",
+        params=("gpt-4o",),
+        status=[" success ", "failure", "custom,status"],
+        page=1,
+        page_size=3,
+        sort_desc=True,
+        session_cursor=None,
+        cap=100,
+    )
+    ((sql, args),) = db.calls
+    assert _bound(sql, args, r"COALESCE\(status, 'success'\) = ANY\(\$(\d+)::text\[\]\)") == (
+        ["success", "failure", "custom,status"],
+    )
+    assert {int(index) for index in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
