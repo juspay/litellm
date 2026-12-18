@@ -604,7 +604,7 @@ for event in ("egress_alert_processing_failed", "egress_alert_delivery_failed", 
     log_alert_failure(event, "private-identifier")
 """
     result: Final = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-P", "-c", script],
         env={**os.environ, "JSON_LOGS": "true", "LITELLM_LOG": "WARNING"},
         capture_output=True,
         text=True,
