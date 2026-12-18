@@ -360,7 +360,13 @@ async def chat_completion_pass_through_endpoint(
             data, user_api_key_dict, general_settings, proxy_logging_obj.get_proxy_hook("managed_files")
         )
 
-        verbose_proxy_logger.debug("Request received by LiteLLM:\n%s", data)
+        # The body carries provider credentials and prompt content; log structural metadata only.
+        messages: Final = data.get("messages", [])
+        verbose_proxy_logger.debug(
+            "Request received by LiteLLM chat completion pass through: model=%s message_count=%s",
+            data.get("model"),
+            len(cast(list[object], messages)) if isinstance(messages, list) else None,  # cast-ok: runtime list check
+        )
         data["model"] = (
             general_settings.get("completion_model", None)  # server default
             or user_model  # model name passed via cli args

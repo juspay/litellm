@@ -14423,22 +14423,55 @@ def _stub_adapter_proxy(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_chat_completion_pass_through_endpoint_reads_a_body_only_json_can_parse(
+@pytest.mark.parametrize(
+    ("body", "expected_messages", "expected_count"),
+    [
+        (
+            b'{"model": "unknown-model", "stream": false, "user": null, "messages": [{"role": "user", "content": "private-prompt-content"}]}',
+            [{"role": "user", "content": "private-prompt-content"}],
+            1,
+        ),
+        (
+            repr(
+                {
+                    "model": "unknown-model",
+                    "stream": False,
+                    "user": None,
+                    "messages": ({"role": "user", "content": "private-prompt-content"},),
+                }
+            ).encode(),
+            ({"role": "user", "content": "private-prompt-content"},),
+            None,
+        ),
+        (
+            b'{"model": "unknown-model", "stream": false, "user": null}',
+            None,
+            0,
+        ),
+    ],
+    ids=["json", "python_literal", "missing_messages"],
+)
+async def test_chat_completion_pass_through_endpoint_parses_bodies_without_logging_their_content(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    body: bytes,
+    expected_messages: object,
+    expected_count: int | None,
 ):
+    import logging
+
     proxy_logging: Final = _stub_adapter_proxy(monkeypatch)
     request: Final = MagicMock(spec=Request)
-    request.body = AsyncMock(
-        return_value=b'{"model": "unknown-model", "stream": false, "user": null, "messages": [{"role": "user", "content": "hi"}]}'
-    )
+    request.body = AsyncMock(return_value=body)
 
-    with pytest.raises(ProxyException):
-        await chat_completion_pass_through_endpoint(
-            fastapi_response=Response(),
-            request=request,
-            adapter_id="anthropic",
-            user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
-        )
+    with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"):
+        with pytest.raises(ProxyException):
+            await chat_completion_pass_through_endpoint(
+                fastapi_response=Response(),
+                request=request,
+                adapter_id="anthropic",
+                user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+            )
 
     forwarded: Final = proxy_logging.pre_call_hook.call_args.kwargs["data"]
     assert (forwarded["model"], forwarded["stream"], forwarded["user"], forwarded["adapter_id"]) == (
@@ -14447,7 +14480,9 @@ async def test_chat_completion_pass_through_endpoint_reads_a_body_only_json_can_
         None,
         "anthropic",
     )
-    assert forwarded["messages"] == [{"role": "user", "content": "hi"}]
+    assert forwarded.get("messages") == expected_messages
+    assert f"model=unknown-model message_count={expected_count}" in caplog.text
+    assert "private-prompt-content" not in caplog.text
 
 
 _ADAPTER_BODY_WITH_S3_IMAGE: Final = json.dumps(
