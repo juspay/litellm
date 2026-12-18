@@ -234,6 +234,51 @@ def _routed_metadata_fallback(request_data: Mapping[str, object]) -> Mapping[str
     }
 
 
+_UPSTREAM_ATTRIBUTION_FIELDS: Final = ("model_group", "model_info", "requester_ip_address")
+
+
+def _upstream_attribution_fallback(request_data: Mapping[str, object]) -> Mapping[str, object]:
+    """Recover which deployment served the attempt, for a failure row that lost it.
+
+    The successful path reads these off the standard logging payload. A failed attempt never builds
+    one, so the logging object keeps the only record of the deployment that answered. A field is
+    recovered only when the row does not already carry it, so a caller that set it still wins.
+    """
+    logging_obj: Final = request_data.get("litellm_logging_obj")
+    model_call_details: Final = _str_keyed_fields(getattr(logging_obj, "model_call_details", None))
+    if not model_call_details:
+        return {}
+    logged_metadata: Final = _str_keyed_fields(
+        _str_keyed_fields(model_call_details.get("litellm_params")).get("metadata")
+    )
+    existing_metadata: Final = _str_keyed_fields(request_data.get("metadata"))
+    by_field: Final = MappingProxyType(
+        {
+            "model_group": logged_metadata.get("model_group"),
+            "model_info": logged_metadata.get("model_info"),
+            "requester_ip_address": logged_metadata.get("requester_ip_address"),
+        }
+    )
+    return {
+        field: by_field[field]
+        for field in _UPSTREAM_ATTRIBUTION_FIELDS
+        if not existing_metadata.get(field) and _is_attribution_value(by_field[field])
+    }
+
+
+def _is_attribution_value(value: object) -> bool:
+    return (isinstance(value, str) and bool(value)) or (isinstance(value, Mapping) and bool(value))
+
+
+def _upstream_api_base_fallback(existing_params: Mapping[str, object], request_data: Mapping[str, object]) -> object:
+    """Recover the deployment URL that answered the failed attempt, when the row lost it."""
+    logging_obj: Final = request_data.get("litellm_logging_obj")
+    model_call_details: Final = _str_keyed_fields(getattr(logging_obj, "model_call_details", None))
+    logged_params: Final = _str_keyed_fields(model_call_details.get("litellm_params"))
+    candidate: Final = existing_params.get("api_base") or logged_params.get("api_base")
+    return candidate if isinstance(candidate, str) and candidate else existing_params.get("api_base")
+
+
 def _failure_snapshot_with_guardrails_recorded_after_it(
     failure_snapshot: object, recorded_guardrail_information: object
 ) -> Mapping[str, object] | None:
@@ -744,6 +789,7 @@ class _ProxyDBLogger(CustomLogger):
         existing_metadata: Final[dict] = request_data.get("metadata", None) or {}
         existing_metadata.update(
             {
+                **_upstream_attribution_fallback(request_data),
                 **_routed_metadata_fallback(request_fields),
                 **_proxy_stamped_request_fields(request_fields, request_route),
                 **_metadata,
@@ -776,12 +822,17 @@ class _ProxyDBLogger(CustomLogger):
         request_data["litellm_params"]["proxy_server_request"] = (
             request_data.get("proxy_server_request") or existing_litellm_params.get("proxy_server_request") or {}
         )
-        request_data["litellm_params"]["metadata"] = {
-            **existing_metadata,
-            **_redaction_opt_in_lifted_from_litellm_metadata(
-                litellm_metadata, caller_set_headers="headers" in existing_metadata
-            ),
-        }
+        request_data["litellm_params"].update(
+            {
+                "api_base": _upstream_api_base_fallback(existing_litellm_params, request_data),
+                "metadata": {
+                    **existing_metadata,
+                    **_redaction_opt_in_lifted_from_litellm_metadata(
+                        litellm_metadata, caller_set_headers="headers" in existing_metadata
+                    ),
+                },
+            }
+        )
 
         # Preserve model name and custom_llm_provider
         if "model" not in request_data:

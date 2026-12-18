@@ -423,6 +423,88 @@ async def test_async_post_call_failure_hook_logs_the_routed_tags_on_the_failure_
 
 
 @pytest.mark.asyncio
+async def test_async_post_call_failure_hook_logs_the_deployment_that_answered_on_the_failure_row():
+    request_data: Final = {
+        "model": "ws-budget-sock",
+        "input": "Reply with exactly the word two",
+        "proxy_server_request": {"request_id": "test_request_id"},
+        "metadata": {},
+        "litellm_metadata": {},
+        "litellm_logging_obj": SimpleNamespace(
+            model_call_details={
+                "litellm_params": {
+                    "api_base": "https://h200.internal.example/v1",
+                    "metadata": {
+                        "model_group": "prod-gpt4",
+                        "model_info": {"id": "deploy-77"},
+                        "requester_ip_address": "203.0.113.9",
+                    },
+                }
+            }
+        ),
+    }
+
+    spend_writer: Final = create_autospec(DBSpendUpdateWriter, instance=True)
+    await ProxyDBLogger(spend_writer=lambda: spend_writer).async_post_call_failure_hook(
+        request_data=request_data,
+        original_exception=litellm.RateLimitError(message="crossed budget", llm_provider="", model="ws-budget-sock"),
+        user_api_key_dict=UserAPIKeyAuth(api_key="test_api_key"),
+    )
+
+    row: Final = get_logging_payload(
+        kwargs=spend_writer.update_database.call_args.kwargs["kwargs"],
+        response_obj={},
+        start_time=datetime.now(),
+        end_time=datetime.now(),
+    )
+    assert row["api_base"] == "https://h200.internal.example/v1"
+    assert row["model_id"] == "deploy-77"
+    assert row["model_group"] == "prod-gpt4"
+    assert row["requester_ip_address"] == "203.0.113.9"
+
+
+@pytest.mark.asyncio
+async def test_async_post_call_failure_hook_keeps_attribution_the_row_already_carries():
+    request_data: Final = {
+        "model": "ws-budget-sock",
+        "input": "Reply with exactly the word two",
+        "proxy_server_request": {"request_id": "test_request_id"},
+        "metadata": {"requester_ip_address": "198.51.100.4"},
+        "litellm_metadata": {"model_group": "caller-group"},
+        "litellm_logging_obj": SimpleNamespace(
+            model_call_details={
+                "litellm_params": {
+                    "api_base": "https://h200.internal.example/v1",
+                    "metadata": {
+                        "model_group": "prod-gpt4",
+                        "model_info": {"id": "deploy-77"},
+                        "requester_ip_address": "203.0.113.9",
+                    },
+                }
+            }
+        ),
+    }
+
+    spend_writer: Final = create_autospec(DBSpendUpdateWriter, instance=True)
+    await ProxyDBLogger(spend_writer=lambda: spend_writer).async_post_call_failure_hook(
+        request_data=request_data,
+        original_exception=litellm.RateLimitError(message="crossed budget", llm_provider="", model="ws-budget-sock"),
+        user_api_key_dict=UserAPIKeyAuth(api_key="test_api_key"),
+    )
+
+    row: Final = get_logging_payload(
+        kwargs=spend_writer.update_database.call_args.kwargs["kwargs"],
+        response_obj={},
+        start_time=datetime.now(),
+        end_time=datetime.now(),
+    )
+    assert row["requester_ip_address"] == "198.51.100.4"
+    assert row["model_group"] == "caller-group"
+    assert row["api_base"] == "https://h200.internal.example/v1"
+    assert row["model_id"] == "deploy-77"
+
+
+@pytest.mark.asyncio
 async def test_async_post_call_failure_hook_does_not_clobber_guardrail_info_in_metadata():
     logger = ProxyDBLogger()
     metadata_bucket_info = [{"guardrail_name": "from-metadata-bucket"}]
