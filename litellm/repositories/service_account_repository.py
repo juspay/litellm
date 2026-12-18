@@ -76,6 +76,18 @@ class ServiceAccountRepository(PrismaTableRepository[object]):
         rows: Final = await self.table.find_many(where={**_STATE_FLAGS[state], **owner_filter})
         return tuple(ServiceAccount.model_validate(row) for row in rows)
 
+    async def file_creation_request(self, account: ServiceAccount) -> None:
+        """Record `account` as a creation request, pending until approved."""
+        fields: Final = {
+            **account.model_dump(exclude={"user_id", "created_at", "is_active", "is_key_rotation_requested"}),
+            "owner_ids": list(account.owner_ids),
+            "requested_models": list(account.requested_models),
+        }
+        await self.table.upsert(
+            where={"user_id": account.user_id},
+            data={"create": {"user_id": account.user_id, **fields}, "update": fields},
+        )
+
     async def move_to(self, user_id: str, state: ServiceAccountState) -> None:
         await self.table.update(where={"user_id": user_id}, data=_STATE_FLAGS[state])
 

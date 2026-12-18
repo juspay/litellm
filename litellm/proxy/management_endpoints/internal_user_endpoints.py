@@ -89,6 +89,10 @@ from litellm.proxy.management_endpoints.key_management_endpoints import (  # noq
     raise_on_logging_credential_change,
     validated_customer_key_metadata,
 )
+from litellm.proxy.management_endpoints.service_account_endpoints import (
+    file_service_account_request,
+    service_account_request,
+)
 from litellm.proxy.management_helpers.audit_logs import with_audit_actor
 from litellm.proxy.management_helpers.budget_limits_usage import build_budget_limits_usage
 from litellm.proxy.management_helpers.bulk_user_deletion import delete_users_from_current_teams
@@ -141,6 +145,7 @@ from litellm.types.proxy.management_endpoints.internal_user_endpoints import (
 from litellm.types.proxy.management_endpoints.scim_v2 import (
     SCIM_DIRECTORY_METADATA_KEYS,
 )
+from litellm.types.proxy.management_endpoints.user_requests import SERVICE_ACCOUNT_REQUEST_FIELDS
 from litellm.types.utils import BudgetConfig
 
 if TYPE_CHECKING:
@@ -705,8 +710,9 @@ async def new_user(
             data=data,
             user_api_key_dict=user_api_key_dict,
         )
+        requested_service_account: Final = service_account_request(data, user_api_key_dict)
 
-        data_json = data.json()
+        data_json = data.json(exclude=SERVICE_ACCOUNT_REQUEST_FIELDS)
         data_json = _update_internal_new_user_params(data_json, data)
         _validate_new_user_rollover(data_json, data.rollover_max_budget)
         # Persist the requested grants as their own row and link it, mirroring key/team creation.
@@ -770,6 +776,8 @@ async def new_user(
                 prisma_client=prisma_client,
                 user_api_key_dict=user_api_key_dict,
             )
+
+        await file_service_account_request(prisma_client, requested_service_account, user_id)
 
         special_keys: Final = ["token", "token_id"]
         response_dict: Final = {}

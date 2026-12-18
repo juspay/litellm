@@ -49,6 +49,20 @@ class NewUserRequest(GenerateRequestBase):
     sso_user_id: str | None = None
     organizations: list[str] | None = None
     password: str | None = None
+    # A service-account creation request. With is_service_account set, the new user is filed as a pending
+    # service account (see /service-account/approve); these fields live on LiteLLM_ServiceAccountTable, never on
+    # the user or a key.
+    is_service_account: bool | None = None
+    owner_ids: tuple[str, ...] | None = Field(default=None, description="The service account's owners, at least 2")
+    name: str | None = Field(default=None, description="The service account's name, which its key alias derives from")
+    requested_models: tuple[str, ...] | None = None
+    use_case: str | None = None
+    requested_rpm_limit: int | None = Field(default=None, ge=0, description="Defaults to 150")
+    requested_parallel_requests_limit: int | None = Field(default=None, ge=0, description="Defaults to 10")
+    public_key: str | None = Field(
+        default=None, description="The requester's ASCII-armored OpenPGP public key the issued key is encrypted to"
+    )
+    requester: str | None = Field(default=None, description="The user_id filing the request; defaults to the caller")
 
     @field_validator("password")
     @classmethod
@@ -59,6 +73,21 @@ class NewUserRequest(GenerateRequestBase):
                 "invitation link (POST /invitation/new)."
             )
         return value
+
+
+SERVICE_ACCOUNT_REQUEST_FIELDS: Final = frozenset(
+    {
+        "is_service_account",
+        "owner_ids",
+        "name",
+        "requested_models",
+        "use_case",
+        "requested_rpm_limit",
+        "requested_parallel_requests_limit",
+        "public_key",
+        "requester",
+    }
+)
 
 
 class UpdateUserRequestNoUserIDorEmail(GenerateRequestBase):  # shared with BulkUpdateUserRequest

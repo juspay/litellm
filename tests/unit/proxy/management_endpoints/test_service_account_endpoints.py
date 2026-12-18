@@ -12,8 +12,6 @@ import pytest
 import respx
 from fastapi import FastAPI, HTTPException
 
-import litellm
-from litellm.caching.caching import DualCache
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
@@ -25,17 +23,22 @@ from litellm.proxy.management_endpoints.service_account_endpoints import (
     service_account_key_alias,
     validate_openpgp_public_key,
 )
-from litellm.proxy.utils import ProxyLogging
 from litellm.redis.stores.auth_cache import AuthObject
-from litellm.types.integrations.slack_alerting import AlertType
-from tests.unit.integrations.SlackAlerting.fake_slack import FakeSlack, install_fake_slack
+from tests.unit.integrations.SlackAlerting.fake_slack import FakeSlack
 from tests.unit.proxy._service_account_db import FakePrismaClient
+from tests.unit.proxy.management_endpoints.conftest import (
+    SERVICE_ACCOUNT_WEBHOOK as _WEBHOOK,
+)
+from tests.unit.proxy.management_endpoints.conftest import (
+    SLACK_OWNER_A as _OWNER_A,
+)
+from tests.unit.proxy.management_endpoints.conftest import (
+    SLACK_OWNER_B as _OWNER_B,
+)
+from tests.unit.proxy.management_endpoints.conftest import (
+    SLACK_REQUESTER as _REQUESTER,
+)
 from tests.unit.proxy.management_endpoints.openpgp_keys import OpenPgpKeyPair, new_key_pair
-
-_WEBHOOK: Final = "https://hooks.slack.example/services/service-accounts"
-_REQUESTER: Final = "requester@example.com"
-_OWNER_A: Final = "owner-a@example.com"
-_OWNER_B: Final = "owner-b@example.com"
 
 
 @dataclass
@@ -109,36 +112,6 @@ def roster(monkeypatch: pytest.MonkeyPatch) -> TeamRoster:
     recorder: Final = TeamRoster()
     monkeypatch.setattr(internal_user_endpoints, "_add_user_to_team", recorder)
     return recorder
-
-
-@pytest.fixture
-def slack_users() -> Mapping[str, str]:
-    """Who is on Slack, by email; parametrize to override."""
-    return {_REQUESTER: "UR", _OWNER_A: "UA", _OWNER_B: "UB"}
-
-
-@pytest.fixture
-def slack_refusals() -> frozenset[str]:
-    """The Slack Web API methods the fake workspace answers with ok=false; parametrize to override."""
-    return frozenset()
-
-
-@pytest.fixture
-async def slack(
-    respx_mock: respx.MockRouter,
-    monkeypatch: pytest.MonkeyPatch,
-    slack_users: Mapping[str, str],
-    slack_refusals: frozenset[str],
-) -> FakeSlack:
-    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
-    monkeypatch.setenv("SLACK_WEBHOOK_URL", _WEBHOOK)
-    proxy_logging: Final = ProxyLogging(user_api_key_cache=DualCache())
-    proxy_logging.update_values(
-        alerting=["slack"], alerting_threshold=300, redis_cache=None, alert_types=[AlertType.service_account_request]
-    )
-    monkeypatch.setattr(proxy_server, "proxy_logging_obj", proxy_logging)
-    return install_fake_slack(respx_mock, users=slack_users, failing_methods=slack_refusals)
 
 
 @pytest.fixture

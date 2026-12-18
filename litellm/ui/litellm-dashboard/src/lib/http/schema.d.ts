@@ -31545,6 +31545,8 @@ export interface components {
             duration?: string | null;
             /** Guardrails */
             guardrails?: string[] | null;
+            /** Is Service Account */
+            is_service_account?: boolean | null;
             /** Key Alias */
             key_alias?: string | null;
             /** Max Budget */
@@ -31582,9 +31584,19 @@ export interface components {
              * @default []
              */
             models: unknown[] | null;
+            /**
+             * Name
+             * @description The service account's name, which its key alias derives from
+             */
+            name?: string | null;
             object_permission?: components["schemas"]["LiteLLM_ObjectPermissionBase"] | null;
             /** Organizations */
             organizations?: string[] | null;
+            /**
+             * Owner Ids
+             * @description The service account's owners, at least 2
+             */
+            owner_ids?: string[] | null;
             /** Password */
             password?: string | null;
             /**
@@ -31598,6 +31610,28 @@ export interface components {
             policies?: string[] | null;
             /** Prompts */
             prompts?: string[] | null;
+            /**
+             * Public Key
+             * @description The requester's ASCII-armored OpenPGP public key the issued key is encrypted to
+             */
+            public_key?: string | null;
+            /** Requested Models */
+            requested_models?: string[] | null;
+            /**
+             * Requested Parallel Requests Limit
+             * @description Defaults to 10
+             */
+            requested_parallel_requests_limit?: number | null;
+            /**
+             * Requested Rpm Limit
+             * @description Defaults to 150
+             */
+            requested_rpm_limit?: number | null;
+            /**
+             * Requester
+             * @description The user_id filing the request; defaults to the caller
+             */
+            requester?: string | null;
             /** Rollover Max Budget */
             rollover_max_budget?: number | null;
             /** Rpm Limit */
@@ -31621,6 +31655,8 @@ export interface components {
             teams?: string[] | components["schemas"]["NewUserRequestTeam"][] | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
+            /** Use Case */
+            use_case?: string | null;
             /** User Alias */
             user_alias?: string | null;
             /** User Email */
@@ -44195,6 +44231,8 @@ export interface components {
             duration?: string | null;
             /** Guardrails */
             guardrails?: string[] | null;
+            /** Is Service Account */
+            is_service_account?: boolean | null;
             /** Key Alias */
             key_alias?: string | null;
             /** Max Budget */
@@ -44232,9 +44270,19 @@ export interface components {
              * @default []
              */
             models: unknown[] | null;
+            /**
+             * Name
+             * @description The service account's name, which its key alias derives from
+             */
+            name?: string | null;
             object_permission?: components["schemas"]["LiteLLM_ObjectPermissionBase"] | null;
             /** Organizations */
             organizations?: string[] | null;
+            /**
+             * Owner Ids
+             * @description The service account's owners, at least 2
+             */
+            owner_ids?: string[] | null;
             /** Password */
             password?: string | null;
             /**
@@ -44248,6 +44296,28 @@ export interface components {
             policies?: string[] | null;
             /** Prompts */
             prompts?: string[] | null;
+            /**
+             * Public Key
+             * @description The requester's ASCII-armored OpenPGP public key the issued key is encrypted to
+             */
+            public_key?: string | null;
+            /** Requested Models */
+            requested_models?: string[] | null;
+            /**
+             * Requested Parallel Requests Limit
+             * @description Defaults to 10
+             */
+            requested_parallel_requests_limit?: number | null;
+            /**
+             * Requested Rpm Limit
+             * @description Defaults to 150
+             */
+            requested_rpm_limit?: number | null;
+            /**
+             * Requester
+             * @description The user_id filing the request; defaults to the caller
+             */
+            requester?: string | null;
             /** Rollover Max Budget */
             rollover_max_budget?: number | null;
             /** Rpm Limit */
@@ -44271,6 +44341,8 @@ export interface components {
             teams?: string[] | components["schemas"]["NewUserRequestTeam"][] | null;
             /** Tpm Limit */
             tpm_limit?: number | null;
+            /** Use Case */
+            use_case?: string | null;
             /** User Alias */
             user_alias?: string | null;
             /** User Email */

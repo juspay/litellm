@@ -42,12 +42,15 @@ from litellm.proxy.management_endpoints.internal_user_endpoints import (
     new_user,
     ui_view_users,
 )
+from litellm.proxy.management_endpoints.service_account_endpoints import SERVICE_ACCOUNT_NOTICE_TASK
 from litellm.proxy.proxy_server import app
 from litellm.proxy.utils import PrismaClient
 from litellm.redis.stores.auth_cache import AuthObject
 from litellm.types.proxy.auth.auth_checks import UserNotFoundError
 from litellm.types.proxy.common_proxy_errors import CommonProxyErrors
 from litellm.types.proxy.management_endpoints.internal_user_endpoints import InsensitiveContains
+from tests.unit.integrations.SlackAlerting.fake_slack import FakeSlack
+from tests.unit.proxy._service_account_db import FakePrismaClient
 from tests.unit.proxy.auth._user_table import UserTable, prisma_over, user_row
 from tests.unit.proxy.management_endpoints.jwt_key_mapping_doubles import (
     CascadingJWTMappingTable,
@@ -6379,3 +6382,145 @@ def test_the_delete_allowlist_drops_blank_entries(
         monkeypatch.setenv("USER_DELETE_ALLOWED_USER_IDS", raw)
 
     assert user_delete_allowlist() == expected
+
+
+_ARMORED_PUBLIC_KEY: Final = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBGd\n-----END PGP PUBLIC KEY BLOCK-----"
+
+
+@pytest.fixture
+def user_tables(mocker: MockerFixture) -> FakePrismaClient:
+    """The user and service-account tables behind a real PrismaClient, which /user/new writes through."""
+    tables: Final = FakePrismaClient()
+    for user_id, email in (("requester", "requester@example.com"), ("owner-a", "owner-a@example.com")):
+        tables.users.add(user_id=user_id, user_email=email)
+    tables.users.add(user_id="owner-b", user_email="owner-b@example.com")
+    mocker.patch("prisma.Prisma", return_value=tables.db)
+    database: Final = PrismaClient(
+        database_url="postgresql://unused:unused@localhost/unused", proxy_logging_obj=proxy_server.proxy_logging_obj
+    )
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", database)
+    return tables
+
+
+async def _service_account_notices_sent() -> None:
+    notices: Final = [task for task in asyncio.all_tasks() if task.get_name() == SERVICE_ACCOUNT_NOTICE_TASK]
+    _ = await asyncio.gather(*notices)
+
+
+async def _new_service_account_user(**request: object) -> NewUserResponse:  # kwargs-ok: the /user/new body under test
+    return await new_user(
+        data=NewUserRequest.model_validate({"user_id": "sa-1", "auto_create_key": False, **request}),
+        user_api_key_dict=UserAPIKeyAuth(user_id="grid-admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+
+@pytest.mark.asyncio
+async def test_new_user_files_a_pending_service_account_request_and_tells_the_owners(
+    user_tables: FakePrismaClient, slack: FakeSlack
+) -> None:
+    response: Final = await _new_service_account_user(
+        is_service_account=True,
+        owner_ids=["owner-a", "owner-b"],
+        name="Batch Runner",
+        requested_models=["gpt-4o"],
+        use_case="nightly batch",
+        public_key=f"\n{_ARMORED_PUBLIC_KEY}\n",
+        requester="requester",
+    )
+    await _service_account_notices_sent()
+
+    assert response.user_id == "sa-1"
+    assert user_tables.users.get("sa-1") is not None
+    account: Final = user_tables.accounts.get("sa-1")
+    assert account is not None
+    assert account.model_dump() == {
+        **account.model_dump(),
+        "owner_ids": ["owner-a", "owner-b"],
+        "name": "Batch Runner",
+        "requested_models": ["gpt-4o"],
+        "use_case": "nightly batch",
+        "requested_rpm_limit": 150,
+        "requested_parallel_requests_limit": 10,
+        "public_key": _ARMORED_PUBLIC_KEY,
+        "requester": "requester",
+        "is_active": False,
+        "is_key_rotation_requested": False,
+    }
+    assert sorted(channel for channel, _ in slack.texts) == ["D-UA", "D-UB", "D-UR"]
+    assert all(text.startswith("`Service Account creation requested`") for _, text in slack.texts)
+
+
+@pytest.mark.asyncio
+async def test_new_user_keeps_the_requested_limits_and_defaults_the_requester_to_the_caller(
+    user_tables: FakePrismaClient, slack: FakeSlack
+) -> None:
+    await _new_service_account_user(
+        is_service_account=True,
+        owner_ids=["owner-a", "owner-b"],
+        requested_rpm_limit=0,
+        requested_parallel_requests_limit=3,
+        public_key=_ARMORED_PUBLIC_KEY,
+    )
+    await _service_account_notices_sent()
+
+    account: Final = user_tables.accounts.get("sa-1")
+    assert account is not None
+    assert (account.requested_rpm_limit, account.requested_parallel_requests_limit, account.requester) == (
+        0,
+        3,
+        "grid-admin",
+    )
+
+
+@pytest.mark.parametrize(
+    ("request_fields", "detail"),
+    [
+        ({"owner_ids": ["owner-a"], "public_key": _ARMORED_PUBLIC_KEY}, "at least 2 user IDs"),
+        ({"public_key": _ARMORED_PUBLIC_KEY}, "at least 2 user IDs"),
+        ({"owner_ids": ["owner-a", "owner-b"]}, "A GPG public key is required"),
+        ({"owner_ids": ["owner-a", "owner-b"], "public_key": "ssh-ed25519 AAAA"}, "ASCII-armored OpenPGP"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_service_account_request_that_cannot_be_filed_creates_no_user(
+    user_tables: FakePrismaClient, request_fields: Mapping[str, object], detail: str
+) -> None:
+    with pytest.raises(ProxyException) as refused:
+        await _new_service_account_user(is_service_account=True, **request_fields)
+
+    assert str(refused.value.code) == "400"
+    assert detail in str(refused.value.message)
+    assert user_tables.users.get("sa-1") is None
+    assert user_tables.accounts.rows == []
+
+
+@pytest.mark.asyncio
+async def test_new_user_without_is_service_account_ignores_service_account_fields(
+    user_tables: FakePrismaClient,
+) -> None:
+    response: Final = await _new_service_account_user(owner_ids=["owner-a"], name="not a service account")
+
+    assert response.user_id == "sa-1"
+    assert user_tables.accounts.rows == []
+    created: Final = user_tables.users.get("sa-1")
+    assert created is not None
+    assert not hasattr(created, "owner_ids")
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_request_is_filed_under_the_user_id_new_user_generates(
+    user_tables: FakePrismaClient, slack: FakeSlack
+) -> None:
+    response: Final = await new_user(
+        data=NewUserRequest(
+            is_service_account=True,
+            owner_ids=("owner-a", "owner-b"),
+            public_key=_ARMORED_PUBLIC_KEY,
+            auto_create_key=False,
+        ),
+        user_api_key_dict=UserAPIKeyAuth(user_id="grid-admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+    await _service_account_notices_sent()
+
+    assert response.user_id
+    assert [account.user_id for account in user_tables.accounts.rows] == [response.user_id]

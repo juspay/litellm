@@ -19,6 +19,7 @@ when a Slack bot token is configured, and otherwise posts to the opt-in
 ``service_account_request`` alert channel.
 """
 
+import asyncio
 import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,7 @@ from litellm.repositories.service_account_repository import (
 from litellm.repositories.user_repository import UserRepository
 from litellm.repositories.verification_token_repository import VerificationTokenRepository
 from litellm.types.integrations.slack_alerting import AlertType
+from litellm.types.proxy.management_endpoints.user_requests import NewUserRequest
 from litellm.types.proxy.service_accounts import (
     MINIMUM_SERVICE_ACCOUNT_OWNERS,
     ApproveServiceAccountRequest,
@@ -64,6 +66,9 @@ if TYPE_CHECKING:
 router: Final = APIRouter()
 
 SERVICE_ACCOUNT_EMAIL_DOMAIN: Final = "juspay.in"
+DEFAULT_SERVICE_ACCOUNT_RPM_LIMIT: Final = 150
+DEFAULT_SERVICE_ACCOUNT_PARALLEL_REQUESTS_LIMIT: Final = 10
+SERVICE_ACCOUNT_NOTICE_TASK: Final = "service-account-notice"
 _SERVICE_ACCOUNT_ALLOWED_ROUTES: Final = ("llm_api_routes",)
 _YEARS: Final = re.compile(r"(\d+)y")
 _DAYS_PER_YEAR: Final = 365
@@ -166,6 +171,51 @@ def encrypt_to_public_key(plaintext: str, public_key: str) -> str:
                 "re-export a valid public key."
             ),
         ) from error
+
+
+def service_account_request(data: NewUserRequest, caller: UserAPIKeyAuth) -> ServiceAccount | None:
+    """The service account a /user/new request asks for, or None when it asks for none. Checked before the user
+    is created, so a request that cannot be filed leaves no user behind."""
+    if not data.is_service_account:
+        return None
+    owner_ids: Final = data.owner_ids or ()
+    if len(owner_ids) < MINIMUM_SERVICE_ACCOUNT_OWNERS:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail=f"is_service_account requires owner_ids with at least {MINIMUM_SERVICE_ACCOUNT_OWNERS} user IDs",
+        )
+    return ServiceAccount(
+        user_id=data.user_id or "",
+        owner_ids=owner_ids,
+        name=data.name,
+        requested_models=data.requested_models or (),
+        use_case=data.use_case,
+        requested_rpm_limit=(
+            DEFAULT_SERVICE_ACCOUNT_RPM_LIMIT if data.requested_rpm_limit is None else data.requested_rpm_limit
+        ),
+        requested_parallel_requests_limit=(
+            DEFAULT_SERVICE_ACCOUNT_PARALLEL_REQUESTS_LIMIT
+            if data.requested_parallel_requests_limit is None
+            else data.requested_parallel_requests_limit
+        ),
+        public_key=validate_openpgp_public_key(data.public_key),
+        requester=data.requester or caller.user_id,
+    )
+
+
+async def file_service_account_request(
+    prisma_client: "PrismaClient", requested: ServiceAccount | None, user_id: str | None
+) -> None:
+    """Record the creation request /user/new carried for the user it just created, `user_id`, then tell the
+    requester and the owners. Nothing to do when it carried none."""
+    if requested is None or user_id is None:
+        return
+    account: Final = requested.model_copy(update={"user_id": user_id})
+    await ServiceAccountRepository(prisma_client).file_creation_request(account)
+    _ = asyncio.create_task(
+        notify_service_account_event(prisma_client, account, "creation requested", account.requester),
+        name=SERVICE_ACCOUNT_NOTICE_TASK,
+    )
 
 
 def _database() -> "PrismaClient":
