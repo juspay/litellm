@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Final, Protocol, runtime_checkable
 
+import anyio.to_thread
 from typing_extensions import NotRequired, ReadOnly, TypedDict
 
 import litellm
@@ -26,6 +27,7 @@ from litellm.integrations.gcs_bucket.log_encryption import (
     encrypted_object_name,
     try_load_encryption_config_from_env,
 )
+from litellm.integrations.gcs_bucket.redaction import redact_payload
 from litellm.litellm_core_utils.attribute_shapes import has_attributes
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, attribute_or_none, length_of
 
@@ -399,6 +401,11 @@ def error_payload(
     }
 
 
+def redacted_body(payload: Mapping[str, object]) -> str:
+    """Serialize the payload for upload, redacting its strings first when redaction is on."""
+    return json.dumps(redact_payload(payload), default=str)
+
+
 class ProductionGCSLogger(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
@@ -437,8 +444,9 @@ class ProductionGCSLogger(CustomLogger):
             correlation_id=f"{user_part}_{payload.get('correlation_id') or uuid.uuid4()}",
             now=now,
         )
-        body: Final = json.dumps(payload, default=str)
-        return object_name, self._encrypted_if_configured(body, payload, object_name, log_type, now)
+        body: Final = redacted_body(payload)
+        encrypted: Final = self._encrypted_if_configured(body, payload, object_name, log_type, now)
+        return (encrypted_object_name(object_name) if self.encryption_config is not None else object_name), encrypted
 
     def _encrypted_if_configured(
         self, body: str, payload: Mapping[str, object], object_name: str, log_type: str, now: datetime
@@ -454,11 +462,10 @@ class ProductionGCSLogger(CustomLogger):
         )
 
     async def _upload(self, payload: Mapping[str, object], bucket_name: str, log_type: str, now: datetime) -> None:
-        target: Final = self._upload_target(payload, log_type, now)
+        target: Final = await anyio.to_thread.run_sync(self._upload_target, payload, log_type, now)
         if target is None:
             return
-        object_name, body = target
-        upload_name: Final = encrypted_object_name(object_name) if self.encryption_config is not None else object_name
+        upload_name, body = target
         headers: Final = await self.gcs_base.construct_request_headers(
             service_account_json=self.service_account_path,
             vertex_instance=None,

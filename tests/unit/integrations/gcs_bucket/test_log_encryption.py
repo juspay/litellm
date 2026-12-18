@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import importlib
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from litellm.integrations.gcs_bucket import gcs_logger, log_encryption
+from litellm.integrations.gcs_bucket import gcs_logger, log_encryption, redaction
 from litellm.integrations.gcs_bucket.log_encryption import (
     GCS_LOG_ENCRYPTION_KMS_KEY,
     GCS_LOG_ENCRYPTION_KMS_KEY_RESOURCE,
@@ -491,3 +492,21 @@ class TestLoggerWiring:
         assert SECRET not in str(call["logging_payload"])
         envelope: Final = json.loads(str(call["logging_payload"]))
         assert envelope["metadata"]["log_type"] == "failure"
+
+    def test_an_encrypted_upload_carries_the_redacted_log_not_the_raw_one(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, private_key: rsa.RSAPrivateKey
+    ) -> None:
+        monkeypatch.setenv("GCS_REDACT_PII", "true")
+        importlib.reload(redaction)
+        _clear_encryption_env(monkeypatch)
+        _configure(monkeypatch, tmp_path, private_key)
+        instance: Final = _logger(monkeypatch)
+
+        call: Final = _upload(instance, _success_kwargs("jane.doe@example.com"))
+
+        envelope: Final = json.loads(str(call["logging_payload"]))
+        decrypted: Final = _decrypt_envelope(envelope, private_key).decode()
+        assert "jane.doe@example.com" not in decrypted
+        assert "[REDACTED_PII]" in decrypted
+        monkeypatch.delenv("GCS_REDACT_PII")
+        importlib.reload(redaction)
