@@ -172,6 +172,10 @@ class ConfigOverridesRepository(PrismaTableRepository["prisma_models.LiteLLM_Con
     table_name = "litellm_configoverrides"
 
 
+class BenchRunRepository(PrismaTableRepository["prisma_models.LiteLLM_BenchRun"]):
+    table_name = "litellm_benchrun"
+
+
 class MCPToolsetRepository(PrismaTableRepository["prisma_models.LiteLLM_MCPToolsetTable"]):
     table_name = "litellm_mcptoolsettable"
 
