@@ -384,3 +384,18 @@ async def test_get_data_all_users_pages_the_raw_user_query(prisma_client: Prisma
 
     assert result == rows
     assert prisma_client.db.query_raw.await_args.args[1:] == (10, 20)
+
+
+@pytest.mark.asyncio
+async def test_check_view_exists_sends_the_schema_name_as_a_parameter(
+    prisma_client: PrismaClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema: Final = "tenant' OR '1'='1"
+    monkeypatch.setenv("DATABASE_SCHEMA", schema)
+    prisma_client.db.query_raw = AsyncMock(return_value=[{"view_count": 8, "view_names": []}])
+
+    await prisma_client.check_view_exists()
+
+    query, *parameters = prisma_client.db.query_raw.await_args.args
+    assert schema not in query
+    assert parameters == [schema]
