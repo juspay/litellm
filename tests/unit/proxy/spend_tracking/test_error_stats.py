@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Final
@@ -31,6 +32,8 @@ _UNSET_FILTERS: Final = {
     "model_id": None,
     "model_group": None,
     "key_alias": None,
+    "error_code": None,
+    "error_message": None,
 }
 
 
@@ -290,3 +293,95 @@ async def test_error_stats_counts_no_rows_when_a_non_admin_may_read_nothing(monk
     sql_query, *params = prisma.db.query_raw.await_args.args
     assert "FALSE" in sql_query
     assert len(params) == 2
+
+
+def _placeholders(sql: str) -> list[int]:
+    return [int(found) for found in re.findall(r"\$(\d+)", sql)]
+
+
+@pytest.mark.asyncio
+async def test_an_error_code_filter_narrows_the_counts_to_that_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+        error_code="429",
+    )
+
+    sql_query: Final = prisma.db.query_raw.await_args.args[0]
+    params: Final = prisma.db.query_raw.await_args.args[1:]
+    assert "(metadata::jsonb)->'error_information'->>'error_code' = $" in sql_query
+    assert "429" in params
+
+
+@pytest.mark.asyncio
+async def test_an_error_message_filter_matches_on_a_substring(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+        error_message="rate limit",
+    )
+
+    sql_query: Final = prisma.db.query_raw.await_args.args[0]
+    params: Final = prisma.db.query_raw.await_args.args[1:]
+    assert "(metadata::jsonb)->'error_information'->>'error_message' LIKE $" in sql_query
+    assert "%rate limit%" in params
+
+
+@pytest.mark.asyncio
+async def test_no_error_filter_leaves_the_counts_unfiltered(monkeypatch: pytest.MonkeyPatch) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+    sql_query: Final = prisma.db.query_raw.await_args.args[0]
+    assert "'error_code' = $" not in sql_query
+    assert "'error_message' LIKE $" not in sql_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filters",
+    (
+        {"error_code": "429"},
+        {"error_message": "rate limit"},
+        {"error_code": "429", "error_message": "rate limit"},
+        {"error_code": "429", "error_message": "rate limit", "key_alias": "alpha", "user_id": "u-1"},
+        {"error_message": "rate limit", "status_filter": "failure", "model_group": "gpt-4"},
+    ),
+    ids=("code", "message", "both", "both-with-other-filters", "message-with-status-and-model"),
+)
+async def test_every_placeholder_still_has_a_parameter_after_the_error_filters_are_added(
+    monkeypatch: pytest.MonkeyPatch, filters: dict[str, object]
+) -> None:
+    prisma: Final = _prisma_returning([])
+    monkeypatch.setattr(proxy_server, "prisma_client", prisma)
+
+    await _error_stats(
+        log_team_lookup=_lookup_never_called(),
+        start_date="2026-01-01 00:00:00",
+        end_date="2026-01-01 01:00:00",
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+        **filters,
+    )
+
+    sql_query: Final = prisma.db.query_raw.await_args.args[0]
+    params: Final = prisma.db.query_raw.await_args.args[1:]
+    numbers: Final = _placeholders(sql_query)
+    assert numbers == list(range(1, len(numbers) + 1))
+    assert len(params) == len(numbers)

@@ -2630,6 +2630,8 @@ async def ui_view_error_stats(
     model_id: str | None = fastapi.Query(default=None, description="Filter by model ID (litellm model deployment id)"),
     model_group: str | None = fastapi.Query(default=None, description="Filter by public model name"),
     key_alias: str | None = fastapi.Query(default=None, description="Filter by key alias"),
+    error_code: str | None = fastapi.Query(default=None, description="Filter by error code"),
+    error_message: str | None = fastapi.Query(default=None, description="Filter by error message (partial match)"),
 ) -> ErrorStats:
     """
     Error counts grouped by error class over time, for the failure logs view.
@@ -2669,6 +2671,8 @@ async def ui_view_error_stats(
             model_id=model_id,
             model_group=model_group,
             key_alias=key_alias,
+            error_code=error_code,
+            error_message=error_message,
         )
         label, seconds = _error_stats_bucket(int((window.end - window.start).total_seconds() // 3600))
         rows: Final = _ERROR_STATS_ROWS.validate_python(
@@ -2765,6 +2769,8 @@ def _error_stats_sql_condition(
     model_id: str | None,
     model_group: str | None,
     key_alias: str | None,
+    error_code: str | None,
+    error_message: str | None,
 ) -> _ErrorStatsCondition:
     """The WHERE conditions after the error-class predicate, each with its own placeholder.
 
@@ -2801,7 +2807,25 @@ def _error_stats_sql_condition(
         if key_alias is not None
         else ()
     )
-    predicates: Final = equality_predicates + status_equality + alias_equality
+    after_alias: Final = 3 + len(equality_predicates) + len(status_equality) + len(alias_equality)
+    code_equality: Final = (
+        (
+            f"(metadata::jsonb)->'error_information'->>'error_code' = ${after_alias}",
+            error_code,
+        ),
+    ) if error_code is not None else ()
+    message_equality: Final = (
+        (
+            (
+                f"(metadata::jsonb)->'error_information'->>'error_message' LIKE ${after_alias + len(code_equality)}",
+                f"%{error_message}%",
+            ),
+        )
+        if error_message is not None
+        else ()
+    )
+    error_predicates: Final = code_equality + message_equality
+    predicates: Final = equality_predicates + status_equality + alias_equality + error_predicates
     scoped_sql, scoped_params = read_scope_sql(scope, next_param=3 + len(predicates))
     scoped_clause: Final = "" if scoped_sql == "" else f" AND ({scoped_sql})"
     success_clause: Final = " AND (status = 'success' OR status IS NULL)" if status_filter == "success" else ""
