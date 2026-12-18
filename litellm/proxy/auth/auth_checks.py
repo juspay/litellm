@@ -10,6 +10,7 @@ Run checks for:
 """
 
 import asyncio
+import hashlib
 import math
 import os
 import re
@@ -4417,10 +4418,10 @@ class ExperimentalUIJWTToken:
             return None
         try:
             return UserAPIKeyAuth.model_validate(json.loads(decrypted_token))
-        except Exception as e:
-            undecodable: Final = Exception(
-                f"Invalid hash key. Hash key={hashed_token}. Decrypted token={decrypted_token}. Error: {e}"
-            )
+        except Exception:
+            fingerprint: Final = hashlib.sha256(hashed_token.encode("utf-8", "ignore")).hexdigest()[:12]
+            verbose_proxy_logger.debug("Invalid UI hash key for token fingerprint=%s", fingerprint)
+            undecodable: Final = Exception(f"Invalid hash key. fingerprint={fingerprint}")
             mark_authentication_failure(undecodable)
             raise undecodable
 

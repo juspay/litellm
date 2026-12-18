@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import os
 from typing import Final, cast
 
@@ -190,9 +191,10 @@ class Oauth2Handler:
             data = _TOKEN_INFO_RESPONSE.validate_python(response.json())
 
             verbose_proxy_logger.debug(
-                "Oauth2 token validation for token=%s, response from endpoint=%s",
-                token,
-                data,
+                "Oauth2 token validation for token fingerprint=%s, active=%s, response keys=%s",
+                hashlib.sha256(token.encode("utf-8", "ignore")).hexdigest()[:12],
+                data.get("active"),
+                sorted(data.keys()),
             )
 
             # For introspection endpoints, check if token is active

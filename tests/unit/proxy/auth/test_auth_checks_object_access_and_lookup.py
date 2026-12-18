@@ -410,6 +410,32 @@ def test_get_key_object_from_ui_hash_key_valid(valid_sso_user_defined_values, mo
     assert key_object.max_budget == litellm.max_ui_session_budget
 
 
+def test_get_key_object_from_ui_hash_key_error_never_leaks_token_or_claims(caplog: pytest.LogCaptureFixture):
+    """A malformed session must expose only its token fingerprint in errors and debug logs."""
+    import hashlib
+    import logging
+
+    from litellm._logging import verbose_proxy_logger
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_bearer_token
+
+    malformed_token: Final = encrypt_bearer_token(
+        json.dumps({"user_role": "banana", "budget": "invalid-budget"}), prefix=LITELLM_SESSION_TOKEN_PREFIX
+    )
+    with caplog.at_level(logging.DEBUG, logger=verbose_proxy_logger.name):
+        with pytest.raises(Exception) as exc_info:
+            ExperimentalUIJWTToken.get_key_object_from_ui_hash_key(malformed_token)
+    error_message: Final = str(exc_info.value)
+    expected_fingerprint: Final = hashlib.sha256(malformed_token.encode("utf-8", "ignore")).hexdigest()[:12]
+    assert malformed_token not in error_message
+    assert "banana" not in error_message
+    assert "invalid-budget" not in error_message
+    assert expected_fingerprint in error_message
+    assert malformed_token not in caplog.text
+    assert "banana" not in caplog.text
+    assert "invalid-budget" not in caplog.text
+    assert expected_fingerprint in caplog.text
+
+
 @pytest.mark.parametrize("encryption_algorithm", ["xsalsa20-poly1305", "aes-256-gcm"])
 def test_get_key_object_from_ui_hash_key_accepts_only_minted_session_tokens(
     valid_sso_user_defined_values, monkeypatch, encryption_algorithm
