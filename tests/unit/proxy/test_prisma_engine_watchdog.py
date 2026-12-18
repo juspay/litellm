@@ -325,7 +325,7 @@ async def test_run_reconnect_cycle_heavy_path_raises_when_no_url_is_available_an
 
 
 @pytest.mark.asyncio
-async def test_run_reconnect_cycle_heavy_path_rebuilds_with_the_clients_url_not_the_environments(
+async def test_reconnect_uses_client_url(  # test-quality-ok: engine-builder URL is the external contract
     engine_client,
 ) -> None:
     """The URL the client was built with wins over the environment, because a
@@ -340,8 +340,7 @@ async def test_run_reconnect_cycle_heavy_path_rebuilds_with_the_clients_url_not_
     ):
         await engine_client._run_reconnect_cycle(timeout_seconds=5.0)
 
-    requested_url: Final = engine_client.db.recreate_prisma_client.await_args.args[0]
-    assert requested_url == "postgresql://from-secret-manager/litellm"
+    assert engine_client.db.recreate_prisma_client.await_args.args[0] == "postgresql://from-secret-manager/litellm"
 
 
 # ---------------------------------------------------------------------------

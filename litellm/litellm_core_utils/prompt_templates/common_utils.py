@@ -720,13 +720,15 @@ def request_contains_image_content(messages: object) -> bool:
 
 def audio_or_image_in_message_content(message: AllMessageValues) -> bool:
     """
-    Checks if message content contains an image or audio
+    Checks if message content contains an image or audio.
+    Supports both OpenAI format (image_url) and Anthropic format (image), including one nested in
+    the tool result a tool call produced.
     """
     message_content: Final = message.get("content")
     if message_content:
         if message_content is not None and isinstance(message_content, list):
             for c in message_content:
-                if c.get("type") == "image_url" or c.get("type") == "input_audio":
+                if c.get("type") in ("image_url", "input_audio", "image") or _content_parts_contain_image((c,)):
                     return True
     return False
 

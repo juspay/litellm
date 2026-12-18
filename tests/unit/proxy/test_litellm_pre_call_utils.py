@@ -12685,3 +12685,37 @@ def test_a_fallback_naming_the_requested_model_does_not_reroute_to_itself():
     )
 
     assert rerouted is None
+
+
+def test_an_anthropic_image_block_is_an_image_bearing_message():
+    assert (
+        _carries_an_image(
+            [
+                {
+                    "role": "user",
+                    "content": [{"type": "image", "source": {"type": "base64", "data": "aW1hZ2U="}}],
+                }
+            ]
+        )
+        is True
+    )
+
+
+def test_an_image_inside_an_anthropic_tool_result_is_an_image_bearing_message():
+    assert (
+        _carries_an_image(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "tool_1",
+                            "content": [{"type": "image", "source": {"type": "base64", "data": "aW1hZ2U="}}],
+                        }
+                    ],
+                }
+            ]
+        )
+        is True
+    )
