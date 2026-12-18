@@ -28,6 +28,7 @@ import base64
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -208,7 +209,7 @@ def encrypt_log_payload(
     payload: str,
     config: LogEncryptionConfig,
     object_name: str,
-    metadata: "dict[str, str] | None" = None,
+    metadata: "Mapping[str, str] | None" = None,
 ) -> str:
     aes_key: Final = os.urandom(_AES_KEY_BYTES)
     nonce: Final = os.urandom(_GCM_NONCE_BYTES)
