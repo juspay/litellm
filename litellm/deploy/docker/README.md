@@ -34,6 +34,8 @@ In PowerShell, set the same environment variables, with `LITELLM_SCRIPT_URL` end
 
 The same compose file builds from source when you pass `--build`. It uses `litellm/deploy/docker/Dockerfile` with the repository root as the build context. `docker-entrypoint.sh` next to it is the only entrypoint script. Every container starts through it
 
+The image also ships `prod_entrypoint.py` as `/app/docker/prod_entrypoint.py`, for deployments whose command runs `python3 -I docker/prod_entrypoint.py ARGS`. It raises the core-dump limit (RLIMIT_CORE) to 6 GiB, so a crashing worker leaves a core once the node's `kernel.core_pattern` points somewhere. It then execs `docker-entrypoint.sh` with the same arguments, so every container still starts through the dispatcher.
+
 ## FIPS image
 
 `Dockerfile.fips` builds the same image on Chainguard's FIPS base. Building it needs `docker login cgr.dev` and a token for the pinned apk repo, and it fails unless the FIPS provider self-test and the bundled-crypto scan pass:

@@ -201,6 +201,9 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=liteadmin-builder /opt/liteadmin /opt/liteadmin
 COPY --from=builder /app/litellm/deploy/docker/docker-entrypoint.sh /app/docker-entrypoint.sh
+# The production command override runs `python3 -I docker/prod_entrypoint.py`: it raises the core-dump limit and
+# then execs /app/docker-entrypoint.sh with the same arguments.
+COPY litellm/deploy/docker/prod_entrypoint.py /app/docker/prod_entrypoint.py
 COPY --from=builder /app/litellm/schema.prisma /app/litellm/schema.prisma
 COPY --from=builder /app/litellm/schema.prisma /app/schema.prisma
 COPY --from=builder /app/litellm/runtime/gateway /app/gateway
