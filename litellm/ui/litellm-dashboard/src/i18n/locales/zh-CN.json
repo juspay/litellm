@@ -8771,6 +8771,8 @@
         "vectorStores": "向量存储",
         "toolPolicies": "工具策略",
         "usage": "用量",
+        "analytics": "分析",
+        "new": "新",
         "alerts": "告警",
         "costOptimization": "成本优化",
         "logs": "日志",
@@ -8813,6 +8815,7 @@
       "toolPolicies": "配置工具使用策略和权限",
       "vectorStores": "管理嵌入向量数据库",
       "newUsage": "查看用量分析和指标",
+      "analytics": "通过分析墙板概览 Token、支出和热门模型",
       "alerts": "查看并处理各密钥和团队中的模型弃用告警",
       "costOptimization": "跟踪并配置节省成本的功能：提示词压缩、缓存和自动路由",
       "logs": "查看请求和响应日志",
@@ -15867,6 +15870,90 @@
   "policySelector": {
     "premiumOnly": "设置策略是高级功能。",
     "placeholder": "选择策略（生产或已发布版本）"
+  },
+  "analyticsWallboard": {
+    "title": "总用量",
+    "exitFullscreen": "退出全屏",
+    "fullscreen": "全屏",
+    "refreshNow": "立即刷新",
+    "autoRefreshInterval": "15 分钟",
+    "autoRefresh": "每 15 分钟自动刷新",
+    "graphs": "图表",
+    "graphToggle": "图表切换",
+    "unassigned": "未分配",
+    "loading": "正在加载用量数据",
+    "loadFailed": "用量数据加载失败",
+    "lastUpdated": "最后更新于 {{time}} · 截至 {{date}} 的 {{count}} 天",
+    "empty": "此期间没有数据",
+    "noPriorData": "没有此前数据",
+    "versusPrevious": "较此前 {{value}}%",
+    "budgetUsed": "{{budget}} 的 {{percent}}%",
+    "windows": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "5d": "最近 5 天",
+      "10d": "最近 10 天",
+      "30d": "最近 30 天"
+    },
+    "metrics": {
+      "spend": "支出",
+      "total_tokens": "Token",
+      "api_requests": "请求"
+    },
+    "dimensions": {
+      "models": "模型",
+      "api_keys": "API 密钥"
+    },
+    "stats": {
+      "totalTokens": "总 Token 数",
+      "inputOutput": "输入 {{input}} / 输出 {{output}}",
+      "totalSpend": "总支出",
+      "perMillion": "每百万 Token {{cost}}",
+      "requests": "请求数",
+      "requestBreakdown": "成功 {{successful}} / 失败 {{failed}}",
+      "cache": "缓存",
+      "cacheBreakdown": "读取 {{read}} / 写入 {{write}}",
+      "cacheHitRate": "缓存命中率",
+      "servedFromCache": "{{count}} 次由缓存提供",
+      "projected30d": "预计 30 天",
+      "projectedSpend": "约 {{spend}} 支出"
+    },
+    "table": {
+      "name": "名称",
+      "model": "模型",
+      "spend": "支出",
+      "tokens": "Token",
+      "requests": "请求",
+      "costPerMillion": "$/百万 Token",
+      "input": "输入",
+      "output": "输出",
+      "okRate": "成功率",
+      "budget": "预算",
+      "read": "读取",
+      "write": "写入",
+      "hitRate": "命中率",
+      "failed": "失败",
+      "failRate": "失败率",
+      "total": "总计"
+    },
+    "sections": {
+      "topModels": "支出最高的 {{count}} 个模型",
+      "usageDayModel": "按天和模型统计的用量",
+      "allModels": "所有模型",
+      "topKeys": "支出最高的 API 密钥",
+      "spendTeam": "按团队统计的支出",
+      "modelGroupRollup": "模型组汇总",
+      "usageDayKey": "按天和密钥统计的用量",
+      "allKeys": "所有密钥",
+      "cacheLeaderboard": "缓存排行榜",
+      "failuresWorst": "失败情况（最差优先）",
+      "spendDay": "按天统计的支出",
+      "tokensDay": "按天统计的 Token",
+      "requestsDay": "按天统计的请求",
+      "cacheTrafficDay": "按天统计的缓存流量",
+      "spendModelsTime": "模型支出趋势（前 {{count}} 个）",
+      "topModelsSpend": "按支出排名的模型"
+    }
   },
   "usage": {
     "pageView": {

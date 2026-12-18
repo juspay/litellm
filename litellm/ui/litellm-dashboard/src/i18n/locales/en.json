@@ -8771,6 +8771,8 @@
         "vectorStores": "Vector Stores",
         "toolPolicies": "Tool Policies",
         "usage": "Usage",
+        "analytics": "Analytics",
+        "new": "New",
         "alerts": "Alerts",
         "costOptimization": "Cost Optimization",
         "logs": "Logs",
@@ -8813,6 +8815,7 @@
       "toolPolicies": "Configure tool use policies and permissions",
       "vectorStores": "Manage vector databases for embeddings",
       "newUsage": "View usage analytics and metrics",
+      "analytics": "Analytics wallboard with tokens, spend, and top models at a glance",
       "alerts": "Review and resolve model deprecation alerts across keys and teams",
       "costOptimization": "Track and configure cost-saving features: prompt compression, caching, and auto routing",
       "logs": "Access request and response logs",
@@ -15867,6 +15870,90 @@
   "policySelector": {
     "premiumOnly": "Setting policies is a premium feature.",
     "placeholder": "Select policies (production or published versions)"
+  },
+  "analyticsWallboard": {
+    "title": "Total Usage",
+    "exitFullscreen": "Exit fullscreen",
+    "fullscreen": "Fullscreen",
+    "refreshNow": "Refresh now",
+    "autoRefreshInterval": "15m",
+    "autoRefresh": "Auto-refresh every 15 minutes",
+    "graphs": "Graphs",
+    "graphToggle": "Graph Toggle",
+    "unassigned": "Unassigned",
+    "loading": "Loading usage data",
+    "loadFailed": "Failed to load usage data",
+    "lastUpdated": "Last updated {{time}} · {{count}} day(s) through {{date}}",
+    "empty": "No data for this period",
+    "noPriorData": "no prior data",
+    "versusPrevious": "{{value}}% vs prev",
+    "budgetUsed": "{{percent}}% of {{budget}}",
+    "windows": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "5d": "Last 5 Days",
+      "10d": "Last 10 Days",
+      "30d": "Last 30 Days"
+    },
+    "metrics": {
+      "spend": "Spend",
+      "total_tokens": "Tokens",
+      "api_requests": "Requests"
+    },
+    "dimensions": {
+      "models": "Models",
+      "api_keys": "API Keys"
+    },
+    "stats": {
+      "totalTokens": "Total Tokens",
+      "inputOutput": "in {{input}} / out {{output}}",
+      "totalSpend": "Total Spend",
+      "perMillion": "{{cost}} / 1M tokens",
+      "requests": "Requests",
+      "requestBreakdown": "ok {{successful}} / fail {{failed}}",
+      "cache": "Cache",
+      "cacheBreakdown": "read {{read}} / write {{write}}",
+      "cacheHitRate": "Cache Hit Rate",
+      "servedFromCache": "{{count}} served from cache",
+      "projected30d": "Projected 30d",
+      "projectedSpend": "~{{spend}} spend"
+    },
+    "table": {
+      "name": "Name",
+      "model": "Model",
+      "spend": "Spend",
+      "tokens": "Tokens",
+      "requests": "Requests",
+      "costPerMillion": "$/1M tok",
+      "input": "Input",
+      "output": "Output",
+      "okRate": "OK%",
+      "budget": "Budget",
+      "read": "Read",
+      "write": "Write",
+      "hitRate": "Hit%",
+      "failed": "Failed",
+      "failRate": "Fail%",
+      "total": "Total"
+    },
+    "sections": {
+      "topModels": "Top {{count}} Models by Spend",
+      "usageDayModel": "Usage by Day and Model",
+      "allModels": "All Models",
+      "topKeys": "Top API Keys by Spend",
+      "spendTeam": "Spend by Team",
+      "modelGroupRollup": "Model Group Rollup",
+      "usageDayKey": "Usage by Day and Key",
+      "allKeys": "All Keys",
+      "cacheLeaderboard": "Cache Leaderboard",
+      "failuresWorst": "Failures (worst first)",
+      "spendDay": "Spend by Day",
+      "tokensDay": "Tokens by Day",
+      "requestsDay": "Requests by Day",
+      "cacheTrafficDay": "Cache Traffic by Day",
+      "spendModelsTime": "Spend by Model Over Time (top {{count}})",
+      "topModelsSpend": "Top Models by Spend"
+    }
   },
   "usage": {
     "pageView": {

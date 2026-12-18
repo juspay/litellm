@@ -95,6 +95,7 @@ import {
 } from "../utils/roles";
 import { useGrantedApps } from "@/app/(dashboard)/apps/_components/useGrantedApps";
 import BetaBadge from "./BetaBadge";
+import { analyticsMenuItem } from "./Analytics/AnalyticsNavigation";
 import SidebarAccountMenu from "./SidebarAccountMenu/SidebarAccountMenu";
 import SidebarUsageCard from "./SidebarUsageCard";
 import { routeSegmentForPathname, uiHref } from "@/utils/uiHref";
@@ -370,6 +371,7 @@ const menuGroups: MenuGroup[] = [
         roles: [...all_admin_roles, ...internalUserRoles],
         label: "shell.nav.items.usage",
       },
+      analyticsMenuItem,
       {
         key: "alerts",
         page: "alerts",

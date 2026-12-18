@@ -332,6 +332,7 @@ describe("Sidebar (leftnav)", () => {
       "Policies",
       "Tools",
       "Usage",
+      "Analytics",
       "Logs",
       "Guardrails Monitor",
       "Teams",
@@ -812,6 +813,7 @@ describe("Sidebar (leftnav)", () => {
     expectHref("Playground", "/ui/playground");
     expectHref("Model Management", "/ui/models-and-endpoints");
     expectHref("Usage", "/ui/usage");
+    expect(screen.getByRole("link", { name: /^Analytics/ })).toHaveAttribute("href", "/ui/analytics");
     expectHref("Alerts", "/ui/alerts");
   });
 
@@ -902,6 +904,7 @@ describe("getBreadcrumb", () => {
   it("resolves a top-level route to its section + title", () => {
     expect(getBreadcrumb("/ui/api-keys")).toEqual({ section: "AI Gateway", title: "Virtual Keys" });
     expect(getBreadcrumb("/ui/logs")).toEqual({ section: "Observability", title: "Logs" });
+    expect(getBreadcrumb("/ui/analytics")).toEqual({ section: "Observability", title: "Analytics" });
   });
 
   it("resolves routes whose segment differs from the sidebar page id", () => {
