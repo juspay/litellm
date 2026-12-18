@@ -723,3 +723,54 @@ async def test_the_replacement_is_connected_before_the_old_engine_is_retired(moc
         await client.db.recreate_prisma_client("postgresql://test")
 
     assert order[:2] == ["connect", "kill SIGTERM"]
+
+
+@pytest.mark.asyncio
+async def test_a_crash_reconnect_asks_the_wrapper_for_the_url_the_client_was_built_with(
+    mock_proxy_logging, mock_prisma_binary, disconnected_prisma
+):
+    """A secret manager can answer DATABASE_URL without it ever reaching the
+    environment, and proxy_server passes that answer in as the client's URL. The
+    crash reconnect has to hand the wrapper that URL rather than re-reading the
+    environment, so the wrapper decides which URL its replacement engine uses."""
+    client = PrismaClient(
+        database_url="postgresql://from-secret-manager/litellm", proxy_logging_obj=mock_proxy_logging
+    )
+    client.db._original_prisma = disconnected_prisma
+    client._engine_confirmed_dead = True
+    client._start_engine_watcher = AsyncMock()
+    client.db.recreate_prisma_client = AsyncMock(return_value=True)
+
+    with patch.dict(os.environ, {"DATABASE_URL": "postgresql://from-environment/litellm"}):
+        rebuilt: Final = await client.attempt_db_reconnect(
+            reason="unit_test_secret_manager_url",
+            force=True,
+        )
+
+    assert rebuilt is True
+    requested_url: Final = client.db.recreate_prisma_client.await_args.args[0]
+    assert requested_url == "postgresql://from-secret-manager/litellm"
+
+
+@pytest.mark.asyncio
+async def test_a_crash_reconnect_falls_back_to_the_environment_when_no_url_was_passed(
+    mock_proxy_logging, mock_prisma_binary, disconnected_prisma
+):
+    """Callers that build the client with an empty URL still reconnect, using
+    whatever the environment holds, so this is a preference and not a requirement."""
+    client = PrismaClient(database_url="", proxy_logging_obj=mock_proxy_logging)
+    client.db._original_prisma = disconnected_prisma
+    client._engine_confirmed_dead = True
+    client._start_engine_watcher = AsyncMock()
+
+    replacement = MagicMock()
+    replacement.connect = AsyncMock()
+    mock_prisma_binary.Prisma.return_value = replacement
+
+    with patch.dict(os.environ, {"DATABASE_URL": "postgresql://from-environment/litellm"}):
+        rebuilt: Final = await client.attempt_db_reconnect(
+            reason="unit_test_empty_url",
+            force=True,
+        )
+
+    assert rebuilt is True

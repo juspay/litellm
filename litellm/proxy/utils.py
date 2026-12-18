@@ -6403,6 +6403,7 @@ class PrismaClient:
         self.baseline_accounting_lock: Final = asyncio.Lock()
         self.baseline_accounting_recovery_due_at = 0.0
         self.proxy_logging_obj = proxy_logging_obj
+        self.database_url: Final = database_url
         self.token_auth: DatabaseTokenAuth | None = resolve_database_token_auth()
         verbose_proxy_logger.debug("Creating Prisma Client..")
         try:
@@ -8085,7 +8086,12 @@ class PrismaClient:
             self._cleanup_engine_watcher()
 
             async def _do_heavy_reconnect() -> None:
-                db_url: Final = os.getenv("DATABASE_URL", "")
+                # The URL this client was built with, not whatever the environment holds now.
+                # They can differ: proxy_server passes get_secret("DATABASE_URL"), which a secret
+                # manager can answer without the variable ever reaching os.environ, and the
+                # process may have started with the variable set and had it cleared since. Reading
+                # the environment here would reconnect a working deployment to nothing.
+                db_url: Final = self.database_url or os.getenv("DATABASE_URL", "")
                 if not db_url:
                     verbose_proxy_logger.error("DATABASE_URL not set; cannot recreate Prisma client.")
                     raise RuntimeError("DATABASE_URL not set")

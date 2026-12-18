@@ -222,7 +222,7 @@ async def test_run_reconnect_cycle_uses_heavy_path_when_engine_dead(
         await engine_client._run_reconnect_cycle(timeout_seconds=5.0)
 
     engine_client.db.recreate_prisma_client.assert_awaited_once_with(
-        "postgresql://test", expected_generation=ANY
+        "mock://test", expected_generation=ANY
     )
     engine_client._start_engine_watcher.assert_awaited_once()
     engine_client.db.connect.assert_not_awaited()
@@ -249,7 +249,7 @@ async def test_run_reconnect_cycle_uses_heavy_path_when_confirmed_dead(
         await engine_client._run_reconnect_cycle(timeout_seconds=5.0)
 
     engine_client.db.recreate_prisma_client.assert_awaited_once_with(
-        "postgresql://test", expected_generation=ANY
+        "mock://test", expected_generation=ANY
     )
     engine_client._start_engine_watcher.assert_awaited_once()
     engine_client.db.connect.assert_not_awaited()
@@ -305,10 +305,12 @@ async def test_run_reconnect_cycle_uses_direct_path_when_pid_unknown(
 
 
 @pytest.mark.asyncio
-async def test_run_reconnect_cycle_heavy_path_raises_without_database_url(
+async def test_run_reconnect_cycle_heavy_path_raises_when_no_url_is_available_anywhere(
     engine_client,
 ) -> None:
-    """Heavy reconnect raises RuntimeError when DATABASE_URL is not set."""
+    """Heavy reconnect raises RuntimeError when the client holds no URL and the
+    environment has none either, since there is nothing to rebuild against."""
+    engine_client.database_url = ""
     engine_client._engine_pid = 1234
 
     with (
@@ -320,6 +322,26 @@ async def test_run_reconnect_cycle_heavy_path_raises_without_database_url(
             await engine_client._run_reconnect_cycle(timeout_seconds=5.0)
 
     engine_client.db.recreate_prisma_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_reconnect_cycle_heavy_path_rebuilds_with_the_clients_url_not_the_environments(
+    engine_client,
+) -> None:
+    """The URL the client was built with wins over the environment, because a
+    secret manager can supply it without ever setting the variable."""
+    engine_client.database_url = "postgresql://from-secret-manager/litellm"
+    engine_client._engine_pid = 1234
+
+    with (
+        patch.object(engine_client, "_is_engine_alive", return_value=False),
+        patch.dict(os.environ, {"DATABASE_URL": "postgresql://from-environment/litellm"}),
+        patch("os.waitpid", side_effect=ChildProcessError),
+    ):
+        await engine_client._run_reconnect_cycle(timeout_seconds=5.0)
+
+    requested_url: Final = engine_client.db.recreate_prisma_client.await_args.args[0]
+    assert requested_url == "postgresql://from-secret-manager/litellm"
 
 
 # ---------------------------------------------------------------------------
