@@ -116,6 +116,38 @@ async def run_model_listing(listing: Callable[[], _Listed]) -> _Listed:
     return await asyncio.get_running_loop().run_in_executor(_MODEL_LISTING_POOL, context.run, listing)
 
 
+_ALWAYS_SERVABLE_GRANTS: Final = frozenset(special.value for special in SpecialModelNames)
+
+
+def _grant_is_dormant(
+    model: str, registry: RouterRegistry, model_access_groups: Mapping[str, object], team_id: str | None
+) -> bool:
+    return not (
+        model in _ALWAYS_SERVABLE_GRANTS
+        or model in model_access_groups
+        or _check_wildcard_routing(model=model)
+        or registry.deployments(model, team_id=team_id)
+    )
+
+
+def dormant_model_grants(
+    granted_models: Iterable[str],
+    llm_router: Router | None,
+    model_access_groups: Mapping[str, object],
+    team_id: str | None,
+) -> frozenset[str]:
+    """The granted model names no deployment serves.
+
+    A grant is a plain string, so it outlives every deployment that served it. It stays granted, so re-adding a
+    deployment restores access, but listings leave it out while nothing can route it."""
+    if llm_router is None:
+        return frozenset()
+    registry: Final = llm_router.registry()
+    return frozenset(
+        model for model in granted_models if _grant_is_dormant(model, registry, model_access_groups, team_id)
+    )
+
+
 def _check_wildcard_routing(model: str) -> bool:
     """
     Returns True if a model is a provider wildcard.

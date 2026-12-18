@@ -4797,6 +4797,8 @@ class TeamInfoResponseObjectTeamTable(LiteLLM_TeamTable):
     # Parent org's model ceiling, reported only to callers who can manage the team.
     # None = no org or not a manager; [] or ["all-proxy-models"] = no ceiling.
     organization_models: list[str] | None = None
+    # Granted models no deployment serves; still granted, left out of the team's listings.
+    dormant_models: tuple[str, ...] | None = None
     model_max_budget_usage: Mapping[str, Mapping[str, object]] | None = None
     budget_limits_usage: Mapping[str, Mapping[str, object]] | None = None
     caller_edit_access: TeamEditAccess = Field(default_factory=TeamEditNone)

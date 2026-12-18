@@ -5714,6 +5714,14 @@ async def _resolve_team_access_group_resources(
     )
 
 
+def _team_dormant_models(team: TeamInfoResponseObjectTeamTable) -> tuple[str, ...]:
+    from litellm.proxy.auth.model_checks import dormant_model_grants
+    from litellm.proxy.proxy_server import llm_router
+
+    access_groups: Final = llm_router.registry().access_groups() if llm_router is not None else {}
+    return tuple(sorted(dormant_model_grants(team.models, llm_router, access_groups, team.team_id)))
+
+
 @router.get("/team/info", tags=["team management"], dependencies=[Depends(user_api_key_auth)])
 @management_endpoint_wrapper
 async def team_info(
@@ -5845,6 +5853,7 @@ async def team_info(
             update={
                 "members_with_roles": hydrated_members,
                 "organization_models": organization_models,
+                "dormant_models": _team_dormant_models(resolved_team_info),
                 "model_max_budget_usage": await build_model_max_budget_usage(
                     entity_type=Litellm_EntityType.TEAM,
                     entity_id=team_id,

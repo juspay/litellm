@@ -20335,3 +20335,38 @@ def test_team_logging_shape_rejects_non_object_lists(value: object) -> None:
 @pytest.mark.parametrize("value", [None, "", {}, [], "[]", [{"callback_name": "newrelic", "callback_vars": {}}]])
 def test_team_logging_shape_preserves_empty_and_previously_accepted_object_configs(value: object) -> None:
     assert raise_on_invalid_team_logging_shape({"logging": value}) is None
+
+
+@pytest.mark.asyncio
+async def test_team_info_reports_the_granted_models_no_deployment_serves() -> None:
+    from fastapi import Request
+
+    from litellm import Router
+    from litellm.proxy.management_endpoints import team_endpoints
+
+    router: Final = Router(
+        model_list=[
+            {"model_name": "gpt-4o", "litellm_params": {"model": "openai/gpt-4o", "api_key": "sk-fake"}},
+            {"model_name": "anthropic/*", "litellm_params": {"model": "anthropic/*", "api_key": "sk-fake"}},
+        ]
+    )
+    team_row: Final = _TeamRowWithOrganization(
+        team_id="team-1", models=["gpt-4o", "retired-model", "anthropic/claude-sonnet-4-6", "older-retired-model"]
+    )
+    mock_prisma: Final = MagicMock(
+        **{"db.litellm_teamtable.find_unique": AsyncMock(return_value=team_row), "get_data": AsyncMock(return_value=[])}
+    )
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", mock_prisma),  # test-quality-ok: no seam on team_info
+        patch("litellm.proxy.proxy_server.llm_router", router),  # test-quality-ok: no seam on team_info
+        patch.object(team_endpoints, "get_all_team_memberships", AsyncMock(return_value=[])),  # test-quality-ok: no seam on team_info
+    ):
+        response: Final = await team_endpoints.team_info(
+            http_request=MagicMock(spec=Request),
+            team_id="team-1",
+            user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN),
+        )
+
+    assert response["team_info"].dormant_models == ("older-retired-model", "retired-model")
+    assert response["team_info"].models == team_row.models

@@ -10829,6 +10829,7 @@ async def get_available_models_for_user(
         personal_key_team_visible_models,
     )
     from litellm.proxy.auth.model_checks import (
+        dormant_model_grants,
         get_complete_model_list,
         get_key_models,
         get_team_models,
@@ -10947,6 +10948,10 @@ async def get_available_models_for_user(
         else complete_models
     )
 
+    dormant: Final = dormant_model_grants(
+        (*granted_key_models, *granted_team_models), llm_router, model_access_groups, effective_team_id
+    )
+    servable_models: Final = [model for model in all_models if model not in dormant]
     agent_visible: Final = await _agent_access_group_visible_models(
         user_api_key_dict=user_api_key_dict,
         llm_router=llm_router,
@@ -10956,8 +10961,8 @@ async def get_available_models_for_user(
         resolve_agent_ceiling=resolve_agent_ceiling,
     )
     if agent_visible is None:
-        return all_models
-    capped: Final = [m for m in all_models if m in agent_visible]
+        return servable_models
+    capped: Final = [m for m in servable_models if m in agent_visible]
     return capped
 
 

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from litellm import Router
+from litellm.types.router import Deployment, LiteLLM_Params
 from litellm.utils import AZURE_MODEL_PLACEHOLDER
 
 
@@ -3145,3 +3146,86 @@ async def test_caller_alias_target_matches_the_model_add_litellm_data_to_request
         )
         served: Final = caller_alias_target(requested_model, valid_token, router)
         assert served == dispatched["model"]
+
+
+def _router_with_dormant_candidates() -> Router:
+    return Router(
+        model_list=[
+            {"model_name": "gpt-4", "litellm_params": {"model": "openai/gpt-4o", "api_key": "sk-fake"}},
+            {
+                "model_name": "openai/*",
+                "litellm_params": {"model": "openai/*", "api_key": "sk-fake"},
+                "model_info": {"access_groups": ["openai-group"]},
+            },
+            {
+                "model_name": "team-a-private",
+                "litellm_params": {"model": "openai/gpt-4o-mini", "api_key": "sk-fake"},
+                "model_info": {"team_id": "team-a", "team_public_model_name": "team-gpt"},
+            },
+        ]
+    )
+
+
+async def _listed_models(models: list[str], team_models: list[str], team_id: str | None = None) -> list[str]:
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.utils import (
+        get_available_models_for_user,  # pyright: ignore[reportUnknownVariableType]  # general_settings is typed as a bare dict
+    )
+
+    return await get_available_models_for_user(
+        user_api_key_dict=UserAPIKeyAuth(api_key="sk-test", models=models, team_id=team_id, team_models=team_models),
+        llm_router=_router_with_dormant_candidates(),
+        general_settings={},
+        user_model=None,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key_models", "team_models", "team_id", "expected"),
+    [
+        pytest.param(["gpt-4", "retired-model"], [], None, ["gpt-4"], id="key-grant-without-deployment-hidden"),
+        pytest.param([], ["gpt-4", "retired-model"], "team-b", ["gpt-4"], id="team-grant-without-deployment-hidden"),
+        pytest.param(
+            ["openai/gpt-4o", "retired-model"], [], None, ["openai/gpt-4o"], id="name-a-wildcard-deployment-serves-kept"
+        ),
+        pytest.param([], ["team-gpt", "retired-model"], "team-a", ["team-gpt"], id="team-scoped-public-name-kept"),
+    ],
+)
+async def test_model_listings_leave_out_grants_no_deployment_serves(
+    key_models: list[str], team_models: list[str], team_id: str | None, expected: list[str]
+) -> None:
+    listed: Final = await _listed_models(key_models, team_models, team_id)
+
+    assert listed == expected
+
+
+@pytest.mark.asyncio
+async def test_a_grant_hidden_while_unserved_is_listed_again_once_a_deployment_serves_it() -> None:
+    from litellm.proxy.auth.model_checks import dormant_model_grants
+
+    router: Final = _router_with_dormant_candidates()
+    before: Final = dormant_model_grants(("retired-model", "gpt-4"), router, {}, None)
+    _ = router.add_deployment(
+        Deployment(model_name="retired-model", litellm_params=LiteLLM_Params(model="openai/gpt-4o", api_key="sk-fake"))
+    )
+
+    assert (before, dormant_model_grants(("retired-model", "gpt-4"), router, {}, None)) == (
+        frozenset({"retired-model"}),
+        frozenset(),
+    )
+
+
+def test_sentinels_wildcards_and_access_groups_are_never_dormant() -> None:
+    from litellm.proxy.auth.model_checks import dormant_model_grants
+
+    router: Final = _router_with_dormant_candidates()
+    grants: Final = ("all-proxy-models", "all-team-models", "no-default-models", "anthropic/*", "openai-group", "ghost")
+
+    assert dormant_model_grants(grants, router, router.registry().access_groups(), None) == frozenset({"ghost"})
+
+
+def test_without_a_router_no_grant_is_hidden() -> None:
+    from litellm.proxy.auth.model_checks import dormant_model_grants
+
+    assert dormant_model_grants(("ghost",), None, {}, None) == frozenset()
