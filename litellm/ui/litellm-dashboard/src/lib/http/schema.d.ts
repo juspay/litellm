@@ -16835,6 +16835,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/service-account/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Service Account
+         * @description Approve whichever request the account is waiting on. A creation issues its first key, and the request's
+         *     fields given here replace what the requester asked for. A rotation extends the current key's expiry.
+         */
+        post: operations["approve_service_account_service_account_approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/service-account/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Service Accounts
+         * @description Service accounts in one state: `my_keys` (active), `creation_requests` or `rotation_requests`.
+         *     `owner_user_id` keeps only accounts that user owns.
+         */
+        get: operations["list_service_accounts_service_account_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/service-account/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Service Account
+         * @description Reject whichever request the account is waiting on. A rejected creation deletes the account and its user,
+         *     which has no key yet; a rejected rotation keeps the account and its key as they are.
+         */
+        post: operations["reject_service_account_service_account_reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/service-account/request-rotation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Service Account Rotation
+         * @description An owner asks for the key of an active service account to be renewed.
+         */
+        post: operations["request_service_account_rotation_service_account_request_rotation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/session/logout": {
         parameters: {
             query?: never;
@@ -28658,7 +28741,7 @@ export interface components {
          * @description Enum for alert types and management event types
          * @enum {string}
          */
-        AlertType: "llm_exceptions" | "llm_too_slow" | "llm_requests_hanging" | "budget_alerts" | "spend_reports" | "failed_tracking_spend" | "user_spend_thresholds" | "user_spend_anomalies" | "db_exceptions" | "daily_reports" | "cooldown_deployment" | "new_model_added" | "model_deprecation_warnings" | "performance_alerts" | "outage_alerts" | "region_outage_alerts" | "fallback_reports" | "new_virtual_key_created" | "virtual_key_updated" | "virtual_key_deleted" | "new_team_created" | "team_updated" | "team_deleted" | "new_internal_user_created" | "internal_user_updated" | "internal_user_deleted" | "mcp_tool_description_blocked" | "mcp_pinned_tools_changed";
+        AlertType: "llm_exceptions" | "llm_too_slow" | "llm_requests_hanging" | "budget_alerts" | "spend_reports" | "failed_tracking_spend" | "user_spend_thresholds" | "user_spend_anomalies" | "db_exceptions" | "daily_reports" | "cooldown_deployment" | "new_model_added" | "model_deprecation_warnings" | "performance_alerts" | "outage_alerts" | "region_outage_alerts" | "fallback_reports" | "new_virtual_key_created" | "virtual_key_updated" | "virtual_key_deleted" | "new_team_created" | "team_updated" | "team_deleted" | "new_internal_user_created" | "internal_user_updated" | "internal_user_deleted" | "mcp_tool_description_blocked" | "mcp_pinned_tools_changed" | "service_account_request";
         /** AlertUpdate */
         AlertUpdate: {
             /**
@@ -29364,6 +29447,56 @@ export interface components {
              * @constant
              */
             type: "apply_patch";
+        };
+        /**
+         * ApproveServiceAccountRequest
+         * @description Approves a creation or a rotation request, whichever the account is waiting on.
+         *
+         *     The fields after `team_id` apply only to a creation request: each one given replaces what the requester
+         *     asked for before the key is issued.
+         */
+        ApproveServiceAccountRequest: {
+            /**
+             * Duration
+             * @description How long the key stays valid, such as "30d" or "1y"; "-1" never expires
+             */
+            duration: string;
+            /** Name */
+            name?: string | null;
+            /** Owner Ids */
+            owner_ids?: string[] | null;
+            /** Requested Models */
+            requested_models?: string[] | null;
+            /** Requested Parallel Requests Limit */
+            requested_parallel_requests_limit?: number | null;
+            /** Requested Rpm Limit */
+            requested_rpm_limit?: number | null;
+            /**
+             * Team Id
+             * @description The team of the issued key; required to approve a creation
+             */
+            team_id?: string | null;
+            /** Use Case */
+            use_case?: string | null;
+            /** User Id */
+            user_id: string;
+        };
+        /** ApproveServiceAccountResponse */
+        ApproveServiceAccountResponse: {
+            /** Expires */
+            expires?: string | null;
+            /**
+             * Key
+             * @description The issued key, OpenPGP-encrypted to the requester's public key; empty for a rotation, which keeps the key the owners already hold
+             */
+            key: string;
+            /**
+             * Key Id
+             * @description The hashed key id
+             */
+            key_id?: string | null;
+            /** User Id */
+            user_id: string;
         };
         /**
          * AttachmentImpactResponse
@@ -47324,6 +47457,13 @@ export interface components {
             /** Review Notes */
             review_notes?: string | null;
         };
+        /** RejectServiceAccountRequest */
+        RejectServiceAccountRequest: {
+            /** Reason */
+            reason?: string | null;
+            /** User Id */
+            user_id: string;
+        };
         /**
          * ReminderMarkerPair
          * @description One open/close delimiter pair a harness wraps injected context in.
@@ -47842,6 +47982,16 @@ export interface components {
             failed_requests: number;
             /** Status Code */
             status_code: number;
+        };
+        /** RequestRotationRequest */
+        RequestRotationRequest: {
+            /**
+             * Requested By User Id
+             * @description The owner filing the request; it must be one of the owner_ids
+             */
+            requested_by_user_id: string;
+            /** User Id */
+            user_id: string;
         };
         /**
          * RequestTagMapping
@@ -50231,6 +50381,96 @@ export interface components {
             /** Timeout */
             timeout?: number | null;
         };
+        /**
+         * ServiceAccountKeyInfo
+         * @description One key a service account holds, as the approver UI shows it.
+         */
+        ServiceAccountKeyInfo: {
+            /** Blocked */
+            blocked?: boolean | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Expires */
+            expires?: string | null;
+            /** Key Alias */
+            key_alias?: string | null;
+            /** Key Name */
+            key_name?: string | null;
+            /** Spend */
+            spend?: number | null;
+            /**
+             * Token
+             * @description The hashed key id
+             */
+            token: string;
+        };
+        /** ServiceAccountListItem */
+        ServiceAccountListItem: {
+            /** Created At */
+            created_at?: string | null;
+            /**
+             * Is Active
+             * @default false
+             */
+            is_active: boolean;
+            /**
+             * Is Key Rotation Requested
+             * @default false
+             */
+            is_key_rotation_requested: boolean;
+            /**
+             * Keys
+             * @default []
+             */
+            keys: components["schemas"]["ServiceAccountKeyInfo"][];
+            /** Name */
+            name?: string | null;
+            /**
+             * Owner Ids
+             * @default []
+             */
+            owner_ids: string[];
+            /**
+             * Public Key
+             * @description The requester's ASCII-armored OpenPGP public key the issued key is encrypted to
+             */
+            public_key?: string | null;
+            /**
+             * Requested Models
+             * @default []
+             */
+            requested_models: string[];
+            /** Requested Parallel Requests Limit */
+            requested_parallel_requests_limit?: number | null;
+            /** Requested Rpm Limit */
+            requested_rpm_limit?: number | null;
+            /**
+             * Requester
+             * @description The user_id who filed the creation request
+             */
+            requester?: string | null;
+            /** Use Case */
+            use_case?: string | null;
+            /** User Id */
+            user_id: string;
+        };
+        /** ServiceAccountListResponse */
+        ServiceAccountListResponse: {
+            /** Service Accounts */
+            service_accounts: components["schemas"]["ServiceAccountListItem"][];
+        };
+        /** ServiceAccountRequestOutcome */
+        ServiceAccountRequestOutcome: {
+            /** Success */
+            success: boolean;
+            /** User Id */
+            user_id: string;
+        };
+        /**
+         * ServiceAccountState
+         * @enum {string}
+         */
+        ServiceAccountState: "creation_requests" | "my_keys" | "rotation_requests";
         /** ServiceConnection */
         ServiceConnection: {
             /**
@@ -81712,6 +81952,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_service_account_service_account_approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveServiceAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApproveServiceAccountResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_service_accounts_service_account_list_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ServiceAccountState"];
+                owner_user_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_service_account_service_account_reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectServiceAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountRequestOutcome"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_service_account_rotation_service_account_request_rotation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestRotationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountRequestOutcome"];
                 };
             };
             /** @description Validation Error */

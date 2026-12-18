@@ -69,5 +69,18 @@ class ServiceAccountRepository(PrismaTableRepository[object]):
         row: Final = await self.table.find_unique(where={"user_id": user_id})
         return None if row is None else ServiceAccount.model_validate(row)
 
+    async def list_in_state(
+        self, state: ServiceAccountState, owner_id: str | None = None
+    ) -> tuple[ServiceAccount, ...]:
+        owner_filter: Final = {} if owner_id is None else {"owner_ids": {"has": owner_id}}
+        rows: Final = await self.table.find_many(where={**_STATE_FLAGS[state], **owner_filter})
+        return tuple(ServiceAccount.model_validate(row) for row in rows)
+
     async def move_to(self, user_id: str, state: ServiceAccountState) -> None:
         await self.table.update(where={"user_id": user_id}, data=_STATE_FLAGS[state])
+
+    async def update_request(self, user_id: str, fields: Mapping[str, object]) -> None:
+        await self.table.update(where={"user_id": user_id}, data=fields)
+
+    async def delete(self, user_id: str) -> None:
+        await self.table.delete(where={"user_id": user_id})

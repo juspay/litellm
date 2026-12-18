@@ -907,6 +907,9 @@ from litellm.proxy.management_endpoints.router_settings_endpoints import (
     router as router_settings_router,
 )
 from litellm.proxy.management_endpoints.scim.scim_errors import ScimError, scim_error_response
+from litellm.proxy.management_endpoints.service_account_endpoints import (
+    router as service_account_router,
+)
 from litellm.proxy.management_endpoints.session_endpoints import (
     router as session_management_router,
 )
@@ -23574,6 +23577,7 @@ app.include_router(spend_management_router)
 app.include_router(caching_router)
 app.include_router(analytics_router)
 app.include_router(bench_run_router)
+app.include_router(service_account_router)
 app.include_router(callback_management_endpoints_router)
 app.include_router(debugging_endpoints_router)
 app.include_router(rust_control_plane_router)

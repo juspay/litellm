@@ -216,6 +216,10 @@ class AlertType(str, Enum):
     mcp_tool_description_blocked = "mcp_tool_description_blocked"
     mcp_pinned_tools_changed = "mcp_pinned_tools_changed"
 
+    # Service-account creation and rotation requests and their outcomes. Opt-in (not a default alert type):
+    # posted to the channel webhook only when no requester or owner could be reached by Slack DM.
+    service_account_request = "service_account_request"
+
 
 DEFAULT_ALERT_TYPES: Final[list[AlertType]] = [
     # LLM related alerts

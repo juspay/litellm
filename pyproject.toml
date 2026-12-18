@@ -89,6 +89,10 @@ proxy = [
     "python-multipart>=0.0.27,<1.0",
     "cryptography>=49.0.0,<51.0",
     "pynacl>=1.6.2,<2.0",
+    # Service-account approval encrypts the issued key to the requester's OpenPGP public key. pgpy 0.6
+    # imports imghdr, which Python 3.13 removed from the standard library.
+    "pgpy>=0.6.0,<1.0",
+    "standard-imghdr>=3.13.0,<4.0; python_version >= '3.13'",
     "websockets>=15.0.1,<16.0",
     "boto3>=1.43.117,<2.0",
     "azure-identity>=1.25.2,<2.0",
