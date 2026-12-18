@@ -1,7 +1,8 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -12,10 +13,11 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 
-from litellm.redis.stores.auth_cache import AuthObject
-from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 import litellm
+from litellm import Router
+from litellm._internal_context import nested_tool_call_failure
 from litellm._logging import verbose_proxy_logger
+from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.batch_utils import POLLED_BATCH_COST_IS_FINAL_KWARG, POLLED_BATCH_ID_KWARG
 from litellm.litellm_core_utils.health_check_helpers import HealthCheckHelpers
 from litellm.litellm_core_utils.internal_call_metadata import MODEL_ACCESS_GROUP_METADATA_KEY
@@ -24,11 +26,11 @@ from litellm.llms.gemini.empty_image_response import UnservedImageError
 from litellm.proxy._types import ProxyErrorTypes, ProxyException, SpendLogsPayload, UserAPIKeyAuth
 from litellm.proxy.auth.auth_utils import mark_authentication_failure
 from litellm.proxy.collector import SpendEventConsumer
+from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.db.db_lookup_gate import DBLookupDeadlineExceeded
 from litellm.proxy.db.db_spend_update_writer import DBSpendUpdateWriter
 from litellm.proxy.db.model_usage_rollup import build_model_usage_transaction
 from litellm.proxy.db.spend_log_tool_index import response_tool_call_names
-from litellm._internal_context import nested_tool_call_failure
 from litellm.proxy.hooks.proxy_track_cost_callback import (
     HealthProbeFailureBiller,
     ProxyDBLogger,
@@ -55,6 +57,7 @@ from litellm.proxy.utils import (
     BilledFailedAttempt,
     ProxyUpdateSpend,
 )
+from litellm.redis.stores.auth_cache import AuthObject
 from litellm.redis.stores.connection import connect
 from litellm.redis.stores.spend_counters import SpendCounterStore
 from litellm.types.passthrough_endpoints.pass_through_endpoints import (
@@ -5079,3 +5082,159 @@ def test_a_billed_failure_on_a_customer_bound_key_is_surcharged_from_either_meta
     assert cost == pytest.approx(1.02)
     recorded: Final = cast("Mapping[str, Mapping[str, object]]", kwargs["standard_logging_object"])
     assert recorded["cost_breakdown"]["customer_margin_amount"] == pytest.approx(0.02)
+
+
+async def _capture_attempt_kwargs(model_id: str = "deploy-77", call_id: str = "call-abc") -> dict[str, object]:
+    """Run one failing deployment through a real router so the attempt kwargs match production."""
+    captured: dict[str, object] = {}
+
+    class _Capture(CustomLogger):
+        async def async_log_failure_event(
+            self, kwargs: Mapping[str, object], response_obj: object, start_time: datetime, end_time: datetime
+        ) -> None:
+            captured.setdefault(
+                "args", {"kwargs": kwargs, "start_time": start_time, "end_time": end_time}
+            )
+
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": "primary",
+                "litellm_params": {
+                    "model": "openai/primary",
+                    "api_key": "fake-key-for-router",
+                    "api_base": "https://h200.internal.example/v1",
+                    "mock_response": "litellm.InternalServerError",
+                },
+                "model_info": {"id": model_id},
+            }
+        ],
+        num_retries=0,
+    )
+    try:
+        with patch.object(litellm, "callbacks", [_Capture()]):
+            await router.acompletion(
+                model="primary",
+                messages=[{"role": "user", "content": "hi"}],
+                litellm_call_id=call_id,
+                metadata={
+                    "user_api_key_user_id": "u1",
+                    "user_api_key_team_id": "t1",
+                    "user_api_key": "hashed-key",
+                },
+            )
+    except Exception:
+        pass
+    await asyncio.sleep(0.3)
+    assert "args" in captured, "expected async_log_failure_event to fire"
+    return cast("dict[str, object]", captured["args"])
+
+
+@pytest.fixture(autouse=True)
+def isolate_litellm_callbacks() -> Iterator[None]:
+    callbacks_before: Final = litellm.callbacks.copy()
+    yield
+    litellm.callbacks = callbacks_before  # test-quality-ok: required callback-state restoration fixture
+
+
+async def _attempt_row(attempt: dict[str, object]) -> dict[str, object]:
+    inserted: Final = AsyncMock()
+    with patch("litellm.proxy.proxy_server.proxy_logging_obj") as proxy_logging_obj:
+        proxy_logging_obj.db_spend_update_writer._insert_spend_log_to_db = inserted
+        with patch("litellm.proxy.proxy_server.prisma_client", object()):
+            await ProxyDBLogger().async_log_failure_event(
+                attempt["kwargs"],  # type: ignore[index]
+                None,
+                attempt["start_time"],  # type: ignore[index]
+                attempt["end_time"],  # type: ignore[index]
+            )
+    assert inserted.await_count == 1
+    return cast("dict[str, object]", inserted.call_args.kwargs["payload"])
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_writes_a_zero_spend_failure_row():
+    row: Final = await _attempt_row(await _capture_attempt_kwargs())
+
+    assert row["status"] == "failure"
+    assert row["spend"] == 0.0
+    assert row["model_id"] == "deploy-77"
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_keeps_attempt_rows_from_colliding():
+    attempt: Final = await _capture_attempt_kwargs(call_id="call-shared")
+
+    first: Final = await _attempt_row(attempt)
+    second: Final = await _attempt_row(attempt)
+
+    assert first["request_id"] != second["request_id"]
+    assert first["request_id"].startswith("call-shared_attempt_")
+    assert second["request_id"].startswith("call-shared_attempt_")
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_carries_the_upstream_error_on_the_row():
+    row: Final = await _attempt_row(await _capture_attempt_kwargs())
+
+    recorded: Final = json.loads(cast("str", row["metadata"]))
+    assert recorded["error_information"]["error_code"] == "500"
+    assert "InternalServerError" in recorded["error_information"]["error_class"]
+
+
+async def _rows_written_for(attempt: dict[str, object], **switches: object) -> list[dict[str, object]]:
+    """Run the failure hook and answer with the rows it asked the database to write."""
+    written: Final[list[dict[str, object]]] = []
+
+    async def _record(payload: dict[str, object], **_: object) -> None:
+        written.append(payload)
+
+    with patch("litellm.proxy.proxy_server.proxy_logging_obj") as proxy_logging_obj:
+        proxy_logging_obj.db_spend_update_writer._insert_spend_log_to_db = _record
+        with patch("litellm.proxy.proxy_server.prisma_client", object()):
+            with ExitStack() as stack:
+                for name, value in switches.items():
+                    stack.enter_context(patch(f"litellm.proxy.proxy_server.{name}", value))
+                await ProxyDBLogger().async_log_failure_event(
+                    attempt["kwargs"],  # type: ignore[index]
+                    None,
+                    attempt["start_time"],  # type: ignore[index]
+                    attempt["end_time"],  # type: ignore[index]
+                )
+    return written
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_writes_no_row_when_spend_logs_are_disabled():
+    attempt: Final = await _capture_attempt_kwargs()
+
+    assert await _rows_written_for(attempt, disable_spend_logs=True) == []
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_writes_no_row_for_a_call_without_identity():
+    attempt: Final = await _capture_attempt_kwargs()
+    stripped: Final = {
+        **cast("dict[str, object]", attempt["kwargs"]),
+        "litellm_params": {"metadata": {}, "litellm_metadata": {}},
+    }
+
+    assert await _rows_written_for({**attempt, "kwargs": stripped}) == []
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_keeps_the_error_path_working_when_the_write_fails():
+    attempt: Final = await _capture_attempt_kwargs()
+
+    async def _explode(payload: dict[str, object], **_: object) -> None:
+        raise RuntimeError("db down")
+
+    with patch("litellm.proxy.proxy_server.proxy_logging_obj") as proxy_logging_obj:
+        proxy_logging_obj.db_spend_update_writer._insert_spend_log_to_db = _explode
+        with patch("litellm.proxy.proxy_server.prisma_client", object()):
+            await ProxyDBLogger().async_log_failure_event(
+                attempt["kwargs"],  # type: ignore[index]
+                None,
+                attempt["start_time"],  # type: ignore[index]
+                attempt["end_time"],  # type: ignore[index]
+            )

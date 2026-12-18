@@ -14,6 +14,7 @@ from typing_extensions import NotRequired, ReadOnly, TypedDict
 import litellm
 from litellm._internal_context import reporting_nested_tool_call_failure
 from litellm._logging import verbose_proxy_logger
+from litellm._uuid import uuid
 from litellm.caching.redis_batch import flush_post_call_redis_batches
 from litellm.constants import BACKGROUND_INTERACTION_COST_POLLING_ENABLED, BILLED_RETRY_ATTEMPT_METADATA_KEY
 from litellm.integrations.custom_logger import CustomLogger
@@ -76,6 +77,7 @@ from litellm.proxy.spend_tracking.spend_tracking_utils import (  # noqa: F401  #
     SNAPSHOTLESS_COST_BREAKDOWN_KEY,
     _sanitize_error_information_for_spend_logs,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
     deployment_params_provider,
+    get_logging_payload,
     get_request_model_access_groups,
     sanitize_error_information_for_spend_logs,  # pyright: ignore[reportUnusedImport]  # backwards-compatible package export
     should_store_prompts_for_call,
@@ -268,6 +270,44 @@ def _upstream_attribution_fallback(request_data: Mapping[str, object]) -> Mappin
 
 def _is_attribution_value(value: object) -> bool:
     return (isinstance(value, str) and bool(value)) or (isinstance(value, Mapping) and bool(value))
+
+
+async def _record_rescued_attempt(
+    call_id: str,
+    kwargs: ObjectMapping,
+    metadata: Mapping[str, object],
+    start_time: datetime,
+    end_time: datetime,
+) -> None:
+    """Write one failure row for a single failed attempt, keeping it out of the daily aggregates.
+
+    All attempts in a request share its ``litellm_call_id``, so the row id carries a suffix. Without it
+    the insert would collide with the sibling attempts, the terminal row and the success row, and
+    ``skip_duplicates`` would silently drop every one after the first.
+    """
+    from litellm.proxy import proxy_server
+
+    attempt_id: Final = f"{call_id}_attempt_{uuid.uuid4().hex[:12]}"
+    logged_object: Final = _str_keyed_fields(kwargs.get("standard_logging_object"))
+    attempt_kwargs: Final = {
+        **kwargs,
+        "litellm_call_id": attempt_id,
+        "standard_logging_object": {**logged_object, "id": attempt_id}
+        if logged_object
+        else kwargs.get("standard_logging_object"),
+        "litellm_params": {**_str_keyed_fields(kwargs.get("litellm_params")), "metadata": dict(metadata)},
+        "completion_start_time": kwargs.get("completion_start_time") or end_time,
+    }
+    payload: Final = get_logging_payload(
+        kwargs=dict(attempt_kwargs),
+        response_obj={},
+        start_time=start_time or datetime.now(timezone.utc),
+        end_time=end_time or datetime.now(timezone.utc),
+    )
+    await proxy_server.proxy_logging_obj.db_spend_update_writer._insert_spend_log_to_db(  # pyright: ignore[reportPrivateUsage]  # single-row insert, aggregates must not move
+        payload=payload,
+        prisma_client=proxy_server.prisma_client,
+    )
 
 
 def _upstream_api_base_fallback(existing_params: Mapping[str, object], request_data: Mapping[str, object]) -> object:
@@ -692,6 +732,52 @@ class _ProxyDBLogger(CustomLogger):
         self._spend_counters: Final = spend_counters
         self._failure_counter_wait_seconds: Final = failure_counter_wait_seconds
         self._pending_increments: Final[set[asyncio.Task[None]]] = set()  # mutable-ok: tasks leave when done
+
+    async def async_log_failure_event(
+        self, kwargs: ObjectMapping, response_obj: object, start_time: datetime, end_time: datetime
+    ) -> None:
+        """Record one row for a deployment attempt that failed, including one a retry or fallback rescued.
+
+        The proxy-level failure hook runs once, for the request's terminal outcome, so an attempt that a
+        fallback saves writes nothing. Those rows are what per-deployment error rates are counted from, so
+        without them a deployment that breaks half its attempts looks healthy. This writes to the spend log
+        table only, never the daily aggregates or the budget counters, because a rescued attempt cost the
+        caller nothing. Failures here are swallowed, since spend bookkeeping must not break the error path.
+        """
+        from litellm.proxy import proxy_server
+
+        call_id: Final = kwargs.get("litellm_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        if proxy_server.disable_spend_logs is True or _ProxyDBLogger._should_track_errors_in_db() is False:  # pyright: ignore[reportPrivateUsage]  # the writer's own setting read
+            return
+        metadata: Final = _str_keyed_fields(get_litellm_metadata_from_kwargs(kwargs=dict(kwargs)))
+        litellm_params: Final = _str_keyed_fields(kwargs.get("litellm_params"))
+        if not _should_track_cost_callback(
+            user_api_key=metadata.get("user_api_key"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict
+            user_id=metadata.get("user_api_key_user_id"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict
+            team_id=metadata.get("user_api_key_team_id"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict
+            end_user_id=get_end_user_id_for_cost_tracking(dict(litellm_params)),
+        ):
+            return
+        attempt_metadata: Final = {
+            **metadata,
+            "status": "failure",
+            "error_information": _str_keyed_fields(
+                _str_keyed_fields(kwargs.get("standard_logging_object")).get("error_information")
+            )
+            or metadata.get("error_information"),
+        }
+        try:
+            await _record_rescued_attempt(
+                call_id=call_id,
+                kwargs=kwargs,
+                metadata=attempt_metadata,
+                start_time=start_time,
+                end_time=end_time,
+            )
+        except Exception:
+            verbose_proxy_logger.exception("async_log_failure_event: failed to write the attempt failure row")
 
     async def async_log_success_event(
         self, kwargs: ObjectMapping, response_obj: object, start_time: datetime, end_time: datetime
