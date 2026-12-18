@@ -302,9 +302,11 @@ class UserAPIKeyAuthExceptionHandler:
             # is labeled — a fresh UserAPIKeyAuth here would drop everything auth had
             # already looked up (e.g. an expired key whose team/user is known). Copy
             # so the handler is side-effect-free for the caller's identity object.
-            user_api_key_dict = resolved_identity.model_copy() if resolved_identity is not None else UserAPIKeyAuth()
-            if resolved_identity is None:
-                user_api_key_dict = await _with_cached_key_identity(user_api_key_dict, api_key)
+            user_api_key_dict: Final = (
+                await _with_cached_key_identity(UserAPIKeyAuth(), api_key)
+                if resolved_identity is None
+                else resolved_identity.model_copy()
+            )
             user_api_key_dict.parent_otel_span = parent_otel_span
             user_api_key_dict.request_route = normalize_request_route(route)
             user_api_key_dict.api_key = user_api_key_dict.api_key or UserAPIKeyAuth(api_key=api_key).api_key

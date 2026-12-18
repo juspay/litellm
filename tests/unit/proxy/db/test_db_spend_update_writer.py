@@ -6671,3 +6671,78 @@ def test_unless_the_ledger_is_on_only_a_request_charged_to_a_customer_organizati
     capture_spend_logs_ledger_setting({"use_spend_logs_ledger": False})()
 
     assert request_uses_spend_logs_ledger(settings, charged) is ledger
+
+
+def _free_model_request(model: str) -> dict[str, object]:
+    return {
+        "model": model,
+        "custom_llm_provider": "hosted_vllm",
+        "litellm_params": {"model": f"hosted_vllm/{model}-backend", "metadata": {"user_api_key": "test-token"}},
+    }
+
+
+async def _record_one_request(
+    writer: DBSpendUpdateWriter, model: str, *, team_id: str | None = None, listed: str | None = None
+) -> None:
+    with (
+        patch.dict("os.environ", {"FREE_MODELS": listed if listed is not None else model}),
+        patch("litellm.proxy.proxy_server.disable_spend_logs", False),
+        patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
+        patch("litellm.proxy.proxy_server.litellm_proxy_budget_name", "test-budget"),
+    ):
+        await writer.update_database(
+            token="test-token",
+            user_id="test-user",
+            end_user_id=None,
+            team_id=team_id,
+            org_id=None,
+            kwargs=_free_model_request(model),
+            completion_response=MagicMock(),
+            start_time=datetime.now(timezone.utc),
+            end_time=datetime.now(timezone.utc),
+            response_cost=0.42,
+        )
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_free_model_request_records_its_spend_log_without_charging_budget_counters():
+    writer: Final = DBSpendUpdateWriter()
+    writer._insert_spend_log_to_db = AsyncMock()
+
+    await _record_one_request(writer, "free-alias", team_id="test-team")
+
+    writer._insert_spend_log_to_db.assert_awaited_once()
+    spend_log: Final = writer._insert_spend_log_to_db.call_args[1]["payload"]
+    assert spend_log["spend"] == 0.42
+
+    assert await writer.spend_update_queue.flush_all_updates_from_in_memory_queue() == []
+    daily: Final = await writer.daily_spend_update_queue.flush_all_updates_from_in_memory_queue()
+    assert [row["spend"] for bucket in daily for row in bucket.values()] == [0.42]
+
+
+@pytest.mark.asyncio
+async def test_a_model_absent_from_free_models_still_charges_every_budget_counter():
+    writer: Final = DBSpendUpdateWriter()
+    writer._insert_spend_log_to_db = AsyncMock()
+
+    await _record_one_request(writer, "some-other-model", team_id="test-team", listed="free-alias")
+
+    charged: Final = await writer.spend_update_queue.flush_all_updates_from_in_memory_queue()
+    assert {update["entity_type"] for update in charged} == {
+        Litellm_EntityType.USER,
+        Litellm_EntityType.KEY,
+        Litellm_EntityType.TEAM,
+        Litellm_EntityType.TEAM_MEMBER,
+    }
+
+
+@pytest.mark.parametrize("listed_name", ["request-alias", "hosted_vllm/request-alias-backend"])
+@pytest.mark.asyncio
+async def test_free_models_is_matched_against_either_the_alias_or_the_provider_model(listed_name: str):
+    writer: Final = DBSpendUpdateWriter()
+    writer._insert_spend_log_to_db = AsyncMock()
+
+    await _record_one_request(writer, "request-alias", listed=listed_name)
+
+    assert await writer.spend_update_queue.flush_all_updates_from_in_memory_queue() == []

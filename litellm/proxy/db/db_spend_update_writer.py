@@ -22,7 +22,7 @@ from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeAlias, TypeVar, cast, overload
 from urllib.parse import quote, unquote
 
-from pydantic import ConfigDict, TypeAdapter
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 from typing_extensions import LiteralString, ReadOnly, TypedDict
 
 import litellm
@@ -132,6 +132,7 @@ else:
 
 RESPONSES_SESSION_CALL_TYPES: Final = frozenset({CallTypes.responses.value, CallTypes.aresponses.value})
 _SPEND_METADATA_ADAPTER: Final = TypeAdapter(Mapping[str, object])
+_NESTED_PARAMS_ADAPTER: Final = TypeAdapter(Mapping[str, object])
 _CALL_KWARG_VALUE: Final = TypeAdapter(object)
 _JsonPayload: TypeAlias = Mapping[str, object] | Sequence[object] | str | int | float | bool | None
 _JSON_VALUE_ADAPTER: Final[TypeAdapter[_JsonPayload]] = TypeAdapter(
@@ -881,6 +882,43 @@ def _billable_cost(response_cost: float | None, payload: SpendLogsPayload) -> fl
     return billable_cost
 
 
+def _provider_model_name(request_fields: Mapping[str, object]) -> str | None:
+    """The provider model a request names inside ``litellm_params``, if it names one."""
+    try:
+        nested: Final = _NESTED_PARAMS_ADAPTER.validate_python(request_fields.get("litellm_params"))
+    except ValidationError:
+        return None
+    model: Final = nested.get("model")
+    return None if model is None else str(model)
+
+
+def _served_free_model(payload: SpendLogsPayload, request_fields: Mapping[str, object]) -> str | None:
+    """The FREE_MODELS entry that serves this request, if any.
+
+    Any of the four names a request carries can be the one the operator listed, since the alias,
+    the model group and the provider model each reach a different part of the payload.
+    """
+    from litellm.proxy.auth.auth_checks import free_models_from_env
+
+    free_models: Final = free_models_from_env()
+    if not free_models:
+        return None
+    candidates: Final[tuple[object, ...]] = (
+        payload.get("model"),  # pyright: ignore[reportUnknownMemberType]  # SpendLogsPayload is a legacy TypedDict whose .get widens to object
+        payload.get("model_group"),  # pyright: ignore[reportUnknownMemberType]  # same legacy TypedDict .get
+        request_fields.get("model"),
+        _provider_model_name(request_fields),
+    )
+    return next(
+        (
+            str(candidate).strip()
+            for candidate in candidates
+            if candidate is not None and str(candidate).strip() in free_models
+        ),
+        None,
+    )
+
+
 def _iso_timestamp(value: datetime | str) -> str:
     return value.isoformat() if isinstance(value, datetime) else value
 
@@ -1078,6 +1116,14 @@ class DBSpendUpdateWriter:
                     "disable_spend_logs=True. Skipping writing spend logs to db. Other spend updates - Key/User/Team table will still occur."
                 )
 
+            free_model: Final = _served_free_model(payload, request_fields)
+            if free_model is not None:
+                verbose_proxy_logger.info(
+                    "FREE_MODELS: not charging budget counters for %s, request %s still records its spend log "
+                    "and daily analytics",
+                    single_log_line(free_model),
+                    single_log_line(str(payload["request_id"])),
+                )
             if not use_ledger:
                 spawn_logging_task(
                     asyncio.get_running_loop(),
@@ -1094,6 +1140,7 @@ class DBSpendUpdateWriter:
                         payload=payload,
                         request_model_access_groups=get_request_model_access_groups(request_fields),
                         customer_hierarchy=customer_hierarchy,
+                        skip_budget_counters=free_model is not None,
                     ),
                     task_name="spend rollups",
                 )
@@ -1602,14 +1649,98 @@ class DBSpendUpdateWriter:
         request_model_access_groups: Sequence[str] = (),
         project_id: str | None = None,
         customer_hierarchy: CustomerHierarchyIds | None = None,
+        skip_budget_counters: bool = False,
     ):
         """
         Runs every spend-update helper for one request. Each helper goes through
         _run_spend_update_step so one failure never skips the sibling writes. The deepcopy
         isolates the daily spend helpers' payload from the spend-log queue entry and the caller.
+
+        skip_budget_counters leaves the user, key, team, org, project, customer, tag, agent and
+        model-group counters untouched, which is what a FREE_MODELS request needs, and still
+        writes every daily analytics table below.
         """
         payload_copy: Final = copy.deepcopy(payload)
         request_tags: Final = payload_copy.get("request_tags")
+        if not skip_budget_counters:
+            await self._apply_budget_counters(
+                response_cost=response_cost,
+                user_id=user_id,
+                hashed_token=hashed_token,
+                team_id=team_id,
+                org_id=org_id,
+                project_id=project_id,
+                end_user_id=end_user_id,
+                prisma_client=prisma_client,
+                litellm_proxy_budget_name=litellm_proxy_budget_name,
+                payload_copy=payload_copy,
+                request_model_access_groups=request_model_access_groups,
+                customer_hierarchy=customer_hierarchy,
+                request_tags=request_tags,
+            )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_customer_member_transaction",
+            self.add_spend_log_transaction_to_daily_customer_member_transaction(
+                payload_copy, customer_hierarchy, prisma_client
+            ),
+            payload=payload_copy,
+        )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_user_transaction",
+            self.add_spend_log_transaction_to_daily_user_transaction(payload=payload_copy, prisma_client=prisma_client),
+            payload=payload_copy,
+        )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_end_user_transaction",
+            self.add_spend_log_transaction_to_daily_end_user_transaction(
+                payload=payload_copy, prisma_client=prisma_client
+            ),
+            payload=payload_copy,
+        )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_agent_transaction",
+            self.add_spend_log_transaction_to_daily_agent_transaction(
+                payload=payload_copy, prisma_client=prisma_client
+            ),
+            payload=payload_copy,
+        )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_team_transaction",
+            self.add_spend_log_transaction_to_daily_team_transaction(payload=payload_copy, prisma_client=prisma_client),
+            payload=payload_copy,
+        )
+        self._record_request_error_safely(payload=payload_copy, prisma_client=prisma_client)
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_org_transaction",
+            self.add_spend_log_transaction_to_daily_org_transaction(
+                payload=payload_copy, org_id=org_id, prisma_client=prisma_client
+            ),
+            payload=payload_copy,
+        )
+        await self._run_spend_update_step(
+            "add_spend_log_transaction_to_daily_tag_transaction",
+            self.add_spend_log_transaction_to_daily_tag_transaction(payload=payload_copy, prisma_client=prisma_client),
+            payload=payload_copy,
+        )
+        await self._enqueue_model_usage_transaction(payload=payload_copy, prisma_client=prisma_client)
+
+    async def _apply_budget_counters(
+        self,
+        *,
+        response_cost: float | None,
+        user_id: str | None,
+        hashed_token: str | None,
+        team_id: str | None,
+        org_id: str | None,
+        project_id: str | None,
+        end_user_id: str | None,
+        prisma_client: PrismaClient | None,
+        litellm_proxy_budget_name: str | None,
+        payload_copy: SpendLogsPayload,
+        request_model_access_groups: Sequence[str],
+        customer_hierarchy: CustomerHierarchyIds | None,
+        request_tags: str | None,
+    ) -> None:
         await self._run_spend_update_step(
             "_update_user_db",
             self._update_user_db(
@@ -1665,57 +1796,12 @@ class DBSpendUpdateWriter:
             router=get_llm_router(),
         )
         await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_customer_member_transaction",
-            self.add_spend_log_transaction_to_daily_customer_member_transaction(
-                payload_copy, customer_hierarchy, prisma_client
-            ),
-            payload=payload_copy,
-        )
-        await self._run_spend_update_step(
             "_update_agent_db",
             self._update_agent_db(
                 response_cost=response_cost, agent_id=payload_copy.get("agent_id"), prisma_client=prisma_client
             ),
             payload=payload_copy,
         )
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_user_transaction",
-            self.add_spend_log_transaction_to_daily_user_transaction(payload=payload_copy, prisma_client=prisma_client),
-            payload=payload_copy,
-        )
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_end_user_transaction",
-            self.add_spend_log_transaction_to_daily_end_user_transaction(
-                payload=payload_copy, prisma_client=prisma_client
-            ),
-            payload=payload_copy,
-        )
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_agent_transaction",
-            self.add_spend_log_transaction_to_daily_agent_transaction(
-                payload=payload_copy, prisma_client=prisma_client
-            ),
-            payload=payload_copy,
-        )
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_team_transaction",
-            self.add_spend_log_transaction_to_daily_team_transaction(payload=payload_copy, prisma_client=prisma_client),
-            payload=payload_copy,
-        )
-        self._record_request_error_safely(payload=payload_copy, prisma_client=prisma_client)
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_org_transaction",
-            self.add_spend_log_transaction_to_daily_org_transaction(
-                payload=payload_copy, org_id=org_id, prisma_client=prisma_client
-            ),
-            payload=payload_copy,
-        )
-        await self._run_spend_update_step(
-            "add_spend_log_transaction_to_daily_tag_transaction",
-            self.add_spend_log_transaction_to_daily_tag_transaction(payload=payload_copy, prisma_client=prisma_client),
-            payload=payload_copy,
-        )
-        await self._enqueue_model_usage_transaction(payload=payload_copy, prisma_client=prisma_client)
 
     @staticmethod
     async def _run_spend_update_step(

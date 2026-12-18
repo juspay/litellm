@@ -6,6 +6,7 @@ from typing import Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Request
+from pydantic import TypeAdapter
 
 from litellm.litellm_core_utils.sensitive_data_masker import SensitiveDataMasker
 from litellm.proxy.common_utils.http_parsing_utils import (  # noqa: F401  # legacy module exports
@@ -14,6 +15,7 @@ from litellm.proxy.common_utils.http_parsing_utils import (  # noqa: F401  # leg
 )
 
 SENSITIVE_DATA_MASKER: Final = SensitiveDataMasker()
+_REQUEST_BODY_ADAPTER: Final = TypeAdapter(dict[str, object])
 
 # Dropped from every model/info payload, for every caller.
 _CREDENTIAL_KEYS: Final = frozenset(
@@ -132,9 +134,10 @@ async def get_custom_llm_provider_from_request_body(request: Request) -> str | N
 
     Safely reads the request body
     """
-    request_body: Final[dict] = await read_request_body(request=request) or {}
+    request_body: Final = _REQUEST_BODY_ADAPTER.validate_python(await read_request_body(request=request) or {})
     if "custom_llm_provider" in request_body:
-        return request_body["custom_llm_provider"]
+        provider: Final = request_body["custom_llm_provider"]
+        return None if provider is None else str(provider)
     return None
 
 
