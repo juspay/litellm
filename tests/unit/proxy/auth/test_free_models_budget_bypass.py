@@ -182,3 +182,15 @@ async def test_an_exhausted_key_may_fall_back_to_a_listed_model_but_not_a_paid_o
         await is_token_within_budget_for_model(model=_OTHER_PAID, valid_token=exhausted_key, llm_router=router)
         is False
     )
+
+
+@pytest.mark.parametrize(
+    ("listed", "requested"), [(" Paid-Model ", "paid-model"), ("paid-model", "PAID-MODEL"), ("paid-model", " paid-model ")]
+)
+def test_free_models_are_matched_ignoring_case(
+    monkeypatch: pytest.MonkeyPatch, router: Router, listed: str, requested: str
+) -> None:
+    monkeypatch.setenv(FREE_MODELS_ENV, listed)
+
+    assert is_model_cost_zero(requested, router) is True
+    assert is_model_cost_zero([requested, _OTHER_PAID], router) is False

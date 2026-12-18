@@ -6746,3 +6746,13 @@ async def test_free_models_is_matched_against_either_the_alias_or_the_provider_m
     await _record_one_request(writer, "request-alias", listed=listed_name)
 
     assert await writer.spend_update_queue.flush_all_updates_from_in_memory_queue() == []
+
+
+@pytest.mark.asyncio
+async def test_free_models_is_matched_against_the_request_ignoring_case():
+    writer: Final = DBSpendUpdateWriter()
+    writer._insert_spend_log_to_db = AsyncMock()
+
+    await _record_one_request(writer, "request-alias", listed=" Request-ALIAS ")
+
+    assert await writer.spend_update_queue.flush_all_updates_from_in_memory_queue() == []

@@ -547,12 +547,17 @@ FREE_MODELS_ENV: Final = "FREE_MODELS"
 
 
 def free_models_from_env() -> frozenset[str]:
-    """Model names the operator lists in ``FREE_MODELS`` (comma separated) as exempt from every budget check.
+    """Model names the operator lists in ``FREE_MODELS`` (comma separated, any case) as exempt from every budget check.
 
     Read on each call so an operator can change the list without restarting the router. Spend is still
     tracked for these models; only the budget refusal is waived.
     """
-    return frozenset(name.strip() for name in os.getenv(FREE_MODELS_ENV, "").split(",") if name.strip())
+    return frozenset(name.strip().lower() for name in os.getenv(FREE_MODELS_ENV, "").split(",") if name.strip())
+
+
+def is_free_model(model_name: object, free_models: frozenset[str]) -> bool:
+    """Whether ``model_name`` is listed in ``FREE_MODELS``, ignoring case and surrounding spaces."""
+    return str(model_name).strip().lower() in free_models
 
 
 def is_model_cost_zero(model: str | Sequence[str] | None, llm_router: RegistryReader | None) -> bool:
@@ -576,7 +581,7 @@ def is_model_cost_zero(model: str | Sequence[str] | None, llm_router: RegistryRe
     # Handle list of models
     model_list: Final = [model] if isinstance(model, str) else model
     free_models: Final = free_models_from_env()
-    priced_models: Final = [model_name for model_name in model_list if model_name not in free_models]
+    priced_models: Final = [model_name for model_name in model_list if not is_free_model(model_name, free_models)]
     if len(priced_models) < len(model_list):
         verbose_proxy_logger.debug("Budget checks waived for FREE_MODELS entries in %s", model_list)
     if model_list and not priced_models:

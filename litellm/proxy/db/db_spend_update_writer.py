@@ -898,7 +898,7 @@ def _served_free_model(payload: SpendLogsPayload, request_fields: Mapping[str, o
     Any of the four names a request carries can be the one the operator listed, since the alias,
     the model group and the provider model each reach a different part of the payload.
     """
-    from litellm.proxy.auth.auth_checks import free_models_from_env
+    from litellm.proxy.auth.auth_checks import free_models_from_env, is_free_model
 
     free_models: Final = free_models_from_env()
     if not free_models:
@@ -913,7 +913,7 @@ def _served_free_model(payload: SpendLogsPayload, request_fields: Mapping[str, o
         (
             str(candidate).strip()
             for candidate in candidates
-            if candidate is not None and str(candidate).strip() in free_models
+            if candidate is not None and is_free_model(candidate, free_models)
         ),
         None,
     )
