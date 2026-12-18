@@ -12619,42 +12619,60 @@ class TestStreamingClientDisconnectBilling:
         assert billed is False
 
 
-def _captures_logprobs(kwargs: dict, route_type: str = "acompletion", capable: bool = True) -> bool:
-    from litellm.proxy.common_request_processing import logprobs_capture_requested
-
-    return logprobs_capture_requested(data=kwargs, route_type=route_type, supports_logprobs=lambda: capable)
+_LOGPROBS_PARAMS: Final = ("logprobs", "top_logprobs", "return_token_ids")
 
 
-def test_a_capable_deployment_captures_logprobs_and_token_ids() -> None:
-    from litellm.proxy.common_request_processing import LOGPROBS_CAPTURE_PARAMS
+async def _pre_call_data(body: dict[str, object], route_type: str, path: str) -> dict:
+    from litellm.proxy.proxy_server import ProxyConfig as RealProxyConfig
 
-    assert LOGPROBS_CAPTURE_PARAMS == {"logprobs": True, "top_logprobs": 0, "return_token_ids": True}
-    assert _captures_logprobs({"model": "gpt-4o"}) is True
-
-
-@pytest.mark.parametrize("model", ["claude-3-5-sonnet-20241022", "vertex_ai/claude-3-5-sonnet@20240620"])
-def test_a_deployment_that_rejects_logprobs_never_sees_the_injected_parameter(model: str) -> None:
-    from litellm.proxy.common_request_processing import _litellm_model_supports_logprobs
-
-    assert _litellm_model_supports_logprobs(model) is False
-    assert _captures_logprobs({"model": model}, capable=False) is False
-
-
-def test_the_declared_capability_matches_what_the_provider_accepts() -> None:
-    from litellm.proxy.common_request_processing import _litellm_model_supports_logprobs
-
-    assert _litellm_model_supports_logprobs("gpt-4o") is True
-    assert _litellm_model_supports_logprobs("hosted_vllm/Qwen3-VL-30B-A3B-Instruct") is True
+    data, _ = await ProxyBaseLLMRequestProcessing(data=copy.deepcopy(body)).common_processing_pre_call_logic(
+        request=Request({"type": "http", "method": "POST", "path": path, "query_string": b"", "headers": []}),
+        general_settings={},
+        user_api_key_dict=ProxyUserAPIKeyAuth(api_key="sk-test", user_role=LitellmUserRoles.INTERNAL_USER),
+        proxy_logging_obj=ProxyLogging(user_api_key_cache=UserApiKeyCache()),
+        proxy_config=RealProxyConfig(),
+        route_type=route_type,
+    )
+    return data
 
 
-@pytest.mark.parametrize("route_type", ["aresponses", "aembedding", "acompletion_stream"])
-def test_only_the_routes_that_can_carry_logprobs_are_touched(route_type: str) -> None:
-    assert _captures_logprobs({"model": "gpt-4o"}, route_type=route_type) is False
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route_type", "path", "body"),
+    [
+        ("acompletion", "/v1/chat/completions", {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}),
+        ("atext_completion", "/v1/completions", {"model": "gpt-3.5-turbo-instruct", "prompt": "hi"}),
+        (
+            "acompletion",
+            "/v1/chat/completions",
+            {"model": "hosted_vllm/Qwen3-VL-30B-A3B-Instruct", "messages": [{"role": "user", "content": "hi"}]},
+        ),
+    ],
+)
+async def test_a_request_that_asks_for_no_logprobs_reaches_the_provider_without_them(
+    route_type: str, path: str, body: dict[str, object]
+) -> None:
+    data: Final = await _pre_call_data(body, route_type, path)
+
+    assert [param for param in _LOGPROBS_PARAMS if param in data] == []
 
 
-@pytest.mark.parametrize("caller_choice", [{"logprobs": False}, {"top_logprobs": 0}, {"return_token_ids": False}])
-def test_a_callers_own_choice_is_never_overridden(caller_choice: dict) -> None:
-    assert _captures_logprobs({"model": "gpt-4o", **caller_choice}) is False
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller_choice",
+    [
+        {"logprobs": True, "top_logprobs": 5, "return_token_ids": True},
+        {"logprobs": False},
+        {"top_logprobs": 0},
+        {"return_token_ids": True},
+    ],
+)
+async def test_logprobs_the_caller_sets_are_passed_through_unchanged(caller_choice: dict[str, object]) -> None:
+    body: Final = {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], **caller_choice}
+
+    data: Final = await _pre_call_data(body, "acompletion", "/v1/chat/completions")
+
+    assert {param: data[param] for param in _LOGPROBS_PARAMS if param in data} == caller_choice
 
 
 def _apply_stream_usage_tracking(

@@ -774,47 +774,6 @@ def model_deployments_support_stream_options(
     return all(_litellm_model_supports_stream_options(m) for m in candidate_models)
 
 
-@lru_cache(maxsize=512)
-def _litellm_model_supports_logprobs(litellm_model: str) -> bool:
-    try:
-        supported_params: Final = get_supported_openai_params(model=litellm_model)
-    except Exception:  # noqa: BLE001  # unmapped or malformed model strings skip capture, they do not fail the request
-        return False
-    return supported_params is not None and "logprobs" in supported_params
-
-
-def model_deployments_support_logprobs(model: object, llm_router: Router | None, team_id: str | None) -> bool:
-    if not isinstance(model, str):
-        return False
-    deployment_models: Final = (
-        llm_router.registry().names(model, kind="litellm_models", team_id=team_id) if llm_router is not None else ()
-    )
-    candidate_models: Final = deployment_models if deployment_models else (model,)
-    return bool(candidate_models) and all(_litellm_model_supports_logprobs(m) for m in candidate_models)
-
-
-_LOGPROBS_CAPTURE_ROUTE_TYPES: Final = ("acompletion", "atext_completion")
-LOGPROBS_CAPTURE_PARAMS: Final[Mapping[str, object]] = MappingProxyType(
-    {"logprobs": True, "top_logprobs": 0, "return_token_ids": True}
-)
-
-
-def logprobs_capture_requested(
-    data: Mapping[object, object],
-    route_type: str,
-    supports_logprobs: Callable[[], bool],
-) -> bool:
-    """Capture logprobs and token ids for the training log only where the caller asked for nothing
-    and the deployment declares logprobs, so a provider that rejects them never sees an injected
-    parameter and a caller's own choice is never overridden."""
-    if route_type not in _LOGPROBS_CAPTURE_ROUTE_TYPES:
-        return False
-    requested: Final = (data.get("logprobs"), data.get("top_logprobs"), data.get("return_token_ids"))
-    if any(value is not None for value in requested):
-        return False
-    return supports_logprobs()
-
-
 _STREAM_USAGE_FLAGS: Final = ("_litellm_strip_stream_usage", STREAM_USAGE_INJECTED_FIELD)
 _STREAM_USAGE_TRACKED_ROUTES: Final = frozenset({"acompletion", "atext_completion"})
 
@@ -3479,17 +3438,6 @@ class ProxyBaseLLMRequestProcessing:
             )
         )
         ### CALL HOOKS ### - modify/reject incoming data before calling the model
-        if logprobs_capture_requested(
-            data=self.data,
-            route_type=route_type,
-            supports_logprobs=lambda: model_deployments_support_logprobs(
-                model=self.data.get("model"),
-                llm_router=llm_router,
-                team_id=user_api_key_dict.team_id,
-            ),
-        ):
-            self.data.update(LOGPROBS_CAPTURE_PARAMS)
-
         ## LOGGING OBJECT ## - initialize logging object for logging success/failure events for call
         ## IMPORTANT Note: - initialize this before running pre-call checks. Ensures we log rejected requests to langfuse.
         self.route_type = route_type
