@@ -196,7 +196,7 @@ def _streaming_model_list(silent_model: object) -> list[dict[str, object]]:
 
 
 @pytest.mark.asyncio
-async def test_streaming_shadow_is_streamed_and_drained_async(recording_logger):
+async def test_streaming_primary_produces_a_non_streaming_shadow_without_stream_options_async(recording_logger):
     router = Router(model_list=_streaming_model_list("shadow-a"))
     response = await router.acompletion(
         model="primary-model",
@@ -213,13 +213,28 @@ async def test_streaming_shadow_is_streamed_and_drained_async(recording_logger):
     shadow_successes = recording_logger.shadow_successes()
     assert len(shadow_successes) == 1
     shadow = shadow_successes[0]
-    assert shadow["stream"] is True
-    assert shadow["stream_options"] == {"include_usage": True}
+    assert shadow["stream"] is False
+    assert shadow.get("stream_options") is None
     assert shadow["litellm_params"]["metadata"]["model_group"] == "shadow-a"
-    assert shadow["async_complete_streaming_response"] is not None
 
 
-def test_streaming_shadow_is_streamed_and_drained_sync(recording_logger):
+def test_silent_kwargs_drop_stream_options_without_mutating_primary_kwargs() -> None:
+    from litellm.router_rust.invoke.endpoints import _silent_kwargs  # pyright: ignore[reportPrivateUsage]  # direct regression coverage for the moved fork helper
+
+    kwargs: Final = {
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "metadata": {"foo": "bar"},
+    }
+
+    silent: Final = _silent_kwargs(kwargs)
+
+    assert silent["stream"] is False
+    assert "stream_options" not in silent
+    assert kwargs["stream_options"] == {"include_usage": True}
+
+
+def test_streaming_primary_produces_a_non_streaming_shadow_sync(recording_logger):
     router = Router(model_list=_streaming_model_list("shadow-a"))
     response = router.completion(
         model="primary-model",
@@ -234,9 +249,8 @@ def test_streaming_shadow_is_streamed_and_drained_sync(recording_logger):
 
     shadow_successes = recording_logger.shadow_successes()
     assert len(shadow_successes) == 1
-    assert shadow_successes[0]["stream"] is True
+    assert shadow_successes[0]["stream"] is False
     assert shadow_successes[0]["litellm_params"]["metadata"]["model_group"] == "shadow-a"
-    assert shadow_successes[0]["async_complete_streaming_response"] is not None
 
 
 @pytest.mark.asyncio
@@ -259,7 +273,7 @@ async def test_multiple_shadow_targets_fan_out_async(recording_logger):
     assert model_groups == ["shadow-a", "shadow-b"]
     shadow_metadatas = [call["litellm_params"]["metadata"] for call in shadow_successes]
     assert shadow_metadatas[0] is not shadow_metadatas[1]
-    assert all(call["stream"] is True for call in shadow_successes)
+    assert all(call["stream"] is False for call in shadow_successes)
     assert "is_silent_experiment" not in metadata
     assert metadata.get("model_group") != "shadow-a"
     primary_successes = [call for call in recording_logger.success_kwargs if call not in shadow_successes]

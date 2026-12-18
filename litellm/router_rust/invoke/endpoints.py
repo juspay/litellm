@@ -1799,6 +1799,8 @@ def _silent_kwargs(kwargs: Mapping[str, object]) -> dict[str, object]:  # mutabl
     if isinstance(metadata, dict):
         metadata.pop("litellm_parent_otel_span", None)  # pyright: ignore[reportUnknownMemberType]  # the request's metadata dict
         metadata["is_silent_experiment"] = True
+    silent["stream"] = False
+    silent.pop("stream_options", None)  # pyright: ignore[reportUnknownMemberType]  # litellm's untyped request kwargs
     silent.pop("litellm_call_id", None)  # pyright: ignore[reportUnknownMemberType]  # litellm's untyped helpers and request values
     silent.pop("litellm_logging_obj", None)  # pyright: ignore[reportUnknownMemberType]  # litellm's untyped helpers and request values
     silent.pop("standard_logging_object", None)  # pyright: ignore[reportUnknownMemberType]  # litellm's untyped helpers and request values
