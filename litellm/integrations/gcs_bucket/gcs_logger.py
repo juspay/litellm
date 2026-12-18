@@ -7,6 +7,7 @@ newline-delimited JSON with a `date` partition column.
 
 import json
 import os
+import re
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -19,6 +20,12 @@ from litellm._logging import verbose_logger
 from litellm._uuid import uuid
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
+from litellm.integrations.gcs_bucket.log_encryption import (
+    LogEncryptionConfig,
+    encrypt_log_payload,
+    encrypted_object_name,
+    try_load_encryption_config_from_env,
+)
 from litellm.litellm_core_utils.attribute_shapes import has_attributes
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, attribute_or_none, length_of
 
@@ -283,6 +290,31 @@ def upload_object_name(log_type: str, correlation_id: str, now: datetime) -> str
     return f"{log_type}/date={now.strftime('%Y-%m-%d')}/{now.strftime('%H-%M-%S')}_{correlation_id}.json"
 
 
+def gcs_filename_user_part(email: object) -> str:
+    """The user segment BigQuery and a human can read in an object name, derived from the log email."""
+    if not email:
+        return "unknown"
+    local_part: Final = str(email).split("@", 1)[0]
+    sanitized: Final = re.sub(r"[^A-Za-z0-9]+", "_", local_part).strip("_")
+    return sanitized or "unknown"
+
+
+def payload_user_part(payload: Mapping[str, object]) -> str:
+    """The user segment BigQuery and a human can read in an object name, derived from the log email."""
+    user: Final = as_str_mapping(payload.get("user")) or _EMPTY
+    return gcs_filename_user_part(user.get("email"))
+
+
+def envelope_metadata(payload: Mapping[str, object], log_type: str, now: datetime) -> Mapping[str, str]:
+    return {
+        "log_type": log_type,
+        "correlation_id": str(payload.get("correlation_id") or ""),
+        "date": now.strftime("%Y-%m-%d"),
+        "timestamp": now.strftime("%H-%M-%S"),
+        "user": payload_user_part(payload),
+    }
+
+
 def _resolved_metadata(litellm_params: Mapping[str, object]) -> tuple[Mapping[str, object], Mapping[str, object]]:
     litellm_metadata: Final = as_str_mapping(litellm_params.get("litellm_metadata")) or _EMPTY
     metadata: Final = as_str_mapping(litellm_params.get("metadata")) or litellm_metadata
@@ -374,12 +406,59 @@ class ProductionGCSLogger(CustomLogger):
         self.error_bucket_name = os.getenv("GCS_ERROR_BUCKET_NAME")
         self.service_account_path = os.getenv("GCS_PATH_SERVICE_ACCOUNT")
         self.gcs_base = GCSBucketBase(bucket_name=self.success_bucket_name)
+        self.encryption_config, self.encryption_config_error = try_load_encryption_config_from_env()
+        if self.encryption_config is not None:
+            verbose_logger.info("GCS log encryption is enabled, payloads are written as KMS-wrapped envelopes")
+        elif self.encryption_config_error is not None:
+            verbose_logger.error(
+                "GCS log encryption is misconfigured, uploads are skipped rather than written in plaintext: %s",
+                self.encryption_config_error,
+            )
         if not self.success_bucket_name or not self.error_bucket_name:
             verbose_logger.warning("GCS bucket names are not set, GCS logging is disabled")
             return
         verbose_logger.info("GCS logging enabled for %s and %s", self.success_bucket_name, self.error_bucket_name)
 
+    def _upload_target(self, payload: Mapping[str, object], log_type: str, now: datetime) -> "tuple[str, str] | None":
+        """The object name and body to upload, or None when encryption is misconfigured.
+
+        Fail closed: a half-configured key means a plaintext log would reach the bucket, so the upload is
+        dropped instead.
+        """
+        if self.encryption_config_error is not None:
+            verbose_logger.error(
+                "GCS log encryption is misconfigured, refusing to write a plaintext log: %s",
+                self.encryption_config_error,
+            )
+            return None
+        user_part: Final = payload_user_part(payload)
+        object_name: Final = upload_object_name(
+            log_type=log_type,
+            correlation_id=f"{user_part}_{payload.get('correlation_id') or uuid.uuid4()}",
+            now=now,
+        )
+        body: Final = json.dumps(payload, default=str)
+        return object_name, self._encrypted_if_configured(body, payload, object_name, log_type, now)
+
+    def _encrypted_if_configured(
+        self, body: str, payload: Mapping[str, object], object_name: str, log_type: str, now: datetime
+    ) -> str:
+        config: Final[LogEncryptionConfig | None] = self.encryption_config
+        if config is None:
+            return body
+        return encrypt_log_payload(
+            body,
+            config,
+            object_name=object_name,
+            metadata=envelope_metadata(payload, log_type, now),
+        )
+
     async def _upload(self, payload: Mapping[str, object], bucket_name: str, log_type: str, now: datetime) -> None:
+        target: Final = self._upload_target(payload, log_type, now)
+        if target is None:
+            return
+        object_name, body = target
+        upload_name: Final = encrypted_object_name(object_name) if self.encryption_config is not None else object_name
         headers: Final = await self.gcs_base.construct_request_headers(
             service_account_json=self.service_account_path,
             vertex_instance=None,
@@ -387,12 +466,8 @@ class ProductionGCSLogger(CustomLogger):
         await self.gcs_base._log_json_data_on_gcs(  # pyright: ignore[reportPrivateUsage]  # GCSBucketBase exposes no single-object upload
             headers=headers,
             bucket_name=bucket_name,
-            object_name=upload_object_name(
-                log_type=log_type,
-                correlation_id=str(payload.get("correlation_id") or uuid.uuid4()),
-                now=now,
-            ),
-            logging_payload=json.dumps(payload, default=str),
+            object_name=upload_name,
+            logging_payload=body,
         )
 
     async def async_log_success_event(
