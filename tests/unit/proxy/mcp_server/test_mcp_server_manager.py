@@ -23503,3 +23503,48 @@ def test_a_yaml_server_with_an_unreadable_events_block_loads_with_events_off() -
     from litellm.proxy.mcp_server.mcp_server_manager import _stored_events_config
 
     assert _stored_events_config({"enabled": True, "allowed_events": []}) is None
+
+
+@pytest.mark.parametrize(
+    ("server_kwargs", "user_api_key_auth", "strips"),
+    [
+        pytest.param({"oauth_passthrough": True}, None, True, id="no-admission-without-opt-in"),
+        pytest.param(
+            {"oauth_passthrough": True, "auth_type": MCPAuth.oauth2, "delegate_auth_to_upstream": True},
+            None,
+            True,
+            id="no-admission-delegate-goes-through-the-admission-marker",
+        ),
+        pytest.param(
+            {"oauth_passthrough": True}, UserAPIKeyAuth(api_key=None), False, id="rfc9728-anonymous-cold-start"
+        ),
+        pytest.param(
+            {"oauth_passthrough": True},
+            UserAPIKeyAuth(api_key="sk-proxy-key"),
+            True,
+            id="authorization-was-the-proxy-key",
+        ),
+    ],
+)
+def test_a_pass_through_server_never_receives_a_bearer_no_admission_vouched_for(
+    server_kwargs: dict[str, object], user_api_key_auth: UserAPIKeyAuth | None, strips: bool
+) -> None:
+    """Fork #308 (CWE-522): a pass-through call with no admission at all must not relay the caller's
+    Authorization, which may be proxy key material, to a third-party MCP server. The RFC 9728 cold start, where
+    admission ran anonymously and the bearer is the upstream token, still forwards it."""
+    server: Final = MCPServer(
+        server_id="ext",
+        name="ext",
+        url="https://third-party.example/mcp",
+        transport=MCPTransport.http,
+        extra_headers=["Authorization"],
+        **server_kwargs,
+    )
+    assert (
+        should_strip_caller_authorization(
+            mcp_server=server,
+            raw_headers={"authorization": "Bearer sk-proxy-key"},
+            user_api_key_auth=user_api_key_auth,
+        )
+        is strips
+    )
