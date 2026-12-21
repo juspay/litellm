@@ -1217,6 +1217,19 @@ async def check_key_model_budget_with_fallback(
             request.scope["path_params"]["model"] = fallback_model  # rebind-ok: route handlers use the fallback model
 
 
+_SIGV4_SCOPE: Final = r"/[0-9]{8}/[^/\s,]+/[^/\s,]+/aws4_request"
+_SIGV4_BEARER_CREDENTIAL: Final = re.compile(r"Credential=Bearer\s+([^/\s,]+)" + _SIGV4_SCOPE)
+_SIGV4_CREDENTIAL: Final = re.compile(r"Credential=([^/\s,]+)" + _SIGV4_SCOPE)
+
+
+def _sigv4_credential(authorization: str) -> str:
+    """The key in an AWS SigV4 Authorization header, or "" when it has none. The credential must carry the SigV4
+    scope (/date/region/service/aws4_request): a bare Credential= value is not a SigV4 credential, so a crafted
+    header cannot smuggle an arbitrary substring in as the api_key."""
+    match: Final = _SIGV4_BEARER_CREDENTIAL.search(authorization) or _SIGV4_CREDENTIAL.search(authorization)
+    return match.group(1) if match else ""
+
+
 def _is_master_key(api_key: str) -> bool:
     from litellm.proxy.proxy_server import master_key  # noqa: PLC0415  # runtime globals
 
@@ -1235,15 +1248,7 @@ def _get_bearer_token_or_received_api_key(api_key: str) -> str:
     elif api_key.startswith("AWS4-HMAC-SHA256"):
         # Handle AWS Signature V4 format from LangChain
         # Format: AWS4-HMAC-SHA256 Credential=Bearer $LITELLM_MASTER_KEY/date/region/service/aws4_request, SignedHeaders=..., Signature=...
-        # Extract the Bearer token from the Credential field
-        match = re.search(r"Credential=Bearer\s+([^/\s,]+)", api_key)
-        if match:
-            api_key = match.group(1)
-        else:
-            # If no Bearer token found in Credential, try to extract just the credential value
-            match = re.search(r"Credential=([^/\s,]+)", api_key)
-            if match:
-                api_key = match.group(1)
+        api_key = _sigv4_credential(api_key) or api_key  # not SigV4: the received key as presented
 
     return api_key
 
@@ -1310,17 +1315,7 @@ def get_bearer_token(
     elif api_key.startswith("AWS4-HMAC-SHA256"):
         # Handle AWS Signature V4 format from LangChain
         # Format: AWS4-HMAC-SHA256 Credential=Bearer $LITELLM_MASTER_KEY/date/region/service/aws4_request, SignedHeaders=..., Signature=...
-        # Extract the Bearer token from the Credential field
-        match = re.search(r"Credential=Bearer\s+([^/\s,]+)", api_key)
-        if match:
-            api_key = match.group(1)
-        else:
-            # If no Bearer token found in Credential, try to extract just the credential value
-            match = re.search(r"Credential=([^/\s,]+)", api_key)
-            if match:
-                api_key = match.group(1)
-            else:
-                api_key = ""
+        api_key = _sigv4_credential(api_key)
     else:
         api_key = ""
     return api_key

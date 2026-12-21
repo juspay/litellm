@@ -1007,7 +1007,9 @@ async def test_virtual_key_max_budget_decides_a_queued_chat_call(monkeypatch, sp
     monkeypatch.setattr(litellm.proxy.proxy_server, "master_key", MASTER_KEY)
     monkeypatch.setattr(litellm.proxy.proxy_server, "prisma_client", _NoMembershipRowPrisma())
 
-    headers: Final = [(b"authorization", b"Bearer sk-ant-oat-test"), (b"x-litellm-api-key", key.encode())] if oauth else []
+    headers: Final = (
+        [(b"authorization", b"Bearer sk-ant-oat-test"), (b"x-litellm-api-key", key.encode())] if oauth else []
+    )
     request: Final = Request(scope={"type": "http", "method": "POST", "path": route, "headers": headers})
     request._url = URL(url=route)
 
@@ -3079,6 +3081,21 @@ async def _presented_key(pairs: tuple[tuple[str, str], ...]) -> str | None:
         pytest.param((("authorization", _AWS_BEARER),), "sk-1", id="aws_bearer"),
         pytest.param((("authorization", _AWS_PLAIN),), "AKIA1", id="aws_credential"),
         pytest.param((("authorization", "AWS4-HMAC-SHA256 Signature=abc"),), "", id="aws_without_credential"),
+        pytest.param(
+            (("authorization", "AWS4-HMAC-SHA256 Credential=sk-victim1, SignedHeaders=host, Signature=abc"),),
+            "",
+            id="aws_credential_without_scope",
+        ),
+        pytest.param(
+            (("authorization", "AWS4-HMAC-SHA256 Credential=Bearer sk-victim1, SignedHeaders=host"),),
+            "",
+            id="aws_bearer_without_scope",
+        ),
+        pytest.param(
+            (("authorization", "AWS4-HMAC-SHA256 Credential=sk-1/2024/us-east-1/bedrock/aws4_request, Signature=a"),),
+            "",
+            id="aws_scope_with_a_malformed_date",
+        ),
         pytest.param((("x-litellm-api-key", "Bearer sk-1"),), "sk-1", id="litellm_header_bearer"),
         pytest.param((("x-litellm-api-key", "sk-1"),), "sk-1", id="litellm_header_raw"),
         pytest.param((("x-litellm-api-key", "BEARER sk-1"),), "sk-1", id="litellm_header_uppercase_bearer"),
