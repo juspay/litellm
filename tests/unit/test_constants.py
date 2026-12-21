@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 
 import importlib
+from typing import Final
 
 import litellm
 from litellm import constants, get_llm_provider, MorphChatConfig
@@ -213,6 +214,72 @@ def test_request_timeout_counts_as_explicit_only_when_it_parses(
         importlib.reload(litellm.constants)
         assert litellm.constants.request_timeout == expected_timeout
         assert litellm.constants.request_timeout_explicitly_set is expected_explicit
+    finally:
+        monkeypatch.undo()
+        importlib.reload(litellm.constants)
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    (
+        ({}, (True, 30, 10, 3)),
+        (
+            {
+                "AIOHTTP_TCP_KEEPALIVE": "true",
+                "AIOHTTP_TCP_KEEPALIVE_IDLE": "7",
+                "AIOHTTP_TCP_KEEPALIVE_INTVL": "8",
+                "AIOHTTP_TCP_KEEPALIVE_CNT": "9",
+                "AIOHTTP_SO_KEEPALIVE": "false",
+                "AIOHTTP_TCP_KEEPIDLE": "60",
+                "AIOHTTP_TCP_KEEPINTVL": "30",
+                "AIOHTTP_TCP_KEEPCNT": "5",
+            },
+            (True, 7, 8, 9),
+        ),
+        (
+            {
+                "AIOHTTP_SO_KEEPALIVE": "1",
+                "AIOHTTP_TCP_KEEPIDLE": "17",
+                "AIOHTTP_TCP_KEEPINTVL": "18",
+                "AIOHTTP_TCP_KEEPCNT": "19",
+            },
+            (True, 17, 18, 19),
+        ),
+        ({"AIOHTTP_TCP_KEEPALIVE": "false", "AIOHTTP_SO_KEEPALIVE": "1"}, (False, 30, 10, 3)),
+    ),
+    ids=("fork-defaults", "preferred-variables-win", "upstream-fallbacks", "preferred-disable-wins"),
+)
+def test_aiohttp_keepalive_preserves_fork_environment_compatibility(
+    monkeypatch: pytest.MonkeyPatch, environment: dict[str, str], expected: tuple[bool, int, int, int]
+) -> None:
+    names: Final = (
+        "AIOHTTP_TCP_KEEPALIVE",
+        "AIOHTTP_TCP_KEEPALIVE_IDLE",
+        "AIOHTTP_TCP_KEEPALIVE_INTVL",
+        "AIOHTTP_TCP_KEEPALIVE_CNT",
+        "AIOHTTP_SO_KEEPALIVE",
+        "AIOHTTP_TCP_KEEPIDLE",
+        "AIOHTTP_TCP_KEEPINTVL",
+        "AIOHTTP_TCP_KEEPCNT",
+    )
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    try:
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+        reloaded: Final = importlib.reload(litellm.constants)
+        assert (
+            reloaded.AIOHTTP_SO_KEEPALIVE,
+            reloaded.AIOHTTP_TCP_KEEPIDLE,
+            reloaded.AIOHTTP_TCP_KEEPINTVL,
+            reloaded.AIOHTTP_TCP_KEEPCNT,
+        ) == expected
+        assert (
+            reloaded.AIOHTTP_TCP_KEEPALIVE,
+            reloaded.AIOHTTP_TCP_KEEPALIVE_IDLE,
+            reloaded.AIOHTTP_TCP_KEEPALIVE_INTVL,
+            reloaded.AIOHTTP_TCP_KEEPALIVE_CNT,
+        ) == expected
     finally:
         monkeypatch.undo()
         importlib.reload(litellm.constants)

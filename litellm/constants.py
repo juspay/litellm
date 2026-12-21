@@ -409,16 +409,29 @@ AIOHTTP_CONNECTOR_LIMIT: Final = get_env_int("AIOHTTP_CONNECTOR_LIMIT", 1000)
 AIOHTTP_CONNECTOR_LIMIT_PER_HOST: Final = get_env_int("AIOHTTP_CONNECTOR_LIMIT_PER_HOST", 500)
 AIOHTTP_KEEPALIVE_TIMEOUT: Final = get_env_int("AIOHTTP_KEEPALIVE_TIMEOUT", 15)
 AIOHTTP_TTL_DNS_CACHE: Final = get_env_int("AIOHTTP_TTL_DNS_CACHE", 300)
-# TCP keep-alive (SO_KEEPALIVE) — opt-in. Required when running behind NAT/LBs
+# TCP keep-alive (SO_KEEPALIVE). Required when running behind NAT/LBs
 # whose idle timeout is shorter than provider response timeouts (e.g. AWS NAT
 # Gateway: 350s vs OpenAI/Azure: 600s). Without this, the kernel sends nothing
 # during a long provider call and the NAT reaps the flow before the response
 # arrives. Enabling SO_KEEPALIVE makes the kernel emit TCP probes that reset
 # the NAT idle timer.
-AIOHTTP_SO_KEEPALIVE: Final = os.getenv("AIOHTTP_SO_KEEPALIVE", "False").lower() == "true"
-AIOHTTP_TCP_KEEPIDLE: Final = get_env_int("AIOHTTP_TCP_KEEPIDLE", 60)
-AIOHTTP_TCP_KEEPINTVL: Final = get_env_int("AIOHTTP_TCP_KEEPINTVL", 30)
-AIOHTTP_TCP_KEEPCNT: Final = get_env_int("AIOHTTP_TCP_KEEPCNT", 5)
+AIOHTTP_TCP_KEEPALIVE: Final = os.getenv(
+    "AIOHTTP_TCP_KEEPALIVE", os.getenv("AIOHTTP_SO_KEEPALIVE", "True")
+).lower() in ("true", "1")
+AIOHTTP_TCP_KEEPALIVE_IDLE: Final = get_env_int(
+    "AIOHTTP_TCP_KEEPALIVE_IDLE", get_env_int("AIOHTTP_TCP_KEEPIDLE", 30)
+)
+AIOHTTP_TCP_KEEPALIVE_INTVL: Final = get_env_int(
+    "AIOHTTP_TCP_KEEPALIVE_INTVL", get_env_int("AIOHTTP_TCP_KEEPINTVL", 10)
+)
+AIOHTTP_TCP_KEEPALIVE_CNT: Final = get_env_int(
+    "AIOHTTP_TCP_KEEPALIVE_CNT", get_env_int("AIOHTTP_TCP_KEEPCNT", 3)
+)
+# Backward-compatible aliases for the upstream environment names.
+AIOHTTP_SO_KEEPALIVE: Final = AIOHTTP_TCP_KEEPALIVE
+AIOHTTP_TCP_KEEPIDLE: Final = AIOHTTP_TCP_KEEPALIVE_IDLE
+AIOHTTP_TCP_KEEPINTVL: Final = AIOHTTP_TCP_KEEPALIVE_INTVL
+AIOHTTP_TCP_KEEPCNT: Final = AIOHTTP_TCP_KEEPALIVE_CNT
 # enable_cleanup_closed is only needed for Python versions with the SSL leak bug
 # Fixed in Python 3.12.7+ and 3.13.1+ (see https://github.com/python/cpython/pull/118960)
 # Reference: https://github.com/aio-libs/aiohttp/blob/master/aiohttp/connector.py#L74-L78
