@@ -3539,7 +3539,9 @@ def test_update_github_app_validates_merged_values_before_storage(credential_sto
 
 
 @pytest.mark.parametrize("blank", ["", "   "])
-def test_create_github_app_never_stores_a_blank_app_field(credential_store: _InstallCredentialStore, blank: str) -> None:
+def test_create_github_app_never_stores_a_blank_app_field(
+    credential_store: _InstallCredentialStore, blank: str
+) -> None:
     credential_store(create=AsyncMock())
     response: Final = _create_credential(
         {
@@ -3712,3 +3714,29 @@ def test_invalid_uploaded_app_key_is_rejected_without_echoing_it(
     assert response.status_code == 400
     assert pem not in response.text
     create.assert_not_awaited()
+
+
+def test_credential_info_fields_named_like_secrets_are_masked_on_every_read(credential_store):
+    """credential_info is free-form, so an admin can park a secret in it. The list and by-name reads mask such a
+    field like credential_values (fork #308) and leave the descriptive fields readable."""
+    secret = "topsecret-service-account-value"
+    credential_store(
+        in_memory=(
+            CredentialItem(
+                credential_name="with-info",
+                credential_values={"api_key": "sk-supersecret-1234"},
+                credential_info={"custom_llm_provider": "openai", "description": "prod", "client_secret": secret},
+            ),
+        )
+    )
+
+    listed = {entry["credential_name"]: entry for entry in _list_credentials().json()["credentials"]}["with-info"]
+    by_name = _call_as("GET", "/credentials/by_name/with-info").json()
+
+    for view in (listed, by_name):
+        info = view["credential_info"]
+        assert info["custom_llm_provider"] == "openai"
+        assert info["description"] == "prod"
+        assert info["client_secret"] != secret
+        assert "*" in info["client_secret"]
+        assert secret not in json.dumps(view)

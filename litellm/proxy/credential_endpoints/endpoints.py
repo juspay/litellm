@@ -295,11 +295,17 @@ def _not_found_unless_config_defined(credential_name: str, not_found_detail: str
 
 
 def _credential_view(credential: CredentialItem, credential_values: Mapping[str, object]) -> CredentialView:
+    """A credential as the list and by-name endpoints return it. credential_info is free-form, so any field whose
+    name reads as a secret is masked like credential_values (fork #308); descriptive fields stay readable."""
     return CredentialView(
         credential_name=credential.credential_name,
         display_name=credential.display_name,
         credential_values=credential_values,
-        credential_info=credential.credential_info,
+        credential_info=None
+        if credential.credential_info is None
+        else get_masked_values(
+            credential.credential_info, unmasked_length=_MASK_UNMASKED_LENGTH, number_of_asterisks=_MASK_ASTERISKS
+        ),
         source=credential.source,
     )
 
