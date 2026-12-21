@@ -2087,7 +2087,7 @@ async def test_customer_headers_follow_authenticated_policy(
     request._body = b'{"model":"test-model","metadata":{"required_customer_headers":[]}}'
     monkeypatch.setenv("OAUTH_TOKEN_INFO_ENDPOINT", "https://identity.test/token-info")
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"team_id": "header-team"}))
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"active": True, "role": "internal_user", "team_id": "header-team"}))
     ) as identity_client:
         monkeypatch.setattr("litellm.proxy.auth.oauth2_check.get_async_httpx_client", lambda **_: identity_client)
         if with_headers or missing is None:

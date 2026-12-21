@@ -3236,7 +3236,7 @@ class TestMCPDelegateAuthToUpstream:
         from litellm.types.mcp import MCPAuth
 
         async def introspect(outbound: httpx.Request, **kwargs: object) -> httpx.Response:
-            return httpx.Response(provider_status, request=outbound, json={"active": active, "sub": "idp-user"})
+            return httpx.Response(provider_status, request=outbound, json={"active": active, "sub": "idp-user", "role": "internal_user"})
 
         with (
             patch.dict(proxy_server.general_settings, {"enable_oauth2_auth": True}),
