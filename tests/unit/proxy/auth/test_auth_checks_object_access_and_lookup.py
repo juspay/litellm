@@ -436,6 +436,33 @@ def test_get_key_object_from_ui_hash_key_error_never_leaks_token_or_claims(caplo
     assert expected_fingerprint in caplog.text
 
 
+@pytest.mark.parametrize(
+    "mint",
+    [
+        pytest.param(lambda user: ExperimentalUIJWTToken.get_experimental_ui_login_jwt_auth_token(user), id="ui-login"),
+        pytest.param(
+            lambda user: ExperimentalUIJWTToken.get_cli_jwt_auth_token(user_info=user, team_id=None), id="cli-login"
+        ),
+    ],
+)
+def test_every_minted_session_token_carries_an_expiry_that_the_decoder_requires(
+    mint: Callable[[LiteLLM_UserTable], str], valid_sso_user_defined_values: LiteLLM_UserTable
+) -> None:
+    """A session token is a login credential: the decoder refuses one without an expiry (fork #308), and every
+    token the proxy mints has one, so the rule locks no real login out."""
+    from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_bearer_token
+
+    minted: Final = ExperimentalUIJWTToken.get_key_object_from_ui_hash_key(mint(valid_sso_user_defined_values))
+    assert minted is not None
+    assert minted.expires is not None
+
+    unexpiring: Final = encrypt_bearer_token(
+        minted.model_copy(update={"expires": None}).model_dump_json(exclude_none=True), prefix="litellm_login_"
+    )
+    with pytest.raises(Exception, match="Session token has no expiry"):
+        ExperimentalUIJWTToken.get_key_object_from_ui_hash_key(unexpiring)
+
+
 @pytest.mark.parametrize("encryption_algorithm", ["xsalsa20-poly1305", "aes-256-gcm"])
 def test_get_key_object_from_ui_hash_key_accepts_only_minted_session_tokens(
     valid_sso_user_defined_values, monkeypatch, encryption_algorithm
@@ -5778,7 +5805,8 @@ async def test_team_max_budget_check_dispatches_team_alert_from_the_shared_spend
 @pytest.mark.parametrize("send_percentage_alerts", [False, True])
 @pytest.mark.asyncio
 async def test_team_max_budget_check_still_rejects_over_budget_after_dispatching_the_alert(
-    send_percentage_alerts: bool, monkeypatch: pytest.MonkeyPatch,
+    send_percentage_alerts: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     team_object: Final = LiteLLM_TeamTable(
         team_id="team-1",

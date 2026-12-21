@@ -4421,14 +4421,21 @@ class ExperimentalUIJWTToken:
         decrypted_token: Final = decrypt_bearer_token(hashed_token, prefix=LITELLM_SESSION_TOKEN_PREFIX)
         if decrypted_token is None:
             return None
+        fingerprint: Final = hashlib.sha256(hashed_token.encode("utf-8", "ignore")).hexdigest()[:12]
         try:
-            return UserAPIKeyAuth.model_validate(json.loads(decrypted_token))
+            key: Final = UserAPIKeyAuth.model_validate(json.loads(decrypted_token))
         except Exception:
-            fingerprint: Final = hashlib.sha256(hashed_token.encode("utf-8", "ignore")).hexdigest()[:12]
             verbose_proxy_logger.debug("Invalid UI hash key for token fingerprint=%s", fingerprint)
             undecodable: Final = Exception(f"Invalid hash key. fingerprint={fingerprint}")
             mark_authentication_failure(undecodable)
-            raise undecodable
+            raise undecodable from None
+        if key.expires is None:
+            # A session token is a login credential, so one without an expiry is refused rather than honoured
+            # forever (fork #308, CWE-613). Every token this proxy mints carries one.
+            unexpiring: Final = Exception(f"Session token has no expiry. fingerprint={fingerprint}")
+            mark_authentication_failure(unexpiring)
+            raise unexpiring
+        return key
 
 
 async def load_key_object(
