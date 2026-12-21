@@ -9104,8 +9104,41 @@ def verify_password(password: str, stored: str) -> bool:
             return False
     # SHA256 fallback (not vulnerable to pass-the-hash: checks sha256(input) == stored)
     if len(stored) == 64 and all(c in "0123456789abcdef" for c in stored):
+        if not _legacy_sha256_window_open():
+            verbose_proxy_logger.error(
+                "User row has an unsalted SHA-256 password hash and the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS "
+                "migration window is not open; rejecting the login. Migrate the user by resetting their password, "
+                "or set the env var to a hard ISO deadline date (e.g. '2027-03-01') to accept unsalted hashes "
+                "during a bounded migration window that cannot be extended by a boolean."
+            )
+            return False
+        verbose_proxy_logger.warning(
+            "Verifying a legacy unsalted SHA-256 password hash; it rehashes to scrypt on success. The migration "
+            "window closes on the date in LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS; reset remaining users' "
+            "passwords and unset the env var before then."
+        )
         return secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest().encode(), stored.encode())
     return False
+
+
+def _legacy_sha256_window_open() -> bool:
+    """Whether the legacy unsalted SHA-256 password fallback is open, as in the fork (#280, #308).
+
+    Only an ISO date (YYYY-MM-DD) in LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS opens it, through the end of that
+    UTC day, so the weak algorithm cannot stay reachable indefinitely. ``true`` is refused because an open-ended
+    window never closes. Anything else (unset, ``false``, garbage, ``true``) means closed."""
+    value: Final = os.getenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "false").strip()
+    if value.lower() == "true":
+        verbose_proxy_logger.error(
+            "LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS=true is not accepted: set a hard ISO deadline "
+            "(e.g. '2027-03-01') so the unsalted SHA-256 migration window cannot stay open indefinitely."
+        )
+        return False
+    try:
+        deadline: Final = date.fromisoformat(value)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc).date() <= deadline
 
 
 _FIPS_KDF_POOL: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fips-password-kdf")
@@ -9121,7 +9154,9 @@ async def run_off_loop_if_fips(kdf: Callable[..., _T], *args: str) -> _T:
 async def migrate_passwords_to_scrypt_async(prisma_client: "PrismaClient") -> str:
     """
     Migrate plaintext passwords in the DB to scrypt. SHA256 passwords
-    are left alone (they migrate on next login via the SHA256 fallback).
+    are left alone (they migrate on next login via the SHA256 fallback),
+    but they are reported (count and user ids) so the operator can force
+    resets before the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS deadline.
     Skips quickly if no plaintext passwords exist.
     """
     if fips_mode_active():
@@ -9133,6 +9168,14 @@ async def migrate_passwords_to_scrypt_async(prisma_client: "PrismaClient") -> st
     def _is_sha256_hex(s: str) -> bool:
         return len(s) == 64 and all(c in "0123456789abcdef" for c in s)
 
+    legacy_sha256_users: Final = [u.user_id for u in all_with_pw if u.password and _is_sha256_hex(u.password)]
+    if legacy_sha256_users:
+        verbose_proxy_logger.error(
+            "Legacy unsalted SHA-256 password hashes remain for %d users (offline-crackable if the DB leaks). "
+            "Force a password reset for these users before the LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS deadline: %s",
+            len(legacy_sha256_users),
+            legacy_sha256_users,
+        )
     plaintext_users: Final = [
         (u.user_id, u.password)
         for u in all_with_pw

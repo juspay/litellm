@@ -45,7 +45,8 @@ class TestVerifyPassword:
 
 
 class TestVerifyPasswordFallbacks:
-    def test_sha256_fallback(self):
+    def test_sha256_fallback(self, monkeypatch):
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "9999-12-31")
         stored = hashlib.sha256("oldpass".encode()).hexdigest()
         assert verify_password("oldpass", stored) is True
         assert verify_password("wrong", stored) is False

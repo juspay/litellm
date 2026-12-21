@@ -98,7 +98,8 @@ def test_hash_password_error_for_non_string_raises() -> None:
         hash_password(None)  # type: ignore[arg-type]
 
 
-def test_verify_password_sha256_legacy_path() -> None:
+def test_verify_password_sha256_legacy_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "9999-12-31")
     plaintext = "legacy-pass"
     sha = hashlib.sha256(plaintext.encode()).hexdigest()
     matrix = {
@@ -305,8 +306,48 @@ def test_fips_refuses_any_other_row_with_one_error_that_hides_it(caplog: pytest.
     [(SCRYPT_ROW, True), (SHA256_ROW, True), (PBKDF2_ROW, False)],
     ids=["scrypt", "sha256", "pbkdf2"],
 )
-def test_standard_mode_verifies_the_rows_it_always_did(row: str, verifies: bool) -> None:
+def test_standard_mode_verifies_the_rows_it_always_did(
+    monkeypatch: pytest.MonkeyPatch, row: str, verifies: bool
+) -> None:
+    monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", "9999-12-31")
     assert verify_password(PASSWORD, row) is verifies
+
+
+@pytest.mark.parametrize(
+    ("window", "verifies"),
+    [
+        pytest.param(None, False, id="unset"),
+        pytest.param("false", False, id="false"),
+        pytest.param("true", False, id="true-is-not-a-deadline"),
+        pytest.param("TRUE", False, id="true-in-any-case"),
+        pytest.param("not-a-date", False, id="garbage"),
+        pytest.param("2000-01-01", False, id="past-deadline"),
+        pytest.param("9999-12-31", True, id="future-deadline"),
+    ],
+)
+def test_a_legacy_sha256_row_verifies_only_before_an_iso_deadline(
+    monkeypatch: pytest.MonkeyPatch, window: str | None, verifies: bool
+) -> None:
+    """The fork (#280, #308) accepts an unsalted SHA-256 row only inside a migration window that closes on an ISO
+    date; ``true`` cannot open it, so the weak hash cannot stay reachable indefinitely. Scrypt rows are unaffected."""
+    if window is None:
+        monkeypatch.delenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", raising=False)
+    else:
+        monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", window)
+    assert verify_password(PASSWORD, SHA256_ROW) is verifies
+    assert verify_password(PASSWORD, SCRYPT_ROW) is True
+
+
+def test_a_legacy_sha256_window_is_open_through_its_deadline_day_and_closed_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    today: Final = datetime.now(timezone.utc).date()
+    monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", today.isoformat())
+    assert verify_password(PASSWORD, SHA256_ROW) is True
+    monkeypatch.setenv("LITELLM_ALLOW_LEGACY_SHA256_PASSWORDS", (today - timedelta(days=1)).isoformat())
+    assert verify_password(PASSWORD, SHA256_ROW) is False
 
 
 @pytest.mark.asyncio

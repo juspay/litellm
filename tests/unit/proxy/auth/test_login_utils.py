@@ -19,6 +19,8 @@ import httpx
 import pytest
 import respx
 
+from litellm.proxy.utils import hash_password
+
 if TYPE_CHECKING:
     from litellm.proxy.auth.login_throttle import LoginThrottle
 
@@ -253,7 +255,7 @@ async def test_authenticate_user_wrong_password():
     user_email = "test@example.com"
     correct_password = "correct-password"
     wrong_password = "wrong-password"
-    hashed_password = hash_token(token=correct_password)
+    hashed_password = hash_password(correct_password)
 
     mock_user = LiteLLM_UserTable(
         user_id="test-user-123",
@@ -294,7 +296,7 @@ async def test_authenticate_user_email_case_insensitive_login():
     stored_email = "testemail@test.com"
     login_email_mixed_case = "testEmail@test.com"
     correct_password = "correct-password"
-    hashed_password = hash_token(token=correct_password)
+    hashed_password = hash_password(correct_password)
 
     # `LiteLLM_UserTable` does not define a `password` field, but `authenticate_user()`
     # expects `user_row.password` to exist (invite-link login). Use a simple object.
@@ -553,7 +555,7 @@ async def test_authenticate_user_database_login_with_non_ascii_password():
     master_key = MASTER_KEY
     user_email = "test@example.com"
     password_with_special_char = "correct£password"
-    hashed_password = hash_token(token=password_with_special_char)
+    hashed_password = hash_password(password_with_special_char)
 
     mock_user = MagicMock()
     mock_user.user_id = "test-user-123"
@@ -1818,7 +1820,7 @@ class TestDisablePasswordLoginWhenSSOEnabled:
         mock_user = LiteLLM_UserTable(
             user_id="test-user-123",
             user_email=user_email,
-            password=hash_token(token=password),
+            password=hash_password(password),
             user_role=LitellmUserRoles.INTERNAL_USER,
         )
         mock_prisma_client = MagicMock()
@@ -2013,7 +2015,7 @@ class TestDisableEnvCredentialLogin:
         mock_user = LiteLLM_UserTable(
             user_id="db-admin-1",
             user_email=user_email,
-            password=hash_token(token=password),
+            password=hash_password(password),
             user_role=LitellmUserRoles.PROXY_ADMIN,
         )
         mock_prisma_client = MagicMock()
@@ -2111,7 +2113,7 @@ class TestIsEnvCredentialLoginEnabled:
 
 
 def _db_user_row(*, password: str, password_reset_required: bool | None = None, last_breach_check_at=None):
-    hashed = hash_token(token=password)
+    hashed = hash_password(password)
     row = MagicMock()
     row.user_id = "reset-user-1"
     row.user_email = "reset@example.com"
