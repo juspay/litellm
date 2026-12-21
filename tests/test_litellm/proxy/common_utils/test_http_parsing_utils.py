@@ -17,6 +17,7 @@ import litellm
 from litellm.proxy._types import ProxyException
 from litellm.proxy.common_utils.http_parsing_utils import (
     _is_form_content_type,
+    _is_unparsed_form_label,
     _read_request_body,
     _safe_get_request_headers,
     _safe_get_request_parsed_body,
@@ -1046,3 +1047,46 @@ class TestGetRequestBody:
         mock_request = MagicMock()
         mock_request.method = "GET"
         assert await get_request_body(mock_request) == {}
+
+
+class TestUnparsedFormLabel:
+    """Non-canonical multipart casing must not desynchronize auth and handlers.
+
+    ``parse_options_header`` does not lowercase ``multipart/form-data``, so a
+    mixed-case label makes Starlette's ``request.form()`` return empty FormData
+    WITHOUT consuming the body. Auth (via ``_read_request_body``) must then
+    parse the raw body as JSON — exactly what the route handler's raw read
+    sees — or caller-controlled fields could bypass the auth-time checks
+    (GHSA-6g5v-v6mm-qqfv).
+    """
+
+    def test_mixed_case_multipart_is_unparsed_label(self):
+        assert _is_unparsed_form_label("Multipart/FORM-DATA; boundary=x") is True
+
+    def test_canonical_multipart_is_not_unparsed_label(self):
+        assert _is_unparsed_form_label("multipart/form-data; boundary=x") is False
+
+    def test_canonical_urlencoded_is_not_unparsed_label(self):
+        assert _is_unparsed_form_label("application/x-www-form-urlencoded") is False
+
+    def test_json_is_not_unparsed_label(self):
+        assert _is_unparsed_form_label("application/json") is False
+
+    @pytest.mark.asyncio
+    async def test_auth_parses_json_body_under_mixed_case_multipart_label(self):
+        payload = orjson.dumps({"model": "m", "api_base": "http://evil.example"})
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [(b"content-type", b"Multipart/FORM-DATA; boundary=x")],
+            "query_string": b"",
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": payload, "more_body": False}
+
+        request = Request(scope, receive)
+        parsed = await _read_request_body(request=request)
+        assert parsed == {"model": "m", "api_base": "http://evil.example"}

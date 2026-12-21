@@ -1642,8 +1642,13 @@ class TestMCPServerManager:
         server = next(iter(manager.config_mcp_servers.values()))
         assert server.scopes == ["config"]  # config overrides discovery
         assert server.authorization_url == "https://config.example.com/auth"
-        assert server.token_url == "https://discovered.example.com/token"
-        assert server.registration_url == "https://discovered.example.com/register"
+        # The discovered token_url/registration_url do NOT fill the blanks here:
+        # the document advertises endpoints on a different origin than the
+        # server itself, and cross-origin discovered endpoints must pass SSRF
+        # validation (which these non-resolving test hosts cannot), so the
+        # discovery gate refuses them.
+        assert server.token_url is None
+        assert server.registration_url is None
 
     @pytest.mark.asyncio
     async def test_config_oauth_initialize_tool_name_to_mcp_server_name_mapping(self):
@@ -3829,7 +3834,7 @@ class TestMCPServerTimestamps:
             return MCPOAuthMetadata(
                 scopes=None,
                 authorization_url=None,
-                token_url="https://discovered.example.com/token",
+                token_url="https://example.com/discovered-token",
                 registration_url=None,
             )
 
@@ -3849,7 +3854,7 @@ class TestMCPServerTimestamps:
             server = await manager.build_mcp_server_from_table(record, credentials_are_encrypted=False)
 
         assert calls == [False]  # discovery ran once, origin fallback disabled for OBO
-        assert server.token_url == "https://discovered.example.com/token"
+        assert server.token_url == "https://example.com/discovered-token"
 
     @pytest.mark.asyncio
     async def test_build_mcp_server_from_table_skips_discovery_when_obo_endpoint_configured(self):
@@ -3895,7 +3900,7 @@ class TestMCPServerTimestamps:
             return MCPOAuthMetadata(
                 scopes=None,
                 authorization_url=None,
-                token_url="https://discovered.example.com/token",
+                token_url="https://example.com/discovered-token",
                 registration_url=None,
             )
 
@@ -3922,10 +3927,10 @@ class TestMCPServerTimestamps:
         ):
             server = await manager.build_mcp_server_from_table(record, credentials_are_encrypted=False)
 
-        assert server.token_url == "https://discovered.example.com/token"
+        assert server.token_url == "https://example.com/discovered-token"
         update_mock.assert_awaited_once()
         assert update_mock.call_args.kwargs["where"] == {"server_id": "obo-persist-1"}
-        assert update_mock.call_args.kwargs["data"] == {"token_url": "https://discovered.example.com/token"}
+        assert update_mock.call_args.kwargs["data"] == {"token_url": "https://example.com/discovered-token"}
 
     @pytest.mark.asyncio
     async def test_persist_discovered_obo_token_url_skips_when_not_needed(self):
@@ -5852,7 +5857,7 @@ class TestOBOEndpointDiscovery:
         discovered = MCPOAuthMetadata(
             scopes=None,
             authorization_url=None,
-            token_url="https://discovered.example.com/token",
+            token_url="https://example.com/discovered-token",
             registration_url=None,
         )
         seen = []
@@ -5879,7 +5884,7 @@ class TestOBOEndpointDiscovery:
         # OBO discovery runs, and never guesses the resource origin as the IdP (origin fallback off).
         assert seen == [("https://example.com/mcp", False)]
         # The discovered token endpoint lands on token_url, which _token_exchange_spec reads.
-        assert server.token_url == "https://discovered.example.com/token"
+        assert server.token_url == "https://example.com/discovered-token"
 
     @pytest.mark.asyncio
     async def test_config_obo_with_configured_endpoint_skips_discovery(self):

@@ -26,6 +26,7 @@ from litellm.litellm_core_utils.core_helpers import (
 )
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps, strip_null_bytes
 from litellm.proxy._types import SpendLogsMetadata, SpendLogsPayload
+from litellm.proxy.db.column_types import conform_spend_log_columns
 from litellm.proxy.spend_tracking.cache_tokens import extract_cache_token_counts
 from litellm.proxy.spend_tracking.spend_log_error_logger import spend_log_error
 from litellm.proxy.utils import PrismaClient, hash_token
@@ -444,7 +445,7 @@ def get_logging_payload(kwargs, response_obj, start_time, end_time) -> SpendLogs
         # Explicitly clear large intermediate objects to reduce memory pressure
         del response_obj_dict, usage, clean_metadata, additional_usage_values
 
-        return payload
+        return cast(SpendLogsPayload, dict(conform_spend_log_columns(payload)))
     except Exception as e:
         spend_log_error("Error creating spendlogs object - %s", str(e), exc=e)
         raise e

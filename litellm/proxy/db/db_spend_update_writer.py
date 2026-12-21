@@ -51,6 +51,7 @@ from litellm.proxy._types import (
     SpendUpdateQueueItem,
     ToolDiscoveryQueueItem,
 )
+from litellm.proxy.db.column_types import conform_spend_log_columns
 from litellm.proxy.db.db_transaction_queue.daily_spend_update_queue import (
     DailySpendUpdateQueue,
 )
@@ -155,20 +156,22 @@ class DBSpendUpdateWriter:
                 get_logging_payload,
             )
 
-            payload = get_logging_payload(
+            raw_payload = get_logging_payload(
                 kwargs=kwargs,
                 response_obj=completion_response,
                 start_time=start_time,
                 end_time=end_time,
             )
-            payload["spend"] = response_cost or 0.0
-            if isinstance(payload["startTime"], datetime):
-                payload["startTime"] = payload["startTime"].isoformat()
-            if isinstance(payload["endTime"], datetime):
-                payload["endTime"] = payload["endTime"].isoformat()
+            raw_payload["spend"] = response_cost or 0.0
+            if isinstance(raw_payload["startTime"], datetime):
+                raw_payload["startTime"] = raw_payload["startTime"].isoformat()
+            if isinstance(raw_payload["endTime"], datetime):
+                raw_payload["endTime"] = raw_payload["endTime"].isoformat()
 
             if org_id is not None and org_id != "":
-                payload["organization_id"] = org_id
+                raw_payload["organization_id"] = org_id
+
+            payload = cast(SpendLogsPayload, conform_spend_log_columns(raw_payload))
 
             ## CHECK FOR FREE MODELS - Skip spend counter updates but preserve analytics ##
             # Check both the payload model (actual provider model) and request model (alias).

@@ -46,7 +46,7 @@ from litellm.constants import (
 )
 from litellm.exceptions import BlockedPiiEntityError, GuardrailRaisedException
 from litellm.experimental_mcp_client.client import MCPClient, MCPSigV4Auth
-from litellm.litellm_core_utils.url_utils import SSRFError, async_safe_get
+from litellm.litellm_core_utils.url_utils import SSRFError, _origin_of, async_safe_get, async_validate_outbound_url
 from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
 from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import (
     MCPRequestHandler,
@@ -844,9 +844,12 @@ class MCPServerManager:
                     server_config.get("token_url"),
                 )
             ):
-                mcp_oauth_metadata = await self._descovery_metadata(
-                    server_url=server_url,
-                    allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                mcp_oauth_metadata = await self._without_refused_endpoints(
+                    await self._descovery_metadata(
+                        server_url=server_url,
+                        allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                    ),
+                    server_url,
                 )
             else:
                 mcp_oauth_metadata = None
@@ -1233,9 +1236,12 @@ class MCPServerManager:
             )
         )
         mcp_oauth_metadata = (
-            await self._descovery_metadata(
-                server_url=server_url,  # type: ignore[arg-type]
-                allow_origin_fallback=auth_type == MCPAuth.oauth2,
+            await self._without_refused_endpoints(
+                await self._descovery_metadata(
+                    server_url=server_url,  # type: ignore[arg-type]
+                    allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                ),
+                server_url,
             )
             if needs_discovery
             else None
@@ -2674,6 +2680,39 @@ class MCPServerManager:
             # redirect target would not inherit the same-authority guarantee.
             return await client.get(url, follow_redirects=False)
         return await async_safe_get(client, url)
+
+    async def _without_refused_endpoints(
+        self,
+        metadata: Optional[MCPOAuthMetadata],
+        server_url: Optional[str],
+    ) -> Optional[MCPOAuthMetadata]:
+        """Discard discovered OAuth endpoints that fail SSRF validation.
+
+        A compromised or malicious MCP server can point its discovery
+        document's token/registration endpoints anywhere, including the
+        cloud metadata address. Endpoints the server itself advertised must
+        either share the server's origin or pass outbound URL validation
+        before the proxy will ever contact them.
+        """
+        if metadata is None:
+            return None
+        approved_origin = _origin_of(server_url, allow_userinfo=True) if server_url else None
+        refused = {}
+        for field, url in (
+            ("token_url", metadata.token_url),
+            ("registration_url", metadata.registration_url),
+        ):
+            if not url:
+                continue
+            try:
+                origin = _origin_of(url)
+                if origin is not None and origin == approved_origin:
+                    continue
+                await async_validate_outbound_url(url)
+            except SSRFError as e:
+                verbose_logger.warning("MCP OAuth discovery: discarding the discovered %s: %s", field, e)
+                refused[field] = None
+        return metadata.model_copy(update=refused) if refused else metadata
 
     async def _descovery_metadata(
         self,

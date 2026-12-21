@@ -40,6 +40,7 @@ from litellm.types.proxy.management_endpoints.customer_endpoints import (
     UnblockUsersResponse,
 )
 from litellm.litellm_core_utils.core_helpers import truncate_error_str
+from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 
 router = APIRouter()
 
@@ -351,9 +352,13 @@ async def new_end_user(
         _new_budget = new_budget_request(data)
         if _new_budget is not None:
             try:
+                budget_fields = _new_budget.model_dump(exclude_unset=True)
+                model_max_budget = budget_fields.get("model_max_budget")
+                if model_max_budget is not None:
+                    budget_fields["model_max_budget"] = safe_dumps(model_max_budget)
                 budget_record = await BudgetRepository(prisma_client).table.create(
                     data={
-                        **_new_budget.model_dump(exclude_unset=True),
+                        **budget_fields,
                         "created_by": user_api_key_dict.user_id or litellm_proxy_admin_name,  # type: ignore
                         "updated_by": user_api_key_dict.user_id or litellm_proxy_admin_name,
                     }

@@ -578,3 +578,54 @@ def test_json_schema_valid_accepts_schema_at_depth_cap():
         node = node["properties"]
     node["type"] = "object"
     assert primitives.json_schema_valid({}, schema) is True
+
+
+def test_prepare_safe_request_data_strips_user_api_key_auth_object():
+    """The proxy also writes the live UserAPIKeyAuth object into request metadata
+    for MCP access control. Guardrail code must never receive it: a pydantic
+    model's public methods (its pickle-backed parse_raw among them) are not
+    visible to the sandbox's attribute guard (GHSA-w3rf-r5cc-8jcg)."""
+    from litellm.proxy._types import UserAPIKeyAuth
+
+    guardrail = _compile("def apply_guardrail(i, r, t):\n    return allow()\n")
+    request_data = {
+        "model": "m",
+        "metadata": {
+            "user_api_key_user_id": "someone",
+            "user_api_key_auth": UserAPIKeyAuth(api_key="fake-key", user_id="someone"),
+        },
+    }
+
+    safe = guardrail._prepare_safe_request_data(request_data)
+
+    assert "user_api_key_auth" not in safe["metadata"]
+    assert safe["user_id"] == "someone"
+
+
+def test_prepare_safe_request_data_passes_only_plain_values():
+    """Objects that are not plain scalars/dicts/lists/tuples must be dropped
+    from guardrail metadata entirely; an object instance carries its methods
+    with it (GHSA-w3rf-r5cc-8jcg stage 2)."""
+    guardrail = _compile("def apply_guardrail(i, r, t):\n    return allow()\n")
+
+    class Carrier:
+        def leak(self):
+            return "pwned"
+
+    request_data = {
+        "model": "m",
+        "metadata": {
+            "plain_str": "ok",
+            "plain_int": 7,
+            "nested": {"deep": ["list", 1.5]},
+            "carrier": Carrier(),
+            "model": Carrier(),
+        },
+    }
+
+    safe = guardrail._prepare_safe_request_data(request_data)
+
+    assert safe["metadata"]["plain_str"] == "ok"
+    assert safe["metadata"]["plain_int"] == 7
+    assert safe["metadata"]["nested"] == {"deep": ["list", 1.5]}
+    assert "carrier" not in safe["metadata"]

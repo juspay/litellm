@@ -9164,9 +9164,7 @@ async def moderations(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -9300,9 +9298,7 @@ async def audio_speech(
     data: Dict = {}
     live_audio: HttpxBinaryResponseContent | None = None
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -9891,9 +9887,7 @@ async def create_assistant(
     global proxy_logging_obj
     data = {}  # ensure data always dict
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -10255,9 +10249,7 @@ async def add_messages(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -10437,8 +10429,7 @@ async def run_thread(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
             data=data,

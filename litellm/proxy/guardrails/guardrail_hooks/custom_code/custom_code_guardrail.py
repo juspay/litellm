@@ -35,7 +35,13 @@ Example: block when response rejects the user (input_type response only):
 """
 
 import asyncio
+import datetime
+import enum
+import functools
+import operator
 import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, Type, cast
 
 from fastapi import HTTPException
@@ -67,6 +73,117 @@ class CustomCodeGuardrailError(Exception):
 # Execution deadline shared by the live guardrail path and the admin /test
 # endpoint so a pathological apply_guardrail cannot pin a worker either way.
 _EXECUTION_TIMEOUT_SECONDS = 5
+
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+_NON_PLAIN = object()
+_RAW_DICT_ITEMS = cast(
+    Callable[[dict], Iterable],
+    dict.items,
+)
+
+
+def _plain_datetime(value) -> object:
+    tz = value.tzinfo
+    if tz is None or type(tz) is datetime.timezone:
+        return value
+    try:
+        offset = value.utcoffset()
+    except Exception:
+        return _NON_PLAIN
+    if type(offset) is not datetime.timedelta:
+        return _NON_PLAIN
+    try:
+        plain_tz = datetime.timezone(offset)
+    except ValueError:
+        return _NON_PLAIN
+    return datetime.datetime(
+        value.year,
+        value.month,
+        value.day,
+        value.hour,
+        value.minute,
+        value.second,
+        value.microsecond,
+        tzinfo=plain_tz,
+        fold=value.fold,
+    )
+
+
+def _plain_scalar(value) -> object:
+    if type(value) in _PLAIN_SCALARS:
+        return value
+    if type(value) is datetime.datetime:
+        return _plain_datetime(value)
+    if isinstance(value, enum.Enum):
+        enum_value = value.value
+        if type(enum_value) in _PLAIN_SCALARS:
+            return enum_value
+        if type(enum_value) is datetime.datetime:
+            return _plain_datetime(enum_value)
+    return _NON_PLAIN
+
+
+def _copy_plain_value(root) -> object:
+    memo = {}
+    root_box = []
+    stack = [("copy", root, root_box.append)]
+
+    while stack:
+        frame = stack.pop()
+        if frame[0] == "tuple":
+            _, identity, items_buf, store = frame
+            copied_tuple = tuple(items_buf)
+            memo[identity] = copied_tuple
+            store(copied_tuple)
+            continue
+
+        _, item, store = frame
+        plain_scalar = _plain_scalar(item)
+        if plain_scalar is not _NON_PLAIN:
+            store(plain_scalar)
+            continue
+        identity = id(item)
+        if identity in memo:
+            store(memo[identity])
+            continue
+        if isinstance(item, dict):
+            copied_dict = {}
+            memo[identity] = copied_dict
+            store(copied_dict)
+            raw_items = tuple(_RAW_DICT_ITEMS(item))
+            validated_pairs = tuple((_plain_scalar(key), value) for key, value in raw_items)
+            if any(key is _NON_PLAIN for key, _ in validated_pairs):
+                return _NON_PLAIN
+            for plain_key, member_value in reversed(validated_pairs):
+                stack.append(("copy", member_value, functools.partial(operator.setitem, copied_dict, plain_key)))
+            continue
+        if type(item) is list:
+            copied_list = []
+            memo[identity] = copied_list
+            store(copied_list)
+            for child in reversed(item):
+                stack.append(("copy", child, copied_list.append))
+            continue
+        if type(item) is tuple:
+            copied_items = []
+            stack.append(("tuple", identity, copied_items, store))
+            for element in reversed(item):
+                stack.append(("copy", element, copied_items.append))
+            continue
+        return _NON_PLAIN
+
+    return root_box[0] if root_box else _NON_PLAIN
+
+
+def _filter_plain_metadata(metadata) -> Dict[str, object]:
+    if not isinstance(metadata, Mapping):
+        return {}
+    copied_entries = (
+        (key, _copy_plain_value(value))
+        for key, value in metadata.items()
+        if type(key) is str and key != "user_api_key_auth"
+    )
+    return {key: value for key, value in copied_entries if value is not _NON_PLAIN}
 
 
 class CustomCodeCompilationError(CustomCodeGuardrailError):
@@ -310,12 +427,17 @@ class CustomCodeGuardrail(CustomGuardrail):
         Returns:
             Safe subset of request data
         """
+        metadata = request_data.get("metadata", {})
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        plain_metadata = _filter_plain_metadata(metadata)
+        plain_model = _plain_scalar(request_data.get("model"))
         return {
-            "model": request_data.get("model"),
-            "user_id": request_data.get("user_api_key_user_id"),
-            "team_id": request_data.get("user_api_key_team_id"),
-            "end_user_id": request_data.get("user_api_key_end_user_id"),
-            "metadata": request_data.get("metadata", {}),
+            "model": None if plain_model is _NON_PLAIN else plain_model,
+            "user_id": plain_metadata.get("user_api_key_user_id"),
+            "team_id": plain_metadata.get("user_api_key_team_id"),
+            "end_user_id": plain_metadata.get("user_api_key_end_user_id"),
+            "metadata": plain_metadata,
         }
 
     def _process_result(

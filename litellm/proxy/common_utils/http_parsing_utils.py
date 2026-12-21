@@ -4,6 +4,7 @@ from typing import Any, Collection, Dict, List, Optional
 
 import orjson
 from fastapi import Request, UploadFile, status
+from python_multipart.multipart import parse_options_header
 
 from litellm._logging import verbose_proxy_logger
 from litellm.constants import MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB
@@ -14,6 +15,7 @@ from litellm.proxy.common_utils.callback_utils import (
 from litellm.types.router import Deployment
 
 _FORM_CONTENT_TYPES: frozenset[str] = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
+_STARLETTE_FORM_MEDIA_TYPES: frozenset[bytes] = frozenset(media_type.encode() for media_type in _FORM_CONTENT_TYPES)
 
 
 def _normalize_media_type(content_type: str) -> str:
@@ -32,6 +34,18 @@ def _is_form_content_type(content_type: str) -> bool:
     the auth-time pre-read and the handler's read seeing different payloads.
     """
     return _normalize_media_type(content_type) in _FORM_CONTENT_TYPES
+
+
+def _is_unparsed_form_label(content_type: str) -> bool:
+    """True for a label Starlette treats as form (after RFC 7231 case-folding)
+    but whose non-canonical casing ``parse_options_header`` does not recognize,
+    so ``request.form()`` returns empty FormData without consuming the body.
+
+    The auth pre-read must parse such a body the way the route handler does
+    (raw JSON), or caller-controlled fields could smuggle past the checks that
+    run at authentication time.
+    """
+    return _is_form_content_type(content_type) and parse_options_header(content_type)[0] not in _STARLETTE_FORM_MEDIA_TYPES
 
 
 def _is_json_content_type(content_type: str) -> bool:
@@ -61,7 +75,7 @@ async def _read_request_body(request: Optional[Request]) -> Dict:
         _request_headers: dict = _safe_get_request_headers(request=request)
         content_type = _request_headers.get("content-type", "")
 
-        if _is_form_content_type(content_type):
+        if _is_form_content_type(content_type) and not _is_unparsed_form_label(content_type):
             try:
                 form_data = await request.form()
             except Exception as e:

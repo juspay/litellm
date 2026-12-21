@@ -101,9 +101,12 @@ def _is_blocked_ip(addr: str) -> bool:
         ip = ip_address(addr)
     except ValueError:
         return True  # fail-closed: unparseable addresses are blocked
-    if ip.version == 6 and hasattr(ip, "ipv4_mapped") and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    if not ip.is_global or ip.is_multicast:
+    if ip.version == 6:
+        if hasattr(ip, "ipv4_mapped") and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip in ip_network("64:ff9b::/96"):
+            ip = ip_address(ip.packed[-4:])
+    if not ip.is_global or ip.is_multicast or ip.is_reserved:
         return True
     return any(ip in net for net in _CLOUD_METADATA_EXCEPTIONS)
 
@@ -343,6 +346,83 @@ def validate_url(url: str) -> Tuple[str, str]:
     rewritten = urlunparse((parsed.scheme, new_netloc, parsed.path, parsed.params, parsed.query, ""))
 
     return rewritten, host_header
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def validate_outbound_url(url: str) -> Tuple[str, ...]:
+    """Validate a discovered outbound URL (e.g. an OAuth endpoint from an MCP
+    discovery document) against SSRF without rewriting or fetching it.
+
+    Enforces ``http``/``https`` scheme, non-empty hostname, no embedded
+    userinfo, and rejects DNS results targeting blocked addresses. Respects
+    ``litellm.user_url_validation`` and ``litellm.user_url_allowed_hosts``.
+
+    Returns the deduplicated tuple of validated resolved IP addresses, or
+    ``()`` when validation is skipped via ``user_url_validation=False`` or
+    the host is allowlisted.
+    """
+    if not getattr(litellm, "user_url_validation", True):
+        return ()
+
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError as e:
+        raise SSRFError(f"Invalid URL: {e}")
+
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        raise SSRFError(f"URL scheme '{parsed.scheme}' is not allowed")
+
+    if parsed.username is not None or parsed.password is not None:
+        raise SSRFError("URL must not contain embedded credentials")
+
+    hostname = parsed.hostname
+    if not hostname:
+        raise SSRFError("URL has no hostname")
+
+    effective_port = port if port is not None else _default_port_for_scheme(parsed.scheme)
+    if _is_host_allowlisted(hostname, effective_port):
+        return ()
+
+    try:
+        addrinfo = socket.getaddrinfo(hostname, effective_port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise SSRFError(f"DNS resolution failed for '{hostname}': {e}")
+
+    if not addrinfo:
+        raise SSRFError(f"No addresses found for '{hostname}'")
+
+    resolved = tuple(dict.fromkeys(_sockaddr_host(entry[4]) for entry in addrinfo))
+    for resolved_ip in resolved:
+        if _is_blocked_ip(resolved_ip):
+            raise SSRFError(
+                f"URL targets a blocked address ({resolved_ip}). "
+                "If this is a legitimate internal service, add the host "
+                "to `user_url_allowed_hosts` in general_settings."
+            )
+    return resolved
+
+
+async def async_validate_outbound_url(url: str) -> Tuple[str, ...]:
+    """Async wrapper around ``validate_outbound_url``."""
+    import asyncio
+
+    return await asyncio.to_thread(validate_outbound_url, url)
+
+
+def _origin_of(url: str, allow_userinfo: bool = False) -> Optional[Tuple[str, str, int]]:
+    try:
+        parsed = httpx.URL(url)
+        host = parsed.host
+    except Exception:
+        return None
+    if parsed.scheme not in _DEFAULT_PORTS or not host or parsed.port == 0:
+        return None
+    if not allow_userinfo and parsed.userinfo:
+        return None
+    return parsed.scheme, host, parsed.port if parsed.port is not None else _DEFAULT_PORTS[parsed.scheme]
 
 
 def assert_same_origin(candidate_url: str, expected_url: str) -> None:
