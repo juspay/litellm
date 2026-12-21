@@ -10424,6 +10424,7 @@ async def test_reencrypt_credentials_for_aes_migration_keeps_environment_variabl
     from litellm.proxy.proxy_server import ProxyConfig
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master-key")
     under_another_key = encrypt_value_helper("stored-under-another-key", new_encryption_key="sk-another-master-key")
     for key in ("ROTATION_TEST_ENCRYPTED", "ROTATION_TEST_PLAINTEXT", "ROTATION_TEST_UNDER_ANOTHER_KEY"):
@@ -10475,6 +10476,7 @@ async def test_reencrypt_credentials_for_aes_migration_keeps_an_environment_vari
     from litellm.proxy.proxy_server import ProxyConfig
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master-key")
     monkeypatch.setenv("ROTATION_TEST_SAVED_A_MOMENT_AGO", "restored-by-monkeypatch")
     monkeypatch.delenv("ROTATION_TEST_SAVED_A_MOMENT_AGO")
@@ -19924,6 +19926,7 @@ async def test_reencrypt_credentials_for_aes_migration_rotates_sso_identity_asse
     )
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     mock_prisma_client = AsyncMock()
     mock_prisma_client.db = MagicMock()
     mock_prisma_client.db.litellm_proxymodeltable.find_many = AsyncMock(return_value=[])
@@ -19983,6 +19986,7 @@ async def test_reencrypt_credentials_for_aes_migration_rotates_search_tools(monk
     )
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master-key")
 
     class _Row(SimpleNamespace):
@@ -24924,6 +24928,7 @@ async def test_reencrypt_credentials_for_aes_migration_reencrypts_guardrail_para
     ):
         monkeypatch.setattr(key_management_endpoints, rotator, AsyncMock())
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master-key")
     guardrail_row = SimpleNamespace(
         guardrail_id="g-1",

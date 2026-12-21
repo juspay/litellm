@@ -26,6 +26,7 @@ _V2_GCM_PREFIX: Final = V2_GCM_PREFIX
 V3_HKDF_PREFIX: Final = "v3:hkdf:"
 V4_CTX_PREFIX: Final = "v4:ctx:"
 _AES_GCM_PREFIXES: Final = (V2_GCM_PREFIX, V3_HKDF_PREFIX, V4_CTX_PREFIX)
+AES_GCM_PREFIXES: Final = _AES_GCM_PREFIXES
 _FORK_HKDF_INFO: Final = b"litellm-at-rest-encryption-v1"
 _FORK_CONTEXT_AAD_PREFIX: Final = b"litellm-at-rest:"
 
@@ -42,15 +43,42 @@ _ALGO_AES_GCM: Final = ALGO_AES_GCM
 _ALGO_XSALSA20: Final = "xsalsa20-poly1305"
 
 
+SALT_KEY_FALLBACK_ALLOWED_ENV: Final = "LITELLM_ALLOW_SALT_KEY_FALLBACK"
+
+
+def salt_key_fallback_allowed() -> bool:
+    """Whether an operator explicitly accepted deriving the at-rest key from the master key (fork #280).
+
+    The master key is also a bearer credential, so using it as the at-rest key means one leaked master key decrypts
+    every stored provider key and OAuth token, and rotating it strands every stored value."""
+    return os.getenv(SALT_KEY_FALLBACK_ALLOWED_ENV, "") in ("1", "true", "True")
+
+
 def get_salt_key() -> str | None:
+    """The at-rest and bearer-token key: LITELLM_SALT_KEY, as the fork requires (#280). With a master key but no
+    salt key this raises, unless LITELLM_ALLOW_SALT_KEY_FALLBACK accepts the master key, with a warning. With neither
+    key it is None, as before."""
     from litellm.proxy.proxy_server import master_key
 
-    salt_key = os.getenv("LITELLM_SALT_KEY", None)
-
-    if salt_key is None:
-        salt_key = master_key
-
-    return salt_key
+    salt_key: Final = os.getenv(SALT_KEY_ENV_VAR, None)
+    if salt_key is not None:
+        return salt_key
+    if master_key is None:
+        return None  # no key of any kind: callers that probe for one take their keyless path
+    if not salt_key_fallback_allowed():
+        raise ValueError(
+            f"{SALT_KEY_ENV_VAR} is not set; refusing to derive the at-rest encryption key from LITELLM_MASTER_KEY. "
+            f"Set {SALT_KEY_ENV_VAR} (see https://docs.litellm.ai/docs/proxy/prod#5-set-litellm-salt-key) or set "
+            f"{SALT_KEY_FALLBACK_ALLOWED_ENV}=1 to explicitly accept the master-key fallback during a migration window."
+        )
+    verbose_proxy_logger.warning(
+        "%s is not set; using LITELLM_MASTER_KEY as the at-rest encryption key because %s is set. A leaked master "
+        "key decrypts every stored credential; deploy %s and remove the flag.",
+        SALT_KEY_ENV_VAR,
+        SALT_KEY_FALLBACK_ALLOWED_ENV,
+        SALT_KEY_ENV_VAR,
+    )
+    return master_key
 
 
 _get_salt_key: Final = get_salt_key
@@ -246,24 +274,23 @@ def _get_encryption_algorithm() -> str:
     """
     Resolve the configured at-rest encryption algorithm for *new writes*.
 
-    Read from ``general_settings.encryption_algorithm`` at write time. Defaults to
-    the legacy XSalsa20-Poly1305 algorithm so deployments that have not opted in
-    keep producing byte-for-byte identical ciphertext.
+    Read from ``general_settings.encryption_algorithm`` at write time. Defaults to AES-256-GCM with an HKDF key
+    (``v3:hkdf:``), the fork's audited default (#280); ``xsalsa20-poly1305`` keeps the legacy algorithm for a
+    deployment that sets it. Decrypt is format-detecting, so either choice reads every historical value.
     """
     if fips_mode_active():
         return ALGO_AES_GCM
     try:
         from litellm.proxy.proxy_server import general_settings
 
-        algo: Final = general_settings.get(ENCRYPTION_ALGORITHM_SETTING, _ALGO_XSALSA20)
+        algo: Final = general_settings.get(ENCRYPTION_ALGORITHM_SETTING, ALGO_AES_GCM)
     except Exception:
-        # general_settings may not be importable in some contexts (e.g. SDK-only
-        # use of these helpers). Fall back to the legacy algorithm.
-        return _ALGO_XSALSA20
-
-    if isinstance(algo, str) and algo.lower() == ALGO_AES_GCM:
+        # general_settings may not be importable in some contexts (e.g. SDK-only use of these helpers).
         return ALGO_AES_GCM
-    return _ALGO_XSALSA20
+
+    if isinstance(algo, str) and algo.lower() == _ALGO_XSALSA20:
+        return _ALGO_XSALSA20
+    return ALGO_AES_GCM
 
 
 def _derive_key(signing_key: str) -> bytes:
@@ -300,14 +327,17 @@ def _open_aes_gcm(sealed: bytes, signing_key: str, aad: bytes | None) -> str:
 
 
 def _encrypt_aes_gcm(value: str, signing_key: str) -> str | None:
-    """Encrypt under AES-256-GCM and return the versioned ``v2:gcm:`` string. With fips_mode on, the
-    key comes from the FIPS provider's KBKDF over the salt key and the nonce from the provider itself, and the result
-    is None when the provider cannot encrypt."""
-    sealed: Final = (
-        _fips_seal_aes_gcm(_fips_at_rest_key(signing_key), value.encode("utf-8"))
-        if fips_mode_active()
-        else _seal_aes_gcm(value=value, signing_key=signing_key, aad=None)
-    )
+    """Encrypt under AES-256-GCM. Outside fips_mode the key is HKDF-SHA256 of the salt key and the result is the
+    fork's ``v3:hkdf:`` string (#280), which the fork reads too. With fips_mode on, the key comes from the FIPS
+    provider's KBKDF over the salt key, the nonce from the provider itself, the result is ``v2:gcm:``, and it is None
+    when the provider cannot encrypt."""
+    if not fips_mode_active():
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        nonce: Final = os.urandom(_GCM_NONCE_BYTES)
+        hkdf_sealed: Final = nonce + AESGCM(_fork_hkdf_key(signing_key)).encrypt(nonce, value.encode("utf-8"), None)
+        return V3_HKDF_PREFIX + base64.urlsafe_b64encode(hkdf_sealed).decode("utf-8")
+    sealed: Final = _fips_seal_aes_gcm(_fips_at_rest_key(signing_key), value.encode("utf-8"))
     return None if sealed is None else V2_GCM_PREFIX + base64.urlsafe_b64encode(sealed).decode("utf-8")
 
 
@@ -358,7 +388,7 @@ def encrypt_bearer_token(value: str, prefix: str) -> str:
             salt_key, _FIPS_BEARER_TOKEN_KEY_LABEL, prefix.encode("utf-8"), value.encode("utf-8")
         )
         if fips_mode_active()
-        else _seal_aes_gcm(value=value, signing_key=salt_key, aad=prefix.encode("utf-8"))
+        else _seal_bearer_token(value, salt_key, prefix)
     )
     if sealed is None:
         raise ValueError("The FIPS provider could not encrypt the bearer token")
@@ -378,9 +408,28 @@ def decrypt_bearer_token(token: str, prefix: str) -> str | None:
                 salt_key, _FIPS_BEARER_TOKEN_KEY_LABEL, prefix.encode("utf-8"), sealed
             )
             return opened.decode("utf-8")
-        return _open_aes_gcm(sealed=sealed, signing_key=salt_key, aad=prefix.encode("utf-8"))
+        return _open_bearer_token(sealed, salt_key, prefix)
     except Exception:  # noqa: BLE001  # base64 and AES-GCM each raise their own "not a token" type
         return None
+
+
+def _seal_bearer_token(value: str, salt_key: str, prefix: str) -> bytes:
+    """AES-256-GCM under HKDF of the salt key with ``prefix`` as the AAD: the fork's bearer-token format (#280),
+    so a session the fork minted still opens here."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce: Final = os.urandom(_GCM_NONCE_BYTES)
+    return nonce + AESGCM(_fork_hkdf_key(salt_key)).encrypt(nonce, value.encode("utf-8"), prefix.encode("utf-8"))
+
+
+def _open_bearer_token(sealed: bytes, salt_key: str, prefix: str) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    return (
+        AESGCM(_fork_hkdf_key(salt_key))
+        .decrypt(sealed[:_GCM_NONCE_BYTES], sealed[_GCM_NONCE_BYTES:], prefix.encode("utf-8"))
+        .decode("utf-8")
+    )
 
 
 _Passthrough = TypeVar("_Passthrough")
@@ -495,7 +544,6 @@ def encrypt_value(value: str, signing_key: str):
     import hashlib
 
     import nacl.secret
-    import nacl.utils
 
     # get 32 byte master key #
     hash_object: Final = hashlib.sha256(signing_key.encode())
@@ -516,7 +564,6 @@ def decrypt_value(value: bytes, signing_key: str) -> str:
     import hashlib
 
     import nacl.secret
-    import nacl.utils
 
     # get 32 byte master key #
     hash_object: Final = hashlib.sha256(signing_key.encode())
@@ -579,3 +626,12 @@ def decode_secret_map(value: object, *, key: str) -> Mapping[str, str] | None:
         return _SECRET_MAP.validate_json(decrypted, strict=True)
     except ValidationError:
         raise SecretMapDecodeError(f"Cannot decode encrypted MCP {key}; check LITELLM_SALT_KEY") from None
+
+
+def is_current_at_rest_format(value: object) -> bool:
+    """True if ``value`` is already in the format new writes use, so nothing need rewrite it. Outside fips_mode that
+    is the HKDF formats, the branch's ``v3:hkdf:`` and the fork's context-bound ``v4:ctx:``: a ``v2:gcm:`` value's key
+    is one unsalted SHA-256 of the salt key, so it moves up to ``v3:hkdf:`` (fork #280, C10.8), and an HKDF value is
+    never rewritten down. With fips_mode on the FIPS ``v2:gcm:`` format is the target."""
+    target: Final = (V2_GCM_PREFIX,) if fips_mode_active() else (V3_HKDF_PREFIX, V4_CTX_PREFIX)
+    return isinstance(value, str) and value.startswith(target)

@@ -132,6 +132,8 @@ HOST_ONLY_ENVIRONMENT: Final = frozenset(
 
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+# The at-rest salt key a configured test deployment runs with (see isolate_host_environment).
+UNIT_TEST_SALT_KEY: Final = "sk-unit-test-salt-key-" + "0" * 32
 
 import litellm  # noqa: E402  # litellm reads LITELLM_LOCAL_MODEL_COST_MAP at import
 from litellm.litellm_core_utils.model_cost_table import publish  # noqa: E402  # same import-time dependency
@@ -390,6 +392,10 @@ def isolate_host_environment(isolated_aws_config_files: tuple[Path, Path]) -> It
         for name in ("PROXY_BASE_URL", "SERVER_ROOT_PATH", "SERVER_ROOT_PATHS", "LITELLM_LOG"):
             environment.delenv(name, raising=False)
         environment.setenv("LITELLM_CLI_DISABLE_KEYRING", "1")
+        # A proxy must have LITELLM_SALT_KEY for at-rest encryption, as the fork requires (#280), so tests run as a
+        # configured deployment does. A test of the unset case deletes it.
+        if not os.environ.get("LITELLM_SALT_KEY"):
+            environment.setenv("LITELLM_SALT_KEY", UNIT_TEST_SALT_KEY)
         yield
 
 

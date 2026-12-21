@@ -1,7 +1,7 @@
 """
 Tests for the at-rest credential encryption chokepoint.
 
-Covers the AES-256-GCM (``v2:gcm:``) path, the ``encryption_algorithm`` config
+Covers the AES-256-GCM (``v3:hkdf:``, and ``v2:gcm:`` in fips_mode) path, the ``encryption_algorithm`` config
 gate, and the backward-compatibility guarantees that let legacy XSalsa20-Poly1305
 (nacl) ciphertext and new AES values coexist and decrypt correctly.
 """
@@ -22,6 +22,7 @@ from litellm.proxy import proxy_server
 from litellm.proxy.common_utils import encrypt_decrypt_utils
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     V2_GCM_PREFIX,
+    V3_HKDF_PREFIX,
     decrypt_bearer_token,
     decrypt_if_encrypted_with,
     decrypt_value_helper,
@@ -42,26 +43,40 @@ def _use_aes(monkeypatch):
 def _salt_key(monkeypatch):
     # Dominant convention in the test_litellm/ tree: set the key via env.
     monkeypatch.setenv("LITELLM_SALT_KEY", "sk-salt-aes-1234")
-    # Ensure the legacy default is in force unless a test opts into AES.
+    # No encryption_algorithm configured: the AES-256-GCM default is in force unless a test opts out.
     monkeypatch.setattr(proxy_server, "general_settings", {})
     yield
 
 
+def _use_legacy(monkeypatch):
+    """Pin the write-time algorithm to legacy XSalsa20-Poly1305 for the duration of a test."""
+    monkeypatch.setattr(proxy_server, "general_settings", {"encryption_algorithm": "xsalsa20-poly1305"})
+
+
 def test_aes_gcm_round_trip(monkeypatch):
-    """A value written under AES-256-GCM is tagged v2:gcm: and decrypts back."""
+    """A value written under AES-256-GCM is tagged v3:hkdf: (the fork's format) and decrypts back."""
     _use_aes(monkeypatch)
 
     ct = encrypt_value_helper("super-secret")
 
-    assert ct.startswith(V2_GCM_PREFIX)
+    assert ct.startswith(V3_HKDF_PREFIX)
     assert decrypt_value_helper(ct, key="t") == "super-secret"
 
 
-def test_default_is_legacy_algorithm(monkeypatch):
-    """With no config, writes stay on the legacy algorithm (no v2: marker)."""
+def test_default_is_aes_with_an_hkdf_key(monkeypatch):
+    """With no config, writes use AES-256-GCM under an HKDF key, the fork's default (#280)."""
+    ct = encrypt_value_helper("default-secret")
+
+    assert ct.startswith(V3_HKDF_PREFIX)
+    assert decrypt_value_helper(ct, key="t") == "default-secret"
+
+
+def test_xsalsa20_setting_keeps_the_legacy_algorithm(monkeypatch):
+    """A deployment that sets xsalsa20-poly1305 keeps writing the legacy format (no version marker)."""
+    _use_legacy(monkeypatch)
     ct = encrypt_value_helper("legacy-secret")
 
-    assert not ct.startswith(V2_GCM_PREFIX)
+    assert not ct.startswith((V2_GCM_PREFIX, V3_HKDF_PREFIX))
     assert decrypt_value_helper(ct, key="t") == "legacy-secret"
 
 
@@ -71,17 +86,18 @@ def test_legacy_nacl_value_still_decrypts_after_flag_flip(monkeypatch):
     This is the mixed-format readback guarantee: decrypt is format-detecting, so
     flipping the flag forward never strands previously-written data.
     """
-    legacy = encrypt_value_helper("legacy-secret")  # default = xsalsa20
-    assert not legacy.startswith(V2_GCM_PREFIX)
+    _use_legacy(monkeypatch)
+    legacy = encrypt_value_helper("legacy-secret")
+    assert not legacy.startswith((V2_GCM_PREFIX, V3_HKDF_PREFIX))
 
     _use_aes(monkeypatch)
     # New writes are now AES, but the old value must still come back.
     assert decrypt_value_helper(legacy, key="t") == "legacy-secret"
-    assert encrypt_value_helper("fresh").startswith(V2_GCM_PREFIX)
+    assert encrypt_value_helper("fresh").startswith(V3_HKDF_PREFIX)
 
 
-def test_v2_prefix_is_idempotent_marker(monkeypatch):
-    """The migration's skip-check: an already-v2 value is recognized by its prefix.
+def test_v3_prefix_is_idempotent_marker(monkeypatch):
+    """The migration's skip-check: an already-v3 value is recognized by its prefix.
 
     Re-encrypting an AES value yields a fresh (different nonce) AES value, but the
     prefix is what lets a migration skip already-migrated rows without decrypting.
@@ -89,11 +105,11 @@ def test_v2_prefix_is_idempotent_marker(monkeypatch):
     _use_aes(monkeypatch)
 
     ct = encrypt_value_helper("secret")
-    assert ct.startswith(V2_GCM_PREFIX)
+    assert ct.startswith(V3_HKDF_PREFIX)
 
     # Round-tripping does not change the plaintext, and the marker is stable.
     again = encrypt_value_helper(decrypt_value_helper(ct, key="t"))
-    assert again.startswith(V2_GCM_PREFIX)
+    assert again.startswith(V3_HKDF_PREFIX)
     assert decrypt_value_helper(again, key="t") == "secret"
 
 
@@ -119,16 +135,16 @@ def test_empty_string_round_trips_under_aes(monkeypatch):
     _use_aes(monkeypatch)
 
     ct = encrypt_value_helper("")
-    assert ct.startswith(V2_GCM_PREFIX)
+    assert ct.startswith(V3_HKDF_PREFIX)
     assert decrypt_value_helper(ct, key="t") == ""
 
 
-def test_callback_prefix_composes_with_v2(monkeypatch):
-    """litellm_enc:: + v2:gcm:... round-trips through the callback read path.
+def test_callback_prefix_composes_with_v3(monkeypatch):
+    """litellm_enc:: + v3:hkdf:... round-trips through the callback read path.
 
     Callback vars are stored as ``litellm_enc::<helper output>``; the read path
     strips ``litellm_enc::`` then calls the helper, so the value handed to the
-    helper is ``v2:gcm:...``. Ordering must work end to end.
+    helper is ``v3:hkdf:...``. Ordering must work end to end.
     """
     from litellm.proxy.common_utils.callback_utils import (
         CALLBACK_VAR_ENCRYPTED_PREFIX,
@@ -143,16 +159,17 @@ def test_callback_prefix_composes_with_v2(monkeypatch):
 
     assert stored.startswith(CALLBACK_VAR_ENCRYPTED_PREFIX)
     inner = stored[len(CALLBACK_VAR_ENCRYPTED_PREFIX) :]
-    assert inner.startswith(V2_GCM_PREFIX)
+    assert inner.startswith(V3_HKDF_PREFIX)
     assert _decrypt_or_passthrough("gcs_path_service_account", stored) == "my-sa-secret"
 
 
-def test_unknown_algorithm_falls_back_to_legacy(monkeypatch):
-    """An unrecognized encryption_algorithm value does not produce v2 writes."""
+def test_unknown_algorithm_uses_the_aes_default(monkeypatch):
+    """Only xsalsa20-poly1305 selects the legacy algorithm; an unrecognized value gets the AES default, as in the
+    fork, so a typo cannot silently weaken new writes."""
     monkeypatch.setattr(proxy_server, "general_settings", {"encryption_algorithm": "rot13"})
 
     ct = encrypt_value_helper("secret")
-    assert not ct.startswith(V2_GCM_PREFIX)
+    assert ct.startswith(V3_HKDF_PREFIX)
     assert decrypt_value_helper(ct, key="t") == "secret"
 
 
@@ -424,6 +441,7 @@ def test_fips_mode_never_stores_a_secret_as_written_when_it_cannot_be_encrypted(
 ) -> None:
     monkeypatch.setenv("LITELLM_SALT_KEY", "thirteen-byte")
     monkeypatch.setattr("litellm.proxy.common_utils.encrypt_decrypt_utils.encrypt_value", _raise_no_key)
+    _use_legacy(monkeypatch)
     assert store("my-secret") == "my-secret"
     request.getfixturevalue("fips_mode")
     with pytest.raises(ValueError, match=r"the salt key must be at least 112 bits \(14 bytes\)"):
@@ -520,15 +538,81 @@ def test_a_fork_v4_value_whose_context_was_rewritten_does_not_decrypt(monkeypatc
     assert decrypt_value_helper(value="v4:ctx:x:abc", key="credential", exception_type="debug") is None
 
 
-def test_the_credential_migration_rewrites_a_fork_value_in_the_upstream_format(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("stored", [_FORK_V3_VALUE, _FORK_V4_VALUE])
+def test_the_credential_migration_never_rewrites_a_fork_value_down(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The fork's HKDF values are already in the target format. Rewriting one as v2:gcm: would trade its HKDF key
+    for one unsalted SHA-256 of the salt key and drop a v4 value's table:field binding (#280, C10.8)."""
     from litellm.proxy.management_endpoints.credential_migration import classify_value, reencrypt_value
 
     monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_SALT_KEY)
-    monkeypatch.setattr(proxy_server, "general_settings", {"encryption_algorithm": "aes-256-gcm"})
+    _use_aes(monkeypatch)
 
-    migrated: Final = reencrypt_value(_FORK_V3_VALUE)
+    assert classify_value(stored) == "migrated"
+    assert reencrypt_value(stored) == stored
 
-    assert classify_value(_FORK_V3_VALUE) == "legacy"
+
+def test_the_credential_migration_moves_a_v2_value_up_to_the_hkdf_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.management_endpoints.credential_migration import classify_value, reencrypt_value
+
+    _use_aes(monkeypatch)
+    sealed: Final = encrypt_decrypt_utils._seal_aes_gcm(value="sk-v2-secret", signing_key="sk-salt-aes-1234", aad=None)
+    v2_value: Final = V2_GCM_PREFIX + base64.urlsafe_b64encode(sealed).decode("utf-8")
+
+    migrated: Final = reencrypt_value(v2_value)
+
+    assert classify_value(v2_value) == "legacy"
     assert isinstance(migrated, str)
-    assert migrated.startswith(encrypt_decrypt_utils.V2_GCM_PREFIX)
-    assert decrypt_value_helper(value=migrated, key="credential") == "sk-fork-v3-secret"
+    assert migrated.startswith(V3_HKDF_PREFIX)
+    assert decrypt_value_helper(value=migrated, key="credential") == "sk-v2-secret"
+
+
+def test_a_bearer_token_the_fork_minted_still_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fork seals litellm_login_ session tokens under HKDF of the salt key with the prefix as the AAD (#280); the
+    same token must open here, so sessions minted in production survive the cutover."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", _FORK_SALT_KEY)
+    key: Final = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"litellm-at-rest-encryption-v1").derive(
+        _FORK_SALT_KEY.encode()
+    )
+    nonce: Final = os.urandom(12)
+    sealed: Final = nonce + AESGCM(key).encrypt(nonce, b'{"user_id": "u1"}', b"litellm_login_")
+    fork_token: Final = "litellm_login_" + base64.urlsafe_b64encode(sealed).decode("ascii").rstrip("=")
+
+    assert decrypt_bearer_token(fork_token, "litellm_login_") == '{"user_id": "u1"}'
+    assert decrypt_bearer_token(encrypt_bearer_token("v", "litellm_login_"), "litellm_login_") == "v"
+
+
+@pytest.mark.parametrize(
+    ("salt_key", "master_key", "fallback", "expected"),
+    [
+        pytest.param("sk-salt", "sk-master", None, "sk-salt", id="salt-key-wins"),
+        pytest.param(None, "sk-master", "1", "sk-master", id="explicit-fallback"),
+        pytest.param(None, None, None, None, id="no-key-at-all"),
+    ],
+)
+def test_the_at_rest_key_is_the_salt_key_unless_the_master_key_fallback_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, salt_key: str | None, master_key: str | None, fallback: str | None, expected
+) -> None:
+    for name, value in (("LITELLM_SALT_KEY", salt_key), ("LITELLM_ALLOW_SALT_KEY_FALLBACK", fallback)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setattr(proxy_server, "master_key", master_key)
+
+    assert encrypt_decrypt_utils.get_salt_key() == expected
+
+
+def test_a_master_key_alone_is_refused_as_the_at_rest_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leaked master key must not decrypt every stored credential, so without LITELLM_SALT_KEY the proxy refuses
+    rather than silently deriving the at-rest key from it (#280, C6.6/C9.6)."""
+    monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.delenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", raising=False)
+    monkeypatch.setattr(proxy_server, "master_key", "sk-master")
+
+    with pytest.raises(ValueError, match="LITELLM_SALT_KEY is not set"):
+        encrypt_decrypt_utils.get_salt_key()

@@ -11,11 +11,12 @@ from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
 from litellm.proxy.auth.master_key_boot_check import MIGRATE_FROM_MASTER_KEY_ENV_VAR, SALT_KEY_ENV_VAR
 from litellm.proxy.common_utils.callback_utils import CALLBACK_VAR_ENCRYPTED_PREFIX
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (
-    V2_GCM_PREFIX,
+    AES_GCM_PREFIXES,
     decode_legacy_mcp_user_credential,
     decrypt_if_encrypted_with,
     encrypt_secret_map,
     encrypt_value_helper,
+    is_current_at_rest_format,
 )
 from litellm.proxy.db.create_views import SupportsRawQueries
 
@@ -114,7 +115,7 @@ async def count_values_encrypted_with_or_none(
 
 def _reencrypting(from_key: str, to_key: str) -> ReplaceCiphertext:
     def reencrypted(value: str) -> str | None:
-        if from_key == to_key and value.startswith(V2_GCM_PREFIX):
+        if from_key == to_key and is_current_at_rest_format(value):
             return None
         plaintext: Final = decrypt_if_encrypted_with(value, from_key)
         return None if plaintext is None else _CIPHERTEXT.validate_python(encrypt_value_helper(plaintext, to_key))
@@ -260,7 +261,11 @@ def _replace_column_ciphertexts(
     migrated, migrated_count = replace_ciphertexts(stored, replacement_for)
     if migrated_count or legacy_mcp_key is None:
         return migrated, migrated_count
-    if column.legacy_mcp_format == "credential" and isinstance(stored, str) and not stored.startswith(V2_GCM_PREFIX):
+    if (
+        column.legacy_mcp_format == "credential"
+        and isinstance(stored, str)
+        and not stored.startswith(AES_GCM_PREFIXES)
+    ):
         plaintext: Final = decode_legacy_mcp_user_credential(stored)
         if plaintext is not None:
             return encrypt_value_helper(plaintext, legacy_mcp_key), 1

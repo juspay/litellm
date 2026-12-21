@@ -59,6 +59,7 @@ from litellm.proxy.common_utils.encrypt_decrypt_utils import (  # noqa: F401  # 
     decrypt_value_helper,
     encrypt_value_helper,
     get_salt_key,
+    is_current_at_rest_format,
 )
 
 ValueClass = Literal["migrated", "legacy", "plaintext", "undecryptable", "not-a-string"]
@@ -137,17 +138,17 @@ class MigrationReport:
 
 
 def is_migrated(value: object) -> bool:
-    """True if ``value`` is already an AES-256-GCM (``v2:gcm:``) ciphertext."""
-    return isinstance(value, str) and value.startswith(V2_GCM_PREFIX)
+    """True if ``value`` is already in the target AES-256-GCM format (see ``is_current_at_rest_format``)."""
+    return is_current_at_rest_format(value)
 
 
 def classify_value(value: object, key: str = "scan") -> ValueClass:
     """Classify a stored value for the residual scanner.
 
     * ``not-a-string`` — not a string (numbers/bools/None left as-is on disk).
-    * ``migrated`` — carries the ``v2:gcm:`` prefix.
+    * ``migrated`` — already in the target format (``v3:hkdf:``/``v4:ctx:``, or ``v2:gcm:`` in fips_mode).
     * ``legacy`` — decrypts under the legacy nacl reader (still needs migrating).
-    * ``plaintext`` — a non-empty string that does not decrypt and is not v2;
+    * ``plaintext`` — a non-empty string that does not decrypt and is not in the target format;
       treated as legacy plaintext (nothing to migrate).
     * ``undecryptable`` — reserved for callers that already know a value is
       ciphertext but cannot decrypt it; ``classify_value`` itself cannot tell a
@@ -157,11 +158,11 @@ def classify_value(value: object, key: str = "scan") -> ValueClass:
         return "not-a-string"
     if value == "":
         return "plaintext"
-    if value.startswith(V2_GCM_PREFIX):
+    if is_migrated(value):
         return "migrated"
     decrypted: Final = decrypt_value_helper(value=value, key=key, exception_type="debug", return_original_value=False)
     if decrypted is None:
-        # Did not decrypt under nacl and has no v2 marker: legacy plaintext.
+        # Did not decrypt and is not in the target format: legacy plaintext.
         return "plaintext"
     return "legacy"
 
@@ -169,15 +170,15 @@ def classify_value(value: object, key: str = "scan") -> ValueClass:
 def reencrypt_value(value: object, key: str = "migrate") -> object:
     """Re-encrypt a single stored string into the configured (AES) format.
 
-    Returns the value unchanged if it is not a string, is already ``v2:``, or
+    Returns the value unchanged if it is not a string, is already in the target format, or
     cannot be decrypted (skip-on-undecryptable). Otherwise decrypts under the
     format-detecting reader and re-encrypts through ``encrypt_value_helper``
     (which writes AES when the gate is on).
     """
     if not isinstance(value, str) or value == "":
         return value
-    if value.startswith(V2_GCM_PREFIX):
-        return value  # idempotent: already migrated
+    if is_migrated(value):
+        return value  # idempotent: already migrated, and an HKDF value is never rewritten to a weaker format
     decrypted: Final = decrypt_value_helper(value=value, key=key, exception_type="debug", return_original_value=False)
     if decrypted is None:
         # Either legacy plaintext (no ciphertext to migrate) or corrupt. Either

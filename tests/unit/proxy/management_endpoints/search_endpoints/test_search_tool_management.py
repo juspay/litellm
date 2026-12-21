@@ -1360,15 +1360,16 @@ SECRET_PARAMS = {
 @pytest.fixture
 def salt_key(monkeypatch):
     monkeypatch.setenv("LITELLM_SALT_KEY", SALT_KEY)
-    monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setattr(ps, "general_settings", {"encryption_algorithm": "xsalsa20-poly1305"})
     return SALT_KEY
 
 
 @pytest.fixture
 def master_key_only(monkeypatch):
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")  # a master-key-only deployment, which opts in (#280)
     monkeypatch.setattr(ps, "master_key", "sk-old-master-key")
-    monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setattr(ps, "general_settings", {"encryption_algorithm": "xsalsa20-poly1305"})
     return "sk-old-master-key"
 
 
@@ -1415,7 +1416,7 @@ async def test_search_tool_is_stored_as_written_when_no_encryption_key_is_config
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
     monkeypatch.setattr(ps, "master_key", None)
-    monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setattr(ps, "general_settings", {"encryption_algorithm": "xsalsa20-poly1305"})
     table = _InMemorySearchToolsTable()
 
     created = await SearchToolRegistry().add_search_tool_to_db(

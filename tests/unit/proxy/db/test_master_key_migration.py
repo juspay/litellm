@@ -14,7 +14,7 @@ from litellm.proxy.auth.master_key_boot_check import MIGRATE_FROM_MASTER_KEY_ENV
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     ALGO_AES_GCM,
     ENCRYPTION_ALGORITHM_SETTING,
-    V2_GCM_PREFIX,
+    V3_HKDF_PREFIX,
     decrypt_if_encrypted_with,
     encrypt_secret_map,
     encrypt_value_helper,
@@ -24,11 +24,11 @@ from litellm.proxy.db.master_key_migration import (
     Migrated,
     MigrationFailed,
     NothingToMigrate,
+    ProfileRotation,
     count_values_encrypted_with,
     describe_outcome,
     migrate_from_previous_master_key,
     migrate_if_requested,
-    ProfileRotation,
     reencrypt_auth_profile_secrets,
     reencrypt_stored_values,
     replace_ciphertexts,
@@ -46,7 +46,7 @@ Tables = dict[str, list[dict[str, object]]]
 @pytest.fixture(autouse=True)
 def _legacy_algorithm_and_no_salt_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv(SALT_KEY_ENV_VAR, raising=False)
-    monkeypatch.setattr(proxy_server, "general_settings", {})
+    monkeypatch.setattr(proxy_server, "general_settings", {"encryption_algorithm": "xsalsa20-poly1305"})
 
 
 def _encrypted(plaintext: str, key: str = PREVIOUS_KEY) -> str:
@@ -789,7 +789,7 @@ async def test_aes_migration_moves_profile_secrets_to_the_new_algorithm_and_noth
     ) == ProfileRotation(rotated=2, conflicts=0)
 
     build, foreign = _profiles_of(tables)
-    assert build["client_id"].startswith(V2_GCM_PREFIX) and build["client_secret"].startswith(V2_GCM_PREFIX)
+    assert build["client_id"].startswith(V3_HKDF_PREFIX) and build["client_secret"].startswith(V3_HKDF_PREFIX)
     assert {
         **build,
         "client_id": decrypt_if_encrypted_with(build["client_id"], PREVIOUS_KEY),

@@ -15,7 +15,8 @@ from typing_extensions import assert_never
 from litellm._logging import verbose_logger
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (  # noqa: F401  # legacy module exports
     _V2_GCM_PREFIX,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
-    V2_GCM_PREFIX,  # pyright: ignore[reportPrivateUsage]  # reuse the encrypted credential's format discriminator
+    AES_GCM_PREFIXES,
+    V2_GCM_PREFIX,  # pyright: ignore[reportPrivateUsage]  # backwards-compatible package export
 )
 from litellm.proxy.mcp_server.oauth_utils import TOKEN_NO_CACHE_HEADERS
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
@@ -102,7 +103,7 @@ def jwt_issuer_may_be_litellm(token: str) -> bool:
 
 
 def is_sealed_gateway_bearer(token: str) -> bool:
-    """True for a bearer only the gateway issues: a bridge or refresh envelope, a v2 GCM blob, or a
+    """True for a bearer only the gateway issues: a bridge or refresh envelope, an AES-GCM blob, or a
     dashboard UI token. A UI token that cannot be read still counts, so a lookup fault never reads as foreign."""
     from litellm.proxy.auth.auth_checks import ExperimentalUIJWTToken  # noqa: PLC0415  # proxy import cycle
     from litellm.proxy.mcp_server.outbound_credentials.envelope import (  # noqa: PLC0415  # envelope imports bridge types
@@ -110,7 +111,7 @@ def is_sealed_gateway_bearer(token: str) -> bool:
         is_refresh_envelope,
     )
 
-    if is_envelope(token) or is_refresh_envelope(token) or token.startswith(V2_GCM_PREFIX):
+    if is_envelope(token) or is_refresh_envelope(token) or token.startswith(AES_GCM_PREFIXES):
         return True
     try:
         return ExperimentalUIJWTToken.get_key_object_from_ui_hash_key(token) is not None

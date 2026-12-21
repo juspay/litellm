@@ -4705,7 +4705,7 @@ def _stub_add_deployment_collaborators(
     monkeypatch.setattr(proxy_server, "master_key", "sk-master")
     monkeypatch.setattr(proxy_server, "prisma_client", fake_prisma)
     monkeypatch.setattr(proxy_server, "proxy_config", pc)
-    monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-master")  # the at-rest key the encrypted rows below were written under
 
 
 def _encrypted_credential_row(credential_name: str, api_key: str) -> dict[str, object]:
@@ -4914,6 +4914,7 @@ async def test_ProxyConfig_get_credentials_syncs_the_loaded_list_in_place(
     credential_list: Final = [_loaded_credential(name, api_key) for name, api_key in loaded]
     monkeypatch.setattr(litellm, "credential_list", credential_list)
     pc: Final = _proxy_config_reading_credential_names_from_file(monkeypatch, tmp_path, config_names)
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-master")  # the at-rest key _encrypted_credential_row writes under
 
     await pc.get_credentials(
         prisma_client=_prisma_returning_credential_rows(
