@@ -1894,7 +1894,10 @@ def model_group_info_router(monkeypatch):
     router = route_entry_points_to_stubs(MagicMock())
     router.get_model_names.return_value = model_names
     router.get_model_access_groups.return_value = {}
-    router.get_model_list.return_value = []
+    # Each listed name is served by a deployment, so none of them is a dormant grant (#134) that listings hide.
+    router.get_model_list.side_effect = lambda model_name=None, team_id=None: (
+        [{"model_name": model_name, "litellm_params": {"model": model_name}}] if model_name in model_names else []
+    )
 
     def model_group_info(*, llm_router, all_models_str, model_group, team_id=None):
         return [ModelGroupInfoProxy(model_group=name, providers=[]) for name in all_models_str]
@@ -2013,7 +2016,8 @@ def test_model_group_info_describes_a_team_model_under_the_public_name_its_team_
     client, auth_as, monkeypatch, team_id: str, efforts: list[str] | None
 ):
     """A team's own model is listed under its public name, so its row must describe the team's deployment
-    behind that name instead of a placeholder, and only for the team that owns it."""
+    behind that name instead of a placeholder, and only for the team that owns it. Another team granted the same
+    name has no deployment behind it, so the grant is dormant (#134) and its listing leaves the row out."""
     from litellm.proxy._types import LitellmUserRoles
     from litellm.proxy.agent_endpoints import model_list_helpers
 
@@ -2049,7 +2053,10 @@ def test_model_group_info_describes_a_team_model_under_the_public_name_its_team_
 
     assert response.status_code == 200
     groups: Final = {group["model_group"]: group for group in response.json()["data"]}
-    assert groups[_BYOK_PUBLIC_NAME]["supported_reasoning_efforts"] == efforts
+    if efforts is None:
+        assert _BYOK_PUBLIC_NAME not in groups
+    else:
+        assert groups[_BYOK_PUBLIC_NAME]["supported_reasoning_efforts"] == efforts
 
 
 @pytest.mark.parametrize(
