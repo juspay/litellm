@@ -1609,7 +1609,11 @@ def _generic_shadow_extras(
             else {}
         ),
         **(
-            {"extra_body": without(body, "stream", *(("store",) if kwargs.get("store") is False else ()))}
+            {
+                "extra_body": without(
+                    body, "stream", "stream_options", *(("store",) if kwargs.get("store") is False else ())
+                )
+            }
             if caller_body or configured["extra_body"]
             else {}
         ),

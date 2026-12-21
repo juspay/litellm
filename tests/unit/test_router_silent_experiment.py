@@ -1745,3 +1745,65 @@ async def test_streaming_responses_are_mirrored_as_non_streaming_requests(
     assert json.loads(primary.calls.last.request.content)["stream"] is True
     assert not json.loads(shadow.calls.last.request.content).get("stream", False)
     assert json.loads(shadow.calls.last.request.content)["temperature"] == 0.2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_params", "shadow_params"),
+    [
+        pytest.param({"stream": True, "extra_body": {"stream_options": {"include_usage": True}}}, {}, id="caller-body"),
+        pytest.param({"stream": True, "stream_options": {"include_usage": True}}, {}, id="caller-top-level"),
+        pytest.param({"stream": True}, {"extra_body": {"stream_options": {"include_usage": True}}}, id="shadow-body"),
+        pytest.param(
+            {"stream": True, "extra_body": {"stream_options": {"include_usage": True}}},
+            {"extra_body": {"stream_options": {"include_usage": True}}},
+            id="both",
+        ),
+    ],
+)
+async def test_generic_silent_model_never_sends_stream_options_beside_a_non_streaming_mirror(
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    request_params: dict[str, object],
+    shadow_params: dict[str, object],
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    routes: Final = {
+        name: respx_mock.post(f"https://{name}.example.test/v1/responses").mock(
+            return_value=httpx.Response(200, json=_generic_shadow_reply("responses", name))
+        )
+        for name in ("primary", "shadow")
+    }
+    router: Final = Router(
+        model_list=[
+            {
+                "model_name": name,
+                "litellm_params": {
+                    "model": "openai/gpt-4o-mini",
+                    "api_base": f"https://{name}.example.test/v1",
+                    "api_key": "<API_KEY>",
+                    **params,
+                },
+            }
+            for name, params in (("primary", {"silent_model": "shadow"}), ("shadow", shadow_params))
+        ],
+        num_retries=0,
+    )
+
+    _ = await router.aresponses(model="primary", input="hello", **request_params)
+    pending: Final = tuple(
+        task for task in asyncio.all_tasks() if task.get_coro().__qualname__.endswith("_run_generic_silent")
+    )
+    await asyncio.gather(*pending)
+
+    assert json.loads(routes["primary"].calls.last.request.content) == {
+        "model": "gpt-4o-mini",
+        "input": "hello",
+        "stream": True,
+        **({"stream_options": {"include_usage": True}} if "extra_body" in request_params else {}),
+    }
+    assert json.loads(routes["shadow"].calls.last.request.content) == {
+        "model": "gpt-4o-mini",
+        "input": "hello",
+        "stream": False,
+    }
