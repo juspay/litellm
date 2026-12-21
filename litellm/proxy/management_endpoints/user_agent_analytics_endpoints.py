@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from litellm.proxy.utils import PrismaClient
 
-from litellm.proxy._types import CommonProxyErrors, UserAPIKeyAuth
+from litellm.proxy._types import CommonProxyErrors, LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.repositories.table_repositories import DailyTagSpendRepository
 from litellm.repositories.user_repository import UserRepository
@@ -198,6 +198,30 @@ def _typed_table(repo: DailyTagSpendRepository | VerificationTokenRepository | U
     return repo.table
 
 
+async def _assert_caller_can_view_analytics(user_api_key_dict: UserAPIKeyAuth, team_id: str | None) -> None:
+    """Hold these proxy-wide analytics to admins at the handler, as the fork does (#306, #308).
+
+    Route allowlists and a key's allowed_routes can let a non-admin key reach these paths, so the handlers do
+    not rely on the route gate. Proxy admins and view-only admins see everything. A non-admin naming a team must
+    be allowed to read that team's logs, the spend-log rule. A non-admin without a team gets nothing, since the
+    results are cross-tenant aggregates."""
+    if user_api_key_dict.user_role in (LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY):
+        return
+    if team_id is None:
+        raise HTTPException(status_code=403, detail={"error": "User not authorized to view proxy-wide analytics"})
+    from litellm.proxy.proxy_server import prisma_client  # noqa: PLC0415  # runtime global
+    from litellm.proxy.spend_tracking.spend_management_endpoints import (  # noqa: PLC0415  # avoids an import cycle
+        _can_team_member_view_log,
+    )
+
+    if prisma_client is None:
+        raise HTTPException(status_code=500, detail={"error": CommonProxyErrors.db_not_connected_error.value})
+    if not await _can_team_member_view_log(
+        prisma_client=prisma_client, user_api_key_dict=user_api_key_dict, team_id=team_id
+    ):
+        raise HTTPException(status_code=403, detail={"error": "Not authorized to view analytics for this team"})
+
+
 async def _query_raw(prisma_client: "PrismaClient", sql_query: str, *params: object) -> object:
     from litellm.proxy.utils import query_raw_rows
 
@@ -262,6 +286,7 @@ async def get_distinct_user_agent_tags(
     Returns:
         DistinctTagsResponse: List of distinct user agent tags
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=None)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -341,6 +366,7 @@ async def get_daily_active_users(
     Returns:
         ActiveUsersAnalyticsResponse: DAU data by tag for each of the last {MAX_DAYS} days
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -443,6 +469,7 @@ async def get_weekly_active_users(
     Returns:
         ActiveUsersAnalyticsResponse: WAU data by tag for each of the last {MAX_WEEKS} weeks with descriptive week labels (e.g., "Week 1 (Jan 1)")
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -573,6 +600,7 @@ async def get_monthly_active_users(
     Returns:
         ActiveUsersAnalyticsResponse: MAU data by tag for each of the last N months
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -694,6 +722,7 @@ async def get_tag_summary(
     Returns:
         TagSummaryResponse: Summary analytics data by tag
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -807,6 +836,7 @@ async def get_per_user_analytics(
     Returns:
         PerUserAnalyticsResponse: Analytics data broken down by individual users for the last 30 days
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=None)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -980,6 +1010,7 @@ async def get_user_leaderboard(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> LeaderboardResponse:
     """
     Get every user who made requests in the window, most requests first.
@@ -987,6 +1018,7 @@ async def get_user_leaderboard(
     Requests are counted per user, summing across every key that user owns. The whole
     ranked list is returned, because the dashboard paginates and searches it client side.
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -1108,6 +1140,7 @@ async def get_user_count_daily_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """
     Distinct users per day, across every user agent tag.
@@ -1115,6 +1148,7 @@ async def get_user_count_daily_active_users(
     /tag/dau counts distinct users per tag, so a user active under two tags in one day is
     counted twice. This endpoint answers how many people used the proxy, not how many tag rows.
     """
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -1164,8 +1198,10 @@ async def get_user_count_weekly_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """Distinct users per week for the last {MAX_WEEKS} weeks, across every user agent tag."""
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -1227,8 +1263,10 @@ async def get_user_count_monthly_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """Distinct users per month for the last N months, across every user agent tag."""
+    await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
