@@ -639,6 +639,7 @@ from litellm.proxy.common_utils.model_listing_utils import (
 )
 from litellm.proxy.common_utils.openai_endpoint_utils import (
     remove_sensitive_info_from_deployment,
+    sanitize_url_credentials,
 )
 from litellm.proxy.common_utils.openai_error_payload import (
     LITELLM_CALL_ID_HEADER,
@@ -17649,9 +17650,10 @@ def _enrich_model_info_with_litellm_data(
 
 def _caller_gets_infra_metadata(user_api_key_dict: UserAPIKeyAuth) -> bool:
     """Whether a model/info payload may carry deployment topology (api_base, cloud role/project ids, bucket
-    names) for this caller. Only the full proxy admin: PROXY_ADMIN_VIEW_ONLY is a reduced role and does not get
-    internal endpoints. Kept URL fields are still scrubbed of embedded credentials."""
-    return user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
+    names) for this caller: a proxy admin or a view-only proxy admin, whose dashboard needs api_base. Kept URL
+    fields are scrubbed of embedded userinfo and credential query parameters first, and api_key and other
+    credentials are dropped for every caller."""
+    return user_api_key_dict.user_role in (LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY)
 
 
 async def _get_caller_byok_team_scope(
@@ -21089,7 +21091,7 @@ def get_logo_url():
     """
     logo_path: Final = os.getenv("UI_LOGO_PATH", "")
     if logo_path.startswith(("http://", "https://")):
-        return {"logo_url": logo_path}
+        return {"logo_url": sanitize_url_credentials(logo_path)}
     return {"logo_url": ""}
 
 
@@ -21209,7 +21211,7 @@ async def get_favicon():
         raise HTTPException(status_code=404, detail="Default favicon not found")
 
     if favicon_url.startswith(("http://", "https://")):
-        return RedirectResponse(url=favicon_url)
+        return RedirectResponse(url=sanitize_url_credentials(favicon_url))
     else:
         safe_favicon: Final = resolve_validated_local_image_path(favicon_url)
         if safe_favicon is not None:

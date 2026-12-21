@@ -2554,23 +2554,26 @@ def _rows(response: httpx.Response) -> dict[str, dict[str, object]]:
 
 
 @pytest.mark.parametrize("path", ["/v1/model/info", "/v2/model/info"])
-def test_only_a_proxy_admin_sees_deployment_topology_and_never_its_url_credentials(
+def test_proxy_admins_and_viewers_see_deployment_topology_but_never_its_url_credentials(
     client: TestClient, auth_as: Callable[..., AbstractContextManager[object]], scoped_models: litellm.Router, path: str
 ) -> None:
     from litellm.proxy._types import LitellmUserRoles
 
-    with auth_as(LitellmUserRoles.PROXY_ADMIN):
-        admin: Final = _rows(client.get(path))
-    assert admin["public-id"]["api_base"] == "https://gpu.internal:8443/v1?region=eu"
-    assert admin["public-id"]["aws_role_name"] == "arn:aws:iam::123:role/inference"
-    assert "api_key" not in admin["public-id"]
-
-    for role in (LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, LitellmUserRoles.INTERNAL_USER):
+    for role in (LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY):
         with auth_as(role):
-            others: Final = _rows(client.get(path))
-        assert set(others) == {"public-id", "private-id"}
-        for params in others.values():
-            assert not {"api_base", "aws_role_name", "api_key"} & params.keys(), (role, params)
+            admin: Final = _rows(client.get(path))
+        assert admin["public-id"]["api_base"] == "https://gpu.internal:8443/v1?region=eu", role
+        assert admin["public-id"]["aws_role_name"] == "arn:aws:iam::123:role/inference", role
+        assert "api_key" not in admin["public-id"], role
+        with auth_as(role):
+            looked_up: Final = _rows(client.get("/v1/model/info", params={"litellm_model_id": "public-id"}))
+        assert looked_up["public-id"]["api_base"] == "https://gpu.internal:8443/v1?region=eu", role
+
+    with auth_as(LitellmUserRoles.INTERNAL_USER):
+        others: Final = _rows(client.get(path))
+    assert set(others) == {"public-id", "private-id"}
+    for params in others.values():
+        assert not {"api_base", "aws_role_name", "api_key"} & params.keys(), params
 
 
 def test_a_key_limited_to_some_models_lists_only_those_on_v2(
