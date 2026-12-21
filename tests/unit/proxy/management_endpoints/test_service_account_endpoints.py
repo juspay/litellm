@@ -114,15 +114,25 @@ def roster(monkeypatch: pytest.MonkeyPatch) -> TeamRoster:
     return recorder
 
 
+class Caller:
+    """The authenticated principal the test app resolves user_api_key_auth to; a test may switch it."""
+
+    key: UserAPIKeyAuth = UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+
+@pytest.fixture
+def caller() -> type[Caller]:
+    Caller.key = UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN)
+    return Caller
+
+
 @pytest.fixture
 async def client(
-    service_account_db: FakePrismaClient, issuer: KeyIssuer, roster: TeamRoster, slack: FakeSlack
+    service_account_db: FakePrismaClient, issuer: KeyIssuer, roster: TeamRoster, slack: FakeSlack, caller: type[Caller]
 ) -> AsyncIterator[httpx.AsyncClient]:
     app: Final = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(
-        user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN
-    )
+    app.dependency_overrides[user_api_key_auth] = lambda: caller.key
     for user_id, email in (("requester", _REQUESTER), ("owner-a", _OWNER_A), ("owner-b", _OWNER_B)):
         service_account_db.users.add(user_id=user_id, user_email=email)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as http:
@@ -662,3 +672,73 @@ def test_only_an_armored_public_key_block_is_accepted(key: str | None, accepted:
     with pytest.raises(HTTPException) as refused:
         validate_openpgp_public_key(key)
     assert refused.value.status_code == 400
+
+
+@pytest.mark.parametrize("route", ["/service-account/approve", "/service-account/reject"])
+@pytest.mark.parametrize("role", [LitellmUserRoles.INTERNAL_USER, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY])
+@pytest.mark.asyncio
+async def test_only_a_proxy_admin_may_approve_or_reject_even_past_the_route_gate(
+    client: httpx.AsyncClient,
+    service_account_db: FakePrismaClient,
+    slack: FakeSlack,
+    caller: type[Caller],
+    route: str,
+    role: LitellmUserRoles,
+) -> None:
+    """Approving mints key material and rejecting can delete a user row, so the handler checks the role itself
+    (fork #308) instead of trusting route allowlists or the grid proxy to keep others out."""
+    _file_creation_request(service_account_db, None)
+    before: Final = _state(service_account_db)
+    caller.key = UserAPIKeyAuth(user_id="owner-a", user_role=role)
+
+    body: Final = {"user_id": "sa-1", "duration": "30d", "team_id": "team-1"} if route.endswith("approve") else {}
+    response: Final = await client.post(route, json={"user_id": "sa-1", **body})
+
+    assert response.status_code == 403
+    assert _state(service_account_db) == before
+    assert slack.texts == []
+
+
+@pytest.mark.parametrize(
+    ("caller_key", "named_requester", "status", "requester_email"),
+    [
+        pytest.param(UserAPIKeyAuth(user_id="owner-a"), "owner-b", 200, _OWNER_A, id="an-owner-files-as-themselves"),
+        pytest.param(UserAPIKeyAuth(user_id="requester"), "owner-a", 403, None, id="a-non-owner-cannot-name-an-owner"),
+        pytest.param(
+            UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN),
+            "owner-b",
+            200,
+            _OWNER_B,
+            id="a-proxy-admin-files-for-a-named-owner",
+        ),
+        pytest.param(
+            UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN),
+            "requester",
+            403,
+            None,
+            id="a-proxy-admin-cannot-file-for-a-non-owner",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_rotation_request_is_filed_by_the_authenticated_caller_not_the_request_body(
+    client: httpx.AsyncClient,
+    service_account_db: FakePrismaClient,
+    slack: FakeSlack,
+    caller: type[Caller],
+    caller_key: UserAPIKeyAuth,
+    named_requester: str,
+    status: int,
+    requester_email: str | None,
+) -> None:
+    _file_creation_request(service_account_db, None, is_active=True)
+    caller.key = caller_key
+
+    response: Final = await client.post(
+        "/service-account/request-rotation", json={"user_id": "sa-1", "requested_by_user_id": named_requester}
+    )
+
+    assert response.status_code == status
+    assert _state(service_account_db) == ((True, True) if status == 200 else (True, False))
+    if requester_email is not None:
+        assert f"Requester: {requester_email}" in _all_slack_text(slack)

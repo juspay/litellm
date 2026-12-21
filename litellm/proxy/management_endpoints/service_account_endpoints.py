@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 from litellm._logging import verbose_proxy_logger
 from litellm.integrations.SlackAlerting.slack_direct_message import SlackDirectMessenger, slack_bot_token
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
-from litellm.proxy._types import SpecialModelNames, UserAPIKeyAuth
+from litellm.proxy._types import LitellmUserRoles, SpecialModelNames, UserAPIKeyAuth
 from litellm.proxy.auth.auth_checks import delete_cache_key_objects
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_helpers.key_settings_audit import with_settings_updated_at
@@ -451,11 +451,20 @@ async def request_service_account_rotation(
     background_tasks: BackgroundTasks,
     user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
 ) -> ServiceAccountRequestOutcome:
-    """An owner asks for the key of an active service account to be renewed."""
+    """An owner asks for the key of an active service account to be renewed.
+
+    The requester is the authenticated caller, never the request body: a full proxy admin (the grid proxy's
+    delegation path) may file on behalf of the named requested_by_user_id, who must still be an owner, and any
+    other caller must be an owner themselves (fork #308)."""
     try:
         prisma_client: Final = _database()
         account: Final = await _account_or_404(prisma_client, data.user_id)
-        if data.requested_by_user_id not in account.owner_ids:
+        requester_id: Final = (
+            data.requested_by_user_id
+            if user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
+            else user_api_key_dict.user_id
+        )
+        if requester_id not in account.owner_ids:
             raise HTTPException(
                 status_code=http_status.HTTP_403_FORBIDDEN,
                 detail="Only service account owners can request a key rotation",
@@ -475,7 +484,7 @@ async def request_service_account_rotation(
             prisma_client,
             account.model_copy(update={"is_key_rotation_requested": True}),
             "rotation requested",
-            data.requested_by_user_id,
+            requester_id,
         )
         return ServiceAccountRequestOutcome(success=True, user_id=data.user_id)
     except HTTPException:
@@ -653,8 +662,16 @@ async def approve_service_account(
     user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
 ) -> ApproveServiceAccountResponse:
     """Approve whichever request the account is waiting on. A creation issues its first key, and the request's
-    fields given here replace what the requester asked for. A rotation extends the current key's expiry."""
+    fields given here replace what the requester asked for. A rotation extends the current key's expiry.
+
+    Approving mints or extends key material, so the handler itself requires a full proxy admin rather than relying
+    on route allowlists or the grid proxy to keep anyone else out (fork #308)."""
     try:
+        if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only proxy admins can approve service account requests",
+            )
         prisma_client: Final = _database()
         account: Final = await _account_or_404(prisma_client, data.user_id)
         if _pending_state(account) is ServiceAccountState.rotation_requests:
@@ -679,8 +696,15 @@ async def reject_service_account(
     user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
 ) -> ServiceAccountRequestOutcome:
     """Reject whichever request the account is waiting on. A rejected creation deletes the account and its user,
-    which has no key yet; a rejected rotation keeps the account and its key as they are."""
+    which has no key yet; a rejected rotation keeps the account and its key as they are.
+
+    Rejecting can delete a user row, so the handler itself requires a full proxy admin (fork #308)."""
     try:
+        if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only proxy admins can reject service account requests",
+            )
         prisma_client: Final = _database()
         account: Final = await _account_or_404(prisma_client, data.user_id)
         accounts: Final = ServiceAccountRepository(prisma_client)
