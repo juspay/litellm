@@ -556,11 +556,8 @@ class _PROXY_MaxParallelRequestsHandler(CustomLogger):
     async def async_release_admitted_max_parallel_requests(self, user_api_key_dict: UserAPIKeyAuth) -> None:
         """Release the slot this request's ``async_pre_call_hook`` took, once its counter write has landed, and
         nothing when it never admitted."""
-        admission_write: Final = _admission_write.get()
-        if admission_write is None:
+        if _admission_write.get() is None:
             return
-        _admission_write.set(None)
-        await admission_write
         await self.async_release_max_parallel_requests_on_disconnect(user_api_key_dict)
 
     @with_service_target(RATE_LIMITS_TARGET)
@@ -842,10 +839,18 @@ class _PROXY_MaxParallelRequestsHandler(CustomLogger):
 
     @with_service_target(RATE_LIMITS_TARGET)
     async def async_release_max_parallel_requests_on_disconnect(self, user_api_key_dict: UserAPIKeyAuth) -> None:
-        """Release the slot ``async_pre_call_hook`` took for a connection whose per-turn callbacks released none."""
+        """Release the slot ``async_pre_call_hook`` took for a connection whose per-turn callbacks released none.
+
+        Admission writes its counter in a background task. A connection refused at open reaches here before that
+        write lands, so the release waits for it first; otherwise the late write restores the released slot."""
         from litellm.proxy.proxy_server import (
             general_settings,  # pyright: ignore[reportUnknownVariableType]  # module-level settings dict is untyped
         )
+
+        admission_write: Final = _admission_write.get()
+        if admission_write is not None:
+            _admission_write.set(None)
+            await admission_write
 
         now: Final = self._clock()
         await self.async_log_success_event(  # pyright: ignore[reportUnknownMemberType]  # legacy callback signature is untyped
