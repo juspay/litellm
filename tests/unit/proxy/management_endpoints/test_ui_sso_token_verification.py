@@ -193,3 +193,22 @@ def test_the_routing_decode_refuses_an_unsecured_token() -> None:
     assert dict(ui_sso._decode_sso_token_claims(unsecured)) == {}
     with pytest.raises(jwt.exceptions.DecodeError, match="alg=none"):
         ui_sso._decode_sso_jwt_unverified(unsecured)
+
+
+async def test_an_sso_state_is_accepted_once_and_only_if_this_proxy_minted_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cookie equality alone does not prove a PKCE login's state: an attacker who can set the cookie would pair it
+    with a state of their own. So the state must carry a live minted-here entry, consumed on use (fork #280, C7.7)."""
+    from litellm.caching.dual_cache import DualCache
+    from litellm.proxy import proxy_server
+
+    flow_cache: Final = DualCache()
+    monkeypatch.setattr(proxy_server, "redis_usage_cache", None)
+    monkeypatch.setattr(proxy_server, "sso_flow_cache", flow_cache)
+
+    with pytest.raises(ProxyException, match="not issued by this proxy or already used"):
+        await ui_sso._consume_sso_state("attacker-chosen-state")
+
+    await flow_cache.async_set_cache(key=ui_sso.sso_state_cache_key("minted-state"), value={"minted": True}, ttl=600)
+    await ui_sso._consume_sso_state("minted-state")
+    with pytest.raises(ProxyException, match="not issued by this proxy or already used"):
+        await ui_sso._consume_sso_state("minted-state")

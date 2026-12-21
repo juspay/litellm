@@ -1270,6 +1270,28 @@ async def _verify_generic_sso_or_fall_back_to_id_token(
         )
 
 
+def sso_state_cache_key(state: str) -> str:
+    """Where a PKCE login's state is recorded as minted by this proxy and not yet used (fork #280, C7.7)."""
+    return f"sso_state:{state}"
+
+
+async def _consume_sso_state(state: str) -> None:
+    """Accept a callback's state only once, and only if this proxy minted it. Cookie equality alone is not enough: an
+    attacker who can set the cookie (a sibling subdomain, say) would pair it with a state of their own."""
+    from litellm.proxy.proxy_server import redis_usage_cache, sso_flow_cache
+
+    state_cache: Final = redis_usage_cache if redis_usage_cache is not None else sso_flow_cache
+    key: Final = sso_state_cache_key(state)
+    if await state_cache.async_get_cache(key=key) is None:
+        raise ProxyException(
+            message="Invalid OAuth state parameter — not issued by this proxy or already used.",
+            type=ProxyErrorTypes.auth_error,
+            param="state",
+            code=status.HTTP_400_BAD_REQUEST,
+        )
+    await state_cache.async_delete_cache(key=key)
+
+
 def _verified_generic_sso_tokens(generic_sso: _GenericSSOClient) -> tuple[str | None, SSOIdentityAssertion | None]:
     return generic_sso.access_token, assertion_from_sso_login(generic_sso.id_token, generic_sso.refresh_token)
 
@@ -1877,6 +1899,7 @@ async def get_generic_sso_response(
                     param="state",
                     code=status.HTTP_400_BAD_REQUEST,
                 )
+            await _consume_sso_state(url_state)
             if not authorization_code:
                 raise ProxyException(
                     message="Missing authorization code in callback",
@@ -3687,18 +3710,14 @@ class SSOAuthenticationHandler:
                 # JSON serialization in Redis. Use Redis when available so callbacks
                 # landing on another pod can retrieve it (multi-pod SSO).
                 cache_key: Final = f"pkce_verifier:{redirect_params['state']}"
-                if redis_usage_cache is not None:
-                    await redis_usage_cache.async_set_cache(
-                        key=cache_key,
-                        value={"code_verifier": code_verifier},
-                        ttl=600,
-                    )
-                else:
-                    await sso_flow_cache.async_set_cache(
-                        key=cache_key,
-                        value={"code_verifier": code_verifier},
-                        ttl=600,
-                    )
+                state_cache: Final = redis_usage_cache if redis_usage_cache is not None else sso_flow_cache
+                await state_cache.async_set_cache(key=cache_key, value={"code_verifier": code_verifier}, ttl=600)
+                # Server-side proof this state was minted here and not yet consumed (fork #280, C7.7). The callback
+                # refuses a state without a live entry, so a cookie an attacker preset to a value of their own
+                # pairs with nothing: cookie equality alone no longer passes the state check.
+                await state_cache.async_set_cache(
+                    key=sso_state_cache_key(redirect_params["state"]), value={"minted": True}, ttl=600
+                )
                 verbose_proxy_logger.debug("PKCE code_verifier stored in cache (TTL: 600s)")
 
                 # Add PKCE parameters to the authorization URL
