@@ -1709,7 +1709,7 @@ async def test_add_tag_to_deployment_model_not_found():
             await _add_tag_to_deployment(deployment, "test-tag")
 
         assert exc_info.value.status_code == 500
-        assert "not found in database" in str(exc_info.value.detail)
+        assert str(exc_info.value.detail) == "Internal server error"  # the cause stays in the server log
 
 
 class _StoredTagTable:

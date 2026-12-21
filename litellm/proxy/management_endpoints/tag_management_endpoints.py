@@ -28,6 +28,7 @@ from litellm.litellm_core_utils.core_helpers import (
     set_item,
     subscript,
 )
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import UserAPIKeyAuth, user_api_key_has_admin_view
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.common_daily_activity import (
@@ -363,7 +364,7 @@ async def new_tag(
         }
     except Exception as e:
         verbose_proxy_logger.exception("Error creating tag: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _decoded_litellm_params(stored: object) -> object:
@@ -435,7 +436,7 @@ async def _add_tag_to_deployment(deployment: "Deployment", tag: str):
         )
     except Exception as e:
         verbose_proxy_logger.exception("Error adding tag to deployment: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -531,7 +532,7 @@ async def update_tag(
         }
     except Exception as e:
         verbose_proxy_logger.exception("Error updating tag: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -596,7 +597,7 @@ async def info_tag(
 
         return requested_tags
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _validate_tag_list_date_range(start_date: str | None, end_date: str | None) -> None:
@@ -731,7 +732,7 @@ async def list_tags(
 
         return list_of_tags + dynamic_tag_config
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -767,7 +768,7 @@ async def delete_tag(
 
         return {"message": f"Tag {data.name} deleted successfully"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(

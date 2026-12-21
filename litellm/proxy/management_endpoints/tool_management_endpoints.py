@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 from litellm._logging import verbose_proxy_logger
 from litellm.constants import TOOL_SPEND_TOP_TOOLS
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import CommonProxyErrors, LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.repositories.object_permission_repository import ObjectPermissionRepository
@@ -203,7 +204,7 @@ async def list_tools(
         return ToolListResponse(tools=tools, total=len(tools))
     except Exception as e:
         verbose_proxy_logger.exception("Error listing tools: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _parse_day_start(value: str | None) -> datetime | None:
@@ -343,7 +344,7 @@ async def get_tool_detail(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting tool detail: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 _ParsedJson: TypeAlias = dict[str, object] | list[object] | str | int | float | bool | None
@@ -490,7 +491,7 @@ async def get_tool_usage_logs(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting tool usage logs: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -521,7 +522,7 @@ async def get_tool(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting tool: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 async def _resolve_key_hash_to_object_permission_id(
@@ -694,7 +695,7 @@ async def update_tool_policy(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error updating tool policy: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -758,4 +759,4 @@ async def delete_tool_policy_override(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error deleting tool policy override: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)

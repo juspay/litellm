@@ -24,6 +24,7 @@ try:
 except ImportError:
     UniqueViolationError = None
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import (
     CommonProxyErrors,
     LitellmUserRoles,
@@ -253,7 +254,7 @@ async def create_workflow_run(
         return run
     except Exception as e:
         verbose_proxy_logger.exception("Error creating workflow run: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -299,7 +300,7 @@ async def list_workflow_runs(
         return {"runs": runs, "count": len(runs)}
     except Exception as e:
         verbose_proxy_logger.exception("Error listing workflow runs: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -333,7 +334,7 @@ async def get_workflow_run(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting workflow run: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.patch(
@@ -378,7 +379,7 @@ async def update_workflow_run(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error updating workflow run: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -437,7 +438,7 @@ async def append_workflow_event(
                     )
                 continue
             verbose_proxy_logger.exception("Error appending workflow event: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
+            raise internal_error("Request failed: %s", e)
 
     raise HTTPException(status_code=500, detail="Failed to append event")  # pragma: no cover
 
@@ -469,7 +470,7 @@ async def list_workflow_events(
         return {"events": events, "count": len(events)}
     except Exception as e:
         verbose_proxy_logger.exception("Error listing workflow events: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -521,7 +522,7 @@ async def append_workflow_message(
                     )
                 continue
             verbose_proxy_logger.exception("Error appending workflow message: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
+            raise internal_error("Request failed: %s", e)
 
     raise HTTPException(status_code=500, detail="Failed to append message")  # pragma: no cover
 
@@ -553,4 +554,4 @@ async def list_workflow_messages(
         return {"messages": messages, "count": len(messages)}
     except Exception as e:
         verbose_proxy_logger.exception("Error listing workflow messages: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)

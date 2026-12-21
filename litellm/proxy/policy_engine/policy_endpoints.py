@@ -9,6 +9,7 @@ from typing import Final
 from fastapi import APIRouter, Depends, HTTPException
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.policy_engine.attachment_registry import get_attachment_registry
@@ -147,7 +148,7 @@ async def list_policies(version_status: str | None = None):
         return PolicyListDBResponse(policies=policies, total_count=len(policies))
     except Exception as e:
         verbose_proxy_logger.exception("Error listing policies: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -211,7 +212,7 @@ async def create_policy(
                 status_code=400,
                 detail=f"Policy with name '{request.policy_name}' already exists",
             )
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -241,7 +242,7 @@ async def list_policy_versions(policy_name: str):
         )
     except Exception as e:
         verbose_proxy_logger.exception("Error listing policy versions: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -276,7 +277,7 @@ async def create_policy_version(
         verbose_proxy_logger.exception("Error creating policy version: %s", e)
         if "not found" in str(e).lower() or "no production" in str(e).lower():
             raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.put(
@@ -317,7 +318,7 @@ async def update_policy_version_status(
             raise HTTPException(status_code=400, detail=str(e))
         if "not found" in str(e).lower():
             raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -348,7 +349,7 @@ async def compare_policy_versions(
         verbose_proxy_logger.exception("Error comparing versions: %s", e)
         if "not found" in str(e).lower():
             raise HTTPException(status_code=404, detail=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -372,7 +373,7 @@ async def delete_all_policy_versions(policy_name: str):
         )
     except Exception as e:
         verbose_proxy_logger.exception("Error deleting all versions: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -413,7 +414,7 @@ async def get_policy(policy_id: str):
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting policy: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.put(
@@ -472,7 +473,7 @@ async def update_policy(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error updating policy: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -521,7 +522,7 @@ async def delete_policy(policy_id: str):
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error deleting policy: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -582,7 +583,7 @@ async def get_resolved_guardrails(policy_id: str):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         verbose_proxy_logger.exception("Error resolving guardrails: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -645,7 +646,7 @@ async def test_pipeline(
         return result.model_dump()
     except Exception as e:
         verbose_proxy_logger.exception("Error testing pipeline: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -704,7 +705,7 @@ async def list_policy_attachments():
         return PolicyAttachmentListResponse(attachments=attachments, total_count=len(attachments))
     except Exception as e:
         verbose_proxy_logger.exception("Error listing policy attachments: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -796,7 +797,7 @@ async def create_policy_attachment(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error creating policy attachment: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -835,7 +836,7 @@ async def get_policy_attachment(attachment_id: str):
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting policy attachment: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -886,4 +887,4 @@ async def delete_policy_attachment(attachment_id: str):
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error deleting policy attachment: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)

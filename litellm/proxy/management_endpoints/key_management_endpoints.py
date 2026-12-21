@@ -71,6 +71,7 @@ from litellm.litellm_core_utils.duration_parser import (
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 from litellm.models.credentials import CredentialItem
 from litellm.models.project import LiteLLM_ProjectTable
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import *
 from litellm.proxy._types import Litellm_EntityType, LiteLLM_VerificationToken, hash_token
 from litellm.proxy.auth.auth_checks import (  # noqa: F401  # legacy module exports
@@ -1069,10 +1070,7 @@ def common_key_access_checks(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=str(e),
-        )
+        raise internal_error("Request failed: %s", e)
 
     _check_model_access_group(
         models=data.models,
@@ -7906,7 +7904,17 @@ async def list_keys(
         verbose_proxy_logger.exception("Error in list_keys: %s", e)
         if isinstance(e, ProxyException):
             raise
-        raise proxy_exception_for(e, default_status_code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR) from e
+        mapped: Final = proxy_exception_for(e, default_status_code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if isinstance(e, HTTPException) or mapped.code != str(fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR):
+            raise mapped from e
+        # An unexpected failure is logged above and answered with a constant, so raw database text never reaches
+        # the caller (fork #308, CWE-209).
+        raise ProxyException(
+            message="Internal server error",
+            type=mapped.type,
+            param=None,
+            code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR,
+        ) from e
 
 
 def _isoformat_expires(expires: object) -> str | None:

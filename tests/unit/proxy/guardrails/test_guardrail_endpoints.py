@@ -1332,7 +1332,7 @@ async def test_create_guardrail_endpoint(
             await create_guardrail(MOCK_CREATE_REQUEST, user_api_key_dict=MOCK_ADMIN_USER)
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
 
@@ -1457,7 +1457,7 @@ async def test_update_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
         elif scenario == "sync_fails_invalid_config":
@@ -1594,7 +1594,7 @@ async def test_patch_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert "Database error" in str(exc_info.value.detail)
+            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
         elif scenario == "sync_fails_invalid_config":

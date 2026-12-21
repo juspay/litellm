@@ -26,6 +26,7 @@ from litellm.integrations.custom_guardrail import (
 )
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import AUDIT_ACTIONS, LitellmTableNames, LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.callback_utils import CALLBACK_VAR_ENCRYPTED_PREFIX
@@ -462,7 +463,7 @@ async def list_guardrails_v2(
         return ListGuardrailsResponse(guardrails=guardrail_configs)
     except Exception as e:
         verbose_proxy_logger.exception("Error getting guardrails from db: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 class CreateGuardrailRequest(LiteLLMBaseModel):
@@ -583,7 +584,7 @@ async def create_guardrail(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error adding guardrail to db: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 class UpdateGuardrailRequest(LiteLLMBaseModel):
@@ -723,7 +724,7 @@ async def update_guardrail(
     except HTTPException as e:
         raise e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.delete(
@@ -804,7 +805,7 @@ async def delete_guardrail(
     except HTTPException as e:
         raise e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 # --- Team guardrail registration (Generic Guardrail API spec) ---
@@ -948,7 +949,7 @@ async def register_guardrail(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error checking guardrail name uniqueness: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
     now: Final = datetime.now(timezone.utc)
     litellm_params_str: Final = safe_dumps(encrypt_guardrail_litellm_params(params))
@@ -986,7 +987,7 @@ async def register_guardrail(
         )
     except Exception as e:
         verbose_proxy_logger.exception("Error registering guardrail: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _parse_json_field(value: object) -> dict[str, Any] | None:
@@ -1143,7 +1144,7 @@ async def list_guardrail_submissions(
         )
     except Exception as e:
         verbose_proxy_logger.exception("Error listing guardrail submissions: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -1179,7 +1180,7 @@ async def get_guardrail_submission(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error getting guardrail submission: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -1275,7 +1276,7 @@ async def approve_guardrail_submission(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error approving guardrail submission: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.post(
@@ -1326,7 +1327,7 @@ async def reject_guardrail_submission(
         raise
     except Exception as e:
         verbose_proxy_logger.exception("Error rejecting guardrail submission: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.patch(
@@ -1534,7 +1535,7 @@ async def patch_guardrail(
         raise e
     except Exception as e:
         verbose_proxy_logger.exception("Error updating guardrail: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -1637,7 +1638,7 @@ async def get_guardrail_info(guardrail_id: str):
     except HTTPException as e:
         raise e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise internal_error("Request failed: %s", e)
 
 
 def _undeclared_logging_only(
@@ -1759,7 +1760,7 @@ async def get_category_yaml(category_name: str, roots: tuple[str, ...] = Depends
             "file_type": file_type,
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading category file: {e}")
+        raise internal_error("Request failed: %s", e)
 
 
 @router.get(
@@ -1791,7 +1792,7 @@ async def get_major_airlines():
             airlines: Final = _DECODED_JSON.validate_python(json.load(f))
         return {"airlines": airlines}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading major_airlines.json: {e}") from e
+        raise internal_error("Request failed: %s", e) from e
 
 
 @router.post(
