@@ -4,6 +4,19 @@ import pytest
 from litellm.proxy._types import LitellmUserRoles
 from litellm.proxy.management_endpoints.ui_sso import MicrosoftSSOHandler
 
+@pytest.fixture(autouse=True)
+def _sso_tokens_pass_signature_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover what is read from an SSO token once it is trusted. Verification against the provider's JWKS
+    (fork #280) is covered in test_ui_sso_token_verification.py, so here a token decodes as if its signature checked."""
+    import jwt as _pyjwt
+
+    async def verified(token: str, issuer: object = None, audience: object = None, jwks_url: object = None) -> dict:
+        return _pyjwt.decode(token, options={"verify_signature": False})
+
+    monkeypatch.setattr("litellm.proxy.management_endpoints.ui_sso._decode_sso_id_token_verified", verified)
+    monkeypatch.setenv("MICROSOFT_TENANT", "tenant-id")
+
+
 
 def _id_token(**claims) -> str:
     """Build a signed id_token carrying the given claims."""
@@ -18,20 +31,20 @@ def _id_token(**claims) -> str:
     return jwt.encode(payload, "secret", algorithm="HS256")
 
 
-def test_extracts_proxy_admin_role_from_jwt():
+async def test_extracts_proxy_admin_role_from_jwt():
     """Ensure supported app roles like 'proxy_admin' are extracted from the id_token."""
     token = _id_token(app_roles=["proxy_admin"])
 
-    roles = MicrosoftSSOHandler.get_app_roles_from_id_token(token)
+    roles = await MicrosoftSSOHandler.get_app_roles_from_id_token(token)
 
     assert roles == ["proxy_admin"]
 
 
-def test_extracts_app_roles_from_roles_claim():
+async def test_extracts_app_roles_from_roles_claim():
     """Entra emits app role values in the `roles` claim; both spellings are read."""
     token = _id_token(roles=["internal_user"])
 
-    roles = MicrosoftSSOHandler.get_app_roles_from_id_token(token)
+    roles = await MicrosoftSSOHandler.get_app_roles_from_id_token(token)
 
     assert roles == ["internal_user"]
 
@@ -101,20 +114,20 @@ def test_returns_none_when_no_role_resolves(app_roles):
     assert MicrosoftSSOHandler.get_user_role_from_app_roles(app_roles) is None
 
 
-def test_no_role_claim_yields_no_app_roles():
+async def test_no_role_claim_yields_no_app_roles():
     """An id_token with no role claim produces no app roles, and so no role."""
     token = _id_token()
 
-    roles = MicrosoftSSOHandler.get_app_roles_from_id_token(token)
+    roles = await MicrosoftSSOHandler.get_app_roles_from_id_token(token)
 
     assert roles == []
     assert MicrosoftSSOHandler.get_user_role_from_app_roles(roles) is None
 
 
-def test_end_to_end_from_id_token_to_role():
+async def test_end_to_end_from_id_token_to_role():
     """The id_token -> role path resolves the highest privilege role."""
     token = _id_token(roles=["internal_user", "proxy_admin_viewer"])
 
-    roles = MicrosoftSSOHandler.get_app_roles_from_id_token(token)
+    roles = await MicrosoftSSOHandler.get_app_roles_from_id_token(token)
 
     assert MicrosoftSSOHandler.get_user_role_from_app_roles(roles) == LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY

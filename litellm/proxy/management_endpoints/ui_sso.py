@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
     from litellm.caching.redis_cache import RedisCache
 
+import httpx
 import jwt
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -975,7 +976,99 @@ def determine_role_from_groups(
     return role_mappings.default_role
 
 
-def process_sso_jwt_access_token(
+def _decode_sso_jwt_unverified(token: str) -> dict[str, object]:
+    """Decode an SSO provider's JWT without verifying its signature, for routing only, never for identity or
+    authorization. An unsecured token (alg=none, or no alg) can be forged by anyone, so it is refused (fork #280)."""
+    if jwt.get_unverified_header(token).get("alg") in (None, "none"):
+        raise jwt.exceptions.DecodeError("Refusing to decode an unsecured JWT (alg=none)")
+    return jwt.decode(token, options={"verify_signature": False})
+
+
+# The asymmetric algorithms the fork's JWTHandler.SUPPORTED_JWT_ALGORITHMS allowed. The id_token's own header never
+# chooses the algorithm: an HS256 token "signed" with a public JWKS key would otherwise verify.
+_SSO_ID_TOKEN_SIGNATURE_ALGORITHMS: Final = frozenset(
+    ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
+)
+
+
+def _id_token_verification_failure(message: str) -> ProxyException:
+    return ProxyException(
+        message=message,
+        type=ProxyErrorTypes.auth_error,
+        param="id_token_verification",
+        code=status.HTTP_401_UNAUTHORIZED,
+    )
+
+
+async def _decode_sso_id_token_verified(
+    id_token: str, issuer: str | None, audience: str | None, jwks_url: str | None = None
+) -> dict[str, object]:
+    """Verify an SSO token against the provider's JWKS and its claim constraints, as the fork does (#280).
+
+    Used wherever a token's claims alone decide who logged in or what they may do. The JWKS comes from ``jwks_url``
+    (the Microsoft path passes the tenant's), else GENERIC_JWKS_ENDPOINT, which may be a JWKS URL or an OIDC discovery
+    URL with a jwks_uri; without either this raises, so callers fail closed. Checks the signature with the one JWKS key
+    matching the token's kid, an asymmetric algorithm, exp and nbf, and iss and aud when they are given."""
+    resolved_jwks_url: Final = jwks_url or os.getenv("GENERIC_JWKS_ENDPOINT")
+    if not resolved_jwks_url:
+        raise _id_token_verification_failure(
+            "id_token identity requires signature verification; set GENERIC_JWKS_ENDPOINT (JWKS URL or OIDC "
+            "discovery URL) so the token can be validated against the provider's keys"
+        )
+    client: Final = get_async_httpx_client(llm_provider=httpxSpecialProvider.SSO_HANDLER)
+    response: Final = await client.get(resolved_jwks_url)
+    if response.status_code != 200:
+        raise _id_token_verification_failure(f"JWKS endpoint returned status {response.status_code}")
+    try:
+        jwks: object = response.json()  # rebind-ok: a discovery document is followed to its jwks_uri below
+    except Exception as error:  # noqa: BLE001  # any body that is not JSON is the same refusal
+        raise _id_token_verification_failure("JWKS endpoint returned invalid JSON") from error
+    if ".well-known/openid-configuration" in resolved_jwks_url and isinstance(jwks, dict):
+        inner_jwks_uri: Final = jwks.get("jwks_uri")
+        if not isinstance(inner_jwks_uri, str) or not inner_jwks_uri:
+            raise _id_token_verification_failure("Discovery document has no jwks_uri")
+        inner: Final = await client.get(inner_jwks_uri)
+        if inner.status_code != 200:
+            raise _id_token_verification_failure(f"JWKS endpoint returned status {inner.status_code}")
+        jwks = inner.json()
+
+    header: Final = jwt.get_unverified_header(id_token)
+    alg: Final = header.get("alg")
+    if alg in (None, "none"):
+        raise jwt.exceptions.DecodeError("Refusing to decode an unsecured JWT (alg=none)")
+    if alg not in _SSO_ID_TOKEN_SIGNATURE_ALGORITHMS:
+        raise jwt.exceptions.DecodeError(
+            f"Unsupported id_token signature algorithm {alg!r}; expected one of {sorted(_SSO_ID_TOKEN_SIGNATURE_ALGORITHMS)}"
+        )
+    keys: Final = jwks.get("keys", [jwks]) if isinstance(jwks, dict) else jwks
+    if not isinstance(keys, list):
+        raise jwt.exceptions.DecodeError("JWKS document has no key list")
+    kid: Final = header.get("kid")
+    matching: Final = (
+        [key for key in keys if isinstance(key, dict) and key.get("kid") == kid] if kid is not None else keys[:1]
+    )
+    if len(matching) != 1:
+        raise jwt.exceptions.DecodeError(f"No unique JWKS key matching kid={kid}")
+    signing_key: Final = jwt.PyJWK.from_dict(matching[0]).key
+    options: Final = {
+        "verify_signature": True,
+        "verify_exp": True,
+        "verify_nbf": True,
+        "verify_iss": issuer is not None,
+        "verify_aud": audience is not None,
+    }
+    return jwt.decode(id_token, key=signing_key, algorithms=[alg], issuer=issuer, audience=audience, options=options)
+
+
+async def _verify_sso_access_token(access_token: str) -> dict[str, object]:
+    """Verify the SSO provider's access token against its JWKS. Its claims (team_ids, user_role) drive authorization,
+    so they need the same verification as an id_token; GENERIC_ISSUER and GENERIC_CLIENT_ID constrain iss and aud."""
+    return await _decode_sso_id_token_verified(
+        access_token, issuer=os.getenv("GENERIC_ISSUER") or None, audience=os.getenv("GENERIC_CLIENT_ID") or None
+    )
+
+
+async def process_sso_jwt_access_token(
     access_token_str: str | None,
     sso_jwt_handler: ClaimReading | None,
     result: OpenID | dict | None,
@@ -1005,10 +1098,25 @@ def process_sso_jwt_access_token(
         import jwt
 
         try:
-            access_token_payload: Final = jwt.decode(access_token_str, options={"verify_signature": False})
+            _decode_sso_jwt_unverified(access_token_str)
         except jwt.exceptions.DecodeError:
             verbose_proxy_logger.debug(
                 "Access token is not a valid JWT (possibly an opaque token), skipping JWT-based extraction"
+            )
+            return None
+
+        # team_ids and user_role are authorization-bearing, so they come only from a signature-verified token
+        # (fork #280, C6.2). A token that fails verification yields no claims; a deployment with no JWKS configured
+        # is refused, as in the fork.
+        try:
+            access_token_payload: Final = await _verify_sso_access_token(access_token_str)
+        except ProxyException:
+            raise
+        except (jwt.exceptions.PyJWTError, httpx.HTTPError) as verification_error:
+            verbose_proxy_logger.error(
+                "Access token could not be signature-verified against the provider JWKS; skipping JWT-based "
+                "team/role extraction: %s",
+                verification_error,
             )
             return None
 
@@ -1078,9 +1186,7 @@ def _decode_sso_token_claims(token: str | None) -> Mapping[str, object]:
     if not token:
         return MappingProxyType({})
     try:
-        return MappingProxyType(
-            _SSO_TOKEN_CLAIMS_ADAPTER.validate_python(jwt.decode(token, options={"verify_signature": False}))
-        )
+        return MappingProxyType(_SSO_TOKEN_CLAIMS_ADAPTER.validate_python(_decode_sso_jwt_unverified(token)))
     except (jwt.exceptions.InvalidTokenError, ValidationError):
         verbose_proxy_logger.debug("SSO token is not a decodable JWT, skipping token claims")
         return MappingProxyType({})
@@ -1833,7 +1939,7 @@ async def get_generic_sso_response(
             )
             access_token_str, sso_assertion = _verified_generic_sso_tokens(generic_sso)
 
-        access_token_payload = process_sso_jwt_access_token(
+        access_token_payload = await process_sso_jwt_access_token(
             access_token_str, sso_jwt_handler, result, role_mappings=role_mappings
         )
         # Delete the single-use PKCE verifier only after all downstream processing
@@ -4704,14 +4810,22 @@ class SSOAuthenticationHandler:
         # Explicitly check for a non-empty string to avoid attempting JWT decode on
         # a blank or non-string id_token field from a misbehaving provider.
         if userinfo is None and isinstance(id_token, str) and id_token:
+            # The id_token's claims alone resolve the logged-in user, so the fallback verifies its signature against
+            # the provider's JWKS and fails closed when it cannot (fork #280, C4.11).
             try:
-                userinfo = jwt.decode(id_token, options={"verify_signature": False})
+                userinfo = await _decode_sso_id_token_verified(
+                    id_token,
+                    issuer=os.getenv("GENERIC_ISSUER") or None,
+                    audience=os.getenv("GENERIC_CLIENT_ID") or None,
+                )
                 if not userinfo:
                     # jwt.decode returned an empty dict (payload-free JWT or provider bug).
                     # Treat this the same as a missing userinfo — the session would have no
                     # identity claims, which is equivalent to a broken session.
                     verbose_proxy_logger.warning("id_token decoded to an empty payload — treating as failure.")
                     userinfo = None
+            except ProxyException:
+                raise
             except Exception as decode_err:
                 verbose_proxy_logger.error("Failed to decode id_token: %s", decode_err)
                 raise ProxyException(
@@ -4852,7 +4966,7 @@ class MicrosoftSSOHandler:
         )
 
         # Extract app roles from the id_token JWT
-        app_roles: Final = MicrosoftSSOHandler.get_app_roles_from_id_token(id_token=microsoft_sso.id_token)
+        app_roles: Final = await MicrosoftSSOHandler.get_app_roles_from_id_token(id_token=microsoft_sso.id_token)
         verbose_proxy_logger.debug("Extracted app roles from id_token: %s", app_roles)
 
         # Combine groups and app roles
@@ -4925,12 +5039,13 @@ class MicrosoftSSOHandler:
         return get_litellm_user_role(tuple(app_roles or ()))
 
     @staticmethod
-    def get_app_roles_from_id_token(id_token: str | None) -> list[str]:
+    async def get_app_roles_from_id_token(id_token: str | None) -> list[str]:
         """
         Extract app roles from the Microsoft Entra ID (Azure AD) id_token JWT.
 
-        App roles are assigned in the Azure AD Enterprise Application and appear
-        in the 'app_roles' claim of the id_token.
+        App roles are assigned in the Azure AD Enterprise Application and appear in the 'app_roles' (or 'roles')
+        claim. They are privilege-bearing (they can map to proxy_admin), so the token is verified against the
+        tenant's JWKS, issuer and client id, as the fork does (#280); on any failure no roles are extracted.
 
         Args:
             id_token (Optional[str]): The JWT id_token from Microsoft SSO
@@ -4941,26 +5056,29 @@ class MicrosoftSSOHandler:
         if not id_token:
             verbose_proxy_logger.debug("No id_token provided for app role extraction")
             return []
-
+        microsoft_tenant: Final = os.getenv("MICROSOFT_TENANT")
+        if not microsoft_tenant:
+            verbose_proxy_logger.error(
+                "MICROSOFT_TENANT is not set; cannot verify id_token for app roles. No roles extracted."
+            )
+            return []
         try:
-            import jwt
-
-            # Decode the JWT without signature verification
-            # (signature is already verified by fastapi_sso)
-            decoded_token: Final = decoded_json_object(jwt.decode(id_token, options={"verify_signature": False}))
-
-            # Extract app_roles claim from the token
+            decoded_token: Final = decoded_json_object(
+                await _decode_sso_id_token_verified(
+                    id_token,
+                    issuer=f"https://login.microsoftonline.com/{microsoft_tenant}/v2.0",
+                    audience=os.getenv("MICROSOFT_CLIENT_ID"),
+                    jwks_url=f"https://login.microsoftonline.com/{microsoft_tenant}/discovery/v2.0/keys",
+                )
+            )
             ## check for both 'roles' and 'app_roles' claims
             roles: Final = decoded_token.get("app_roles", []) or decoded_token.get("roles", [])
-
             if roles and isinstance(roles, list):
                 verbose_proxy_logger.debug("Found %s app role(s) in id_token: %s", len(roles), roles)
                 return roles
-            else:
-                verbose_proxy_logger.debug("No app roles found in id_token or roles claim is not a list")
-                return []
-
-        except Exception as e:
+            verbose_proxy_logger.debug("No app roles found in id_token or roles claim is not a list")
+            return []
+        except Exception as e:  # noqa: BLE001  # any verification or decode failure extracts no roles
             verbose_proxy_logger.error("Error extracting app roles from id_token: %s", e)
             return []
 

@@ -56,6 +56,19 @@ from tests._master_key import MASTER_KEY
 from tests.unit.proxy.auth._user_table import UserTable, prisma_over, user_row, user_store_over
 from tests.unit.proxy.rust_auth_stores import FakeUserStore, RustAuthStores
 
+@pytest.fixture(autouse=True)
+def _sso_tokens_pass_signature_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover what is read from an SSO token once it is trusted. Verification against the provider's JWKS
+    (fork #280) is covered in test_ui_sso_token_verification.py, so here a token decodes as if its signature checked."""
+    import jwt as _pyjwt
+
+    async def verified(token: str, issuer: object = None, audience: object = None, jwks_url: object = None) -> dict:
+        return _pyjwt.decode(token, options={"verify_signature": False})
+
+    monkeypatch.setattr("litellm.proxy.management_endpoints.ui_sso._decode_sso_id_token_verified", verified)
+    monkeypatch.setenv("MICROSOFT_TENANT", "tenant-id")
+
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -4976,7 +4989,7 @@ class TestCLIKeyRegenerationFlow:
 class TestGetAppRolesFromIdToken:
     """Test the get_app_roles_from_id_token method"""
 
-    def test_roles_picked_when_app_roles_not_exists(self):
+    async def test_roles_picked_when_app_roles_not_exists(self):
         """Test that 'roles' is picked when 'app_roles' doesn't exist"""
 
         # Create a token with only 'roles' claim
@@ -4991,7 +5004,7 @@ class TestGetAppRolesFromIdToken:
 
         with patch("jwt.decode", return_value=token_payload) as mock_jwt_decode:
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert
             assert result == ["Admin", "User", "Developer"]
@@ -4999,7 +5012,7 @@ class TestGetAppRolesFromIdToken:
                 mock_token, options={"verify_signature": False}
             )
 
-    def test_app_roles_picked_when_both_exist(self):
+    async def test_app_roles_picked_when_both_exist(self):
         """Test that 'app_roles' takes precedence when both 'app_roles' and 'roles' exist"""
 
         # Create a token with both 'app_roles' and 'roles' claims
@@ -5014,12 +5027,12 @@ class TestGetAppRolesFromIdToken:
 
         with patch("jwt.decode", return_value=token_payload):
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert - app_roles should be picked, not roles
             assert result == ["AppAdmin", "AppUser"]
 
-    def test_roles_picked_when_app_roles_is_empty(self):
+    async def test_roles_picked_when_app_roles_is_empty(self):
         """Test that 'roles' is picked when 'app_roles' exists but is empty"""
 
         # Create a token with empty 'app_roles' and populated 'roles'
@@ -5034,12 +5047,12 @@ class TestGetAppRolesFromIdToken:
 
         with patch("jwt.decode", return_value=token_payload):
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert - roles should be picked since app_roles is empty
             assert result == ["Admin", "User"]
 
-    def test_empty_list_when_neither_exists(self):
+    async def test_empty_list_when_neither_exists(self):
         """Test that empty list is returned when neither 'app_roles' nor 'roles' exist"""
 
         # Create a token without roles claims
@@ -5049,20 +5062,20 @@ class TestGetAppRolesFromIdToken:
 
         with patch("jwt.decode", return_value=token_payload):
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert
             assert result == []
 
-    def test_empty_list_when_no_token_provided(self):
+    async def test_empty_list_when_no_token_provided(self):
         """Test that empty list is returned when no token is provided"""
         # Act
-        result = MicrosoftSSOHandler.get_app_roles_from_id_token(None)
+        result = await MicrosoftSSOHandler.get_app_roles_from_id_token(None)
 
         # Assert
         assert result == []
 
-    def test_empty_list_when_roles_not_a_list(self):
+    async def test_empty_list_when_roles_not_a_list(self):
         """Test that empty list is returned when roles is not a list"""
 
         # Create a token with non-list roles
@@ -5076,19 +5089,19 @@ class TestGetAppRolesFromIdToken:
 
         with patch("jwt.decode", return_value=token_payload):
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert
             assert result == []
 
-    def test_error_handling_on_jwt_decode_exception(self):
+    async def test_error_handling_on_jwt_decode_exception(self):
         """Test that exceptions during JWT decode are handled gracefully"""
 
         mock_token = "invalid.jwt.token"
 
         with patch("jwt.decode", side_effect=Exception("Invalid token")):
             # Act
-            result = MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
+            result = await MicrosoftSSOHandler.get_app_roles_from_id_token(mock_token)
 
             # Assert - should return empty list on error
             assert result == []
@@ -5106,6 +5119,14 @@ class TestProcessSSOJWTAccessToken:
         """Create a sample JWT token string"""
         return "test-jwt-token-header.payload.signature"
 
+    @pytest.fixture(autouse=True)
+    def _any_token_passes_the_routing_decode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """sample_jwt_token is not a real JWT, so the unverified routing decode is waved through; the claims come
+        from the signature-verified decode, which jwt.decode stands in for in these tests."""
+        monkeypatch.setattr(
+            "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified", lambda token: {}
+        )
+
     @pytest.fixture
     def sample_jwt_payload(self):
         """Create a sample JWT payload"""
@@ -5116,7 +5137,7 @@ class TestProcessSSOJWTAccessToken:
             "groups": ["team1", "team2", "team3"],
         }
 
-    def test_process_sso_jwt_access_token_with_existing_team_ids(
+    async def test_process_sso_jwt_access_token_with_existing_team_ids(
         self, mock_jwt_handler, sample_jwt_token
     ):
         """Test that existing team IDs are not overwritten"""
@@ -5138,7 +5159,7 @@ class TestProcessSSOJWTAccessToken:
 
         with patch("jwt.decode") as mock_jwt_decode:
             # Act
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=sample_jwt_token,
                 sso_jwt_handler=mock_jwt_handler,
                 result=result,
@@ -5153,7 +5174,7 @@ class TestProcessSSOJWTAccessToken:
             # Existing team IDs should remain unchanged
             assert result.team_ids == existing_team_ids
 
-    def test_process_sso_jwt_access_token_with_dict_result(
+    async def test_process_sso_jwt_access_token_with_dict_result(
         self, mock_jwt_handler, sample_jwt_token, sample_jwt_payload
     ):
         """Test processing with a dictionary result object"""
@@ -5166,7 +5187,7 @@ class TestProcessSSOJWTAccessToken:
 
         with patch("jwt.decode", return_value=sample_jwt_payload) as mock_jwt_decode:
             # Act
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=sample_jwt_token,
                 sso_jwt_handler=mock_jwt_handler,
                 result=result,
@@ -5181,7 +5202,7 @@ class TestProcessSSOJWTAccessToken:
             assert "team_ids" in result
             assert result["team_ids"] == ["team1", "team2", "team3"]
 
-    def test_process_sso_jwt_access_token_with_dict_existing_team_ids(
+    async def test_process_sso_jwt_access_token_with_dict_existing_team_ids(
         self, mock_jwt_handler, sample_jwt_token
     ):
         """Test that existing team IDs in dictionary are not overwritten"""
@@ -5200,7 +5221,7 @@ class TestProcessSSOJWTAccessToken:
 
         with patch("jwt.decode") as mock_jwt_decode:
             # Act
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=sample_jwt_token,
                 sso_jwt_handler=mock_jwt_handler,
                 result=result,
@@ -5215,7 +5236,7 @@ class TestProcessSSOJWTAccessToken:
             # Existing team IDs should remain unchanged
             assert result["team_ids"] == existing_team_ids
 
-    def test_process_sso_jwt_access_token_no_access_token(self, mock_jwt_handler):
+    async def test_process_sso_jwt_access_token_no_access_token(self, mock_jwt_handler):
         """Test that nothing happens when access token is None or empty"""
         from litellm.proxy.management_endpoints.ui_sso import (
             process_sso_jwt_access_token,
@@ -5225,7 +5246,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with None access token
         with patch("jwt.decode") as mock_jwt_decode:
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=None, sso_jwt_handler=mock_jwt_handler, result=result
             )
 
@@ -5235,7 +5256,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with empty string access token
         with patch("jwt.decode") as mock_jwt_decode:
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str="", sso_jwt_handler=mock_jwt_handler, result=result
             )
 
@@ -5243,7 +5264,7 @@ class TestProcessSSOJWTAccessToken:
             mock_jwt_decode.assert_not_called()
             assert result.team_ids == []
 
-    def test_process_sso_jwt_access_token_no_result(
+    async def test_process_sso_jwt_access_token_no_result(
         self, mock_jwt_handler, sample_jwt_token
     ):
         """Test that nothing happens when result is None"""
@@ -5253,7 +5274,7 @@ class TestProcessSSOJWTAccessToken:
 
         with patch("jwt.decode") as mock_jwt_decode:
             # Act
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=sample_jwt_token,
                 sso_jwt_handler=mock_jwt_handler,
                 result=None,
@@ -5262,10 +5283,11 @@ class TestProcessSSOJWTAccessToken:
             # Assert nothing was processed
             mock_jwt_decode.assert_not_called()
 
-    def test_process_sso_jwt_access_token_non_decode_exception_propagates(
+    async def test_process_sso_jwt_access_token_unverifiable_token_yields_no_claims(
         self, mock_jwt_handler, sample_jwt_token
     ):
-        """Test that non-DecodeError JWT exceptions still propagate up."""
+        """A token whose signature cannot be verified (here an unusable key) yields no team or role claims rather
+        than an error: authorization claims come only from a verified token (fork #280, C6.2)."""
         import jwt as pyjwt
 
         from litellm.proxy.management_endpoints.ui_sso import (
@@ -5277,16 +5299,19 @@ class TestProcessSSOJWTAccessToken:
         with patch(
             "jwt.decode", side_effect=pyjwt.exceptions.InvalidKeyError("Invalid key")
         ) as mock_jwt_decode:
-            with pytest.raises(pyjwt.exceptions.InvalidKeyError, match="Invalid key"):
-                process_sso_jwt_access_token(
+            assert (
+                await process_sso_jwt_access_token(
                     access_token_str=sample_jwt_token,
                     sso_jwt_handler=mock_jwt_handler,
                     result=result,
                 )
+                is None
+            )
 
             mock_jwt_decode.assert_called_once()
+        assert result.team_ids == []
 
-    def test_process_sso_jwt_access_token_empty_team_ids_from_jwt(
+    async def test_process_sso_jwt_access_token_empty_team_ids_from_jwt(
         self, mock_jwt_handler, sample_jwt_token, sample_jwt_payload
     ):
         """A token without the configured team claim sets empty team IDs"""
@@ -5300,7 +5325,7 @@ class TestProcessSSOJWTAccessToken:
 
         with patch("jwt.decode", return_value=sample_jwt_payload) as mock_jwt_decode:
             # Act
-            process_sso_jwt_access_token(
+            await process_sso_jwt_access_token(
                 access_token_str=sample_jwt_token,
                 sso_jwt_handler=mock_jwt_handler,
                 result=result,
@@ -5312,7 +5337,7 @@ class TestProcessSSOJWTAccessToken:
             # Even empty team IDs should be set
             assert result.team_ids == []
 
-    def test_process_sso_jwt_access_token_with_opaque_token(self, mock_jwt_handler):
+    async def test_process_sso_jwt_access_token_with_opaque_token(self, mock_jwt_handler):
         """Test that opaque (non-JWT) access tokens are handled gracefully without raising."""
         from litellm.proxy.management_endpoints.ui_sso import (
             process_sso_jwt_access_token,
@@ -5333,7 +5358,7 @@ class TestProcessSSOJWTAccessToken:
         opaque_token = "uTxyjXbS_random_opaque_token_string"
 
         # Should NOT raise - opaque tokens should be silently skipped
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=opaque_token,
             sso_jwt_handler=mock_jwt_handler,
             result=result,
@@ -5343,7 +5368,7 @@ class TestProcessSSOJWTAccessToken:
         assert result.team_ids == ["existing_team"]
         assert result.user_role is None
 
-    def test_process_sso_jwt_access_token_real_jwt_with_role_and_teams(
+    async def test_process_sso_jwt_access_token_real_jwt_with_role_and_teams(
         self, mock_jwt_handler
     ):
         """Test that a real JWT containing role and team fields is correctly processed."""
@@ -5373,7 +5398,7 @@ class TestProcessSSOJWTAccessToken:
             user_role=None,
         )
 
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=real_jwt_token,
             sso_jwt_handler=mock_jwt_handler,
             result=result,
@@ -5387,7 +5412,7 @@ class TestProcessSSOJWTAccessToken:
 
         assert result.user_role == LitellmUserRoles.PROXY_ADMIN
 
-    def test_process_sso_jwt_access_token_real_jwt_without_role_and_teams(self):
+    async def test_process_sso_jwt_access_token_real_jwt_without_role_and_teams(self):
         """Test that a real JWT without role/team fields leaves result unchanged."""
         import jwt as pyjwt
 
@@ -5414,7 +5439,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         # No sso_jwt_handler, no role/team fields in JWT
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=real_jwt_token,
             sso_jwt_handler=None,
             result=result,
@@ -7794,7 +7819,7 @@ def test_get_litellm_user_role_returns_none_for_non_string_claims():
 # ============================================================================
 
 
-def test_process_sso_jwt_access_token_extracts_role_from_access_token():
+async def test_process_sso_jwt_access_token_extracts_role_from_access_token():
     """
     Test that process_sso_jwt_access_token extracts user role from the JWT
     access token when the UserInfo response did not include it.
@@ -7826,7 +7851,7 @@ def test_process_sso_jwt_access_token_extracts_role_from_access_token():
 
     # Call with GENERIC_USER_ROLE_ATTRIBUTE pointing to litellm_role
     with patch.dict(os.environ, {"GENERIC_USER_ROLE_ATTRIBUTE": "litellm_role"}):
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=access_token_str,
             sso_jwt_handler=None,
             result=result,
@@ -7843,7 +7868,7 @@ def test_process_sso_jwt_access_token_extracts_role_from_access_token():
         ["proxy_admin_viewer", "internal_user"],
     ],
 )
-def test_process_sso_jwt_access_token_resolves_highest_privilege_role(role_claim):
+async def test_process_sso_jwt_access_token_resolves_highest_privilege_role(role_claim):
     """
     The generic SSO access-token path must land on the same role for a user whose role
     claim holds several roles, whichever order the IdP emitted them in.
@@ -7866,7 +7891,7 @@ def test_process_sso_jwt_access_token_resolves_highest_privilege_role(role_claim
     )
 
     with patch.dict(os.environ, {"GENERIC_USER_ROLE_ATTRIBUTE": "litellm_role"}):
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=access_token_str,
             sso_jwt_handler=None,
             result=result,
@@ -7876,7 +7901,7 @@ def test_process_sso_jwt_access_token_resolves_highest_privilege_role(role_claim
     assert result.user_role == LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY
 
 
-def test_process_sso_jwt_access_token_does_not_override_existing_role():
+async def test_process_sso_jwt_access_token_does_not_override_existing_role():
     """
     Test that process_sso_jwt_access_token does NOT override a role that was
     already extracted from the UserInfo response.
@@ -7901,7 +7926,7 @@ def test_process_sso_jwt_access_token_does_not_override_existing_role():
     )
 
     with patch.dict(os.environ, {"GENERIC_USER_ROLE_ATTRIBUTE": "litellm_role"}):
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=access_token_str,
             sso_jwt_handler=None,
             result=result,
@@ -7912,7 +7937,7 @@ def test_process_sso_jwt_access_token_does_not_override_existing_role():
     assert result.user_role == LitellmUserRoles.PROXY_ADMIN
 
 
-def test_process_sso_jwt_access_token_extracts_role_from_nested_field():
+async def test_process_sso_jwt_access_token_extracts_role_from_nested_field():
     """
     Test role extraction from a nested JWT field like resource_access.client.roles.
     """
@@ -7937,7 +7962,7 @@ def test_process_sso_jwt_access_token_extracts_role_from_nested_field():
     with patch.dict(
         os.environ, {"GENERIC_USER_ROLE_ATTRIBUTE": "resource_access.my-client.roles"}
     ):
-        process_sso_jwt_access_token(
+        await process_sso_jwt_access_token(
             access_token_str=access_token_str,
             sso_jwt_handler=None,
             result=result,
@@ -7947,7 +7972,7 @@ def test_process_sso_jwt_access_token_extracts_role_from_nested_field():
     assert result.user_role == LitellmUserRoles.PROXY_ADMIN
 
 
-def test_process_sso_jwt_access_token_with_role_mappings():
+async def test_process_sso_jwt_access_token_with_role_mappings():
     """
     Test role extraction using role_mappings (group-based role determination)
     from the JWT access token.
@@ -7981,7 +8006,7 @@ def test_process_sso_jwt_access_token_with_role_mappings():
         },
     )
 
-    process_sso_jwt_access_token(
+    await process_sso_jwt_access_token(
         access_token_str=access_token_str,
         sso_jwt_handler=None,
         result=result,
