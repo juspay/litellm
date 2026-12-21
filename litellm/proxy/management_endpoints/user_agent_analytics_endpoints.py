@@ -211,12 +211,12 @@ async def _assert_caller_can_view_analytics(user_api_key_dict: UserAPIKeyAuth, t
         raise HTTPException(status_code=403, detail={"error": "User not authorized to view proxy-wide analytics"})
     from litellm.proxy.proxy_server import prisma_client  # noqa: PLC0415  # runtime global
     from litellm.proxy.spend_tracking.spend_management_endpoints import (  # noqa: PLC0415  # avoids an import cycle
-        _can_team_member_view_log,
+        can_team_member_view_log,
     )
 
     if prisma_client is None:
         raise HTTPException(status_code=500, detail={"error": CommonProxyErrors.db_not_connected_error.value})
-    if not await _can_team_member_view_log(
+    if not await can_team_member_view_log(
         prisma_client=prisma_client, user_api_key_dict=user_api_key_dict, team_id=team_id
     ):
         raise HTTPException(status_code=403, detail={"error": "Not authorized to view analytics for this team"})
@@ -994,6 +994,7 @@ def _sum_by_user(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_user_leaderboard(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     start_date: Annotated[
         str | None,
         Query(description="Start date in YYYY-MM-DD format (defaults to 7 days ago)"),
@@ -1010,7 +1011,6 @@ async def get_user_leaderboard(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
-    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> LeaderboardResponse:
     """
     Get every user who made requests in the window, most requests first.
@@ -1124,6 +1124,7 @@ async def _user_activity_results(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_user_count_daily_active_users(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     start_date: Annotated[
         str | None,
         Query(description="Start date in YYYY-MM-DD format (defaults to 7 days ago)"),
@@ -1140,7 +1141,6 @@ async def get_user_count_daily_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
-    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """
     Distinct users per day, across every user agent tag.
@@ -1190,6 +1190,7 @@ async def get_user_count_daily_active_users(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_user_count_weekly_active_users(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     custom_llm_provider: Annotated[
         str | None,
         Query(description="Filter by custom LLM provider (e.g., 'hosted_vllm') (optional)"),
@@ -1198,7 +1199,6 @@ async def get_user_count_weekly_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
-    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """Distinct users per week for the last {MAX_WEEKS} weeks, across every user agent tag."""
     await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)
@@ -1251,6 +1251,7 @@ async def get_user_count_weekly_active_users(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def get_user_count_monthly_active_users(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
     months: Annotated[
         int,
         Query(ge=1, le=12, description="Number of months to show (1-12)"),
@@ -1263,7 +1264,6 @@ async def get_user_count_monthly_active_users(
         str | None,
         Query(description="Filter by team ID (optional)"),
     ] = None,
-    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ) -> UserActiveUsersResponse:
     """Distinct users per month for the last N months, across every user agent tag."""
     await _assert_caller_can_view_analytics(user_api_key_dict, team_id=team_id)

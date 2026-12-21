@@ -5357,7 +5357,7 @@ def is_admin_view_safe(user_api_key_dict: UserAPIKeyAuth) -> bool:
 _is_admin_view_safe: Final = is_admin_view_safe
 
 
-async def _can_team_member_view_log(
+async def can_team_member_view_log(
     prisma_client: PrismaClient,
     user_api_key_dict: UserAPIKeyAuth,
     team_id: str | None,
@@ -5373,6 +5373,9 @@ async def _can_team_member_view_log(
     if team_row is None:
         return False
     return can_read_team_logs(user_api_key_dict, LiteLLM_TeamTable.model_validate(team_row.model_dump()))
+
+
+_can_team_member_view_log: Final = can_team_member_view_log
 
 
 def _can_user_view_spend_log(user_api_key_dict: UserAPIKeyAuth) -> bool:

@@ -30,7 +30,7 @@ _TEAM_SCOPED: Final = (
 )
 # /tag/summary requires its date range, so a request without it would be refused with a 422 before the handler.
 _REQUIRED_PARAMS: Final = {"/tag/summary": {"start_date": "2026-12-01", "end_date": "2026-12-07"}}
-_TEAM_VIEW: Final = "litellm.proxy.spend_tracking.spend_management_endpoints._can_team_member_view_log"
+_TEAM_VIEW: Final = "litellm.proxy.spend_tracking.spend_management_endpoints.can_team_member_view_log"
 _ROLES_WITHOUT_ANALYTICS: Final = (LitellmUserRoles.INTERNAL_USER, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY, None)
 
 

@@ -301,9 +301,7 @@ def _credential_view(credential: CredentialItem, credential_values: Mapping[str,
         credential_name=credential.credential_name,
         display_name=credential.display_name,
         credential_values=credential_values,
-        credential_info=None
-        if credential.credential_info is None
-        else get_masked_values(
+        credential_info=get_masked_values(
             credential.credential_info, unmasked_length=_MASK_UNMASKED_LENGTH, number_of_asterisks=_MASK_ASTERISKS
         ),
         source=credential.source,

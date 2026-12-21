@@ -24,7 +24,6 @@ try:
 except ImportError:
     UniqueViolationError = None
 from litellm._logging import verbose_proxy_logger
-from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import (
     CommonProxyErrors,
     LitellmUserRoles,
@@ -32,6 +31,7 @@ from litellm.proxy._types import (
     user_api_key_has_admin_view,
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.repositories.table_repositories import (
     WorkflowEventRepository,
     WorkflowMessageRepository,

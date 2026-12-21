@@ -2284,6 +2284,13 @@ LLMS_ALIAS_CASES: Final = (
 )
 PROXY_ALIAS_CASES: Final = (
     (
+        "litellm.proxy.spend_tracking.spend_management_endpoints",
+        "",
+        "_can_team_member_view_log",
+        "can_team_member_view_log",
+        False,
+    ),
+    (
         "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp",
         "",
         "_is_mcp_admitted_user_subject",

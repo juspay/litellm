@@ -24,7 +24,6 @@ from litellm._logging import verbose_proxy_logger
 from litellm.constants import AGENT_HEALTH_CHECK_GATHER_TIMEOUT_SECONDS, AGENT_HEALTH_CHECK_TIMEOUT_SECONDS
 from litellm.litellm_core_utils.core_helpers import as_str_mapping, iter_items
 from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
-from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy._types import (
     CommonProxyErrors,
     LitellmUserRoles,
@@ -69,6 +68,7 @@ from litellm.proxy.agent_endpoints.kill_switch import (
 )
 from litellm.proxy.agent_endpoints.managed_identity import raise_identity_failure
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+from litellm.proxy.common_utils.internal_error import internal_error
 from litellm.proxy.common_utils.rbac_utils import check_feature_access_for_user
 from litellm.proxy.management_endpoints.common_daily_activity import get_daily_activity, unless_database_fails
 from litellm.proxy.utils import PrismaClient, get_custom_url
