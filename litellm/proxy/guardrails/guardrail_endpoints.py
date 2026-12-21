@@ -6,6 +6,7 @@ import concurrent.futures
 import inspect
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Type, TypeVar, Union, cast
 from urllib.parse import urlparse
@@ -1346,6 +1347,12 @@ async def get_category_yaml(category_name: str):
         "litellm_content_filter",
         "categories",
     )
+
+    # Defense in depth beneath safe_join: category files are flat
+    # [A-Za-z0-9_-]+ stems in this directory, so reject anything else before
+    # touching the filesystem at all.
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", category_name):
+        raise HTTPException(status_code=400, detail="Invalid category name")
 
     # Try to find the file with either .yaml or .json extension
     try:

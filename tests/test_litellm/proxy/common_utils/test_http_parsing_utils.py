@@ -1090,3 +1090,46 @@ class TestUnparsedFormLabel:
         request = Request(scope, receive)
         parsed = await _read_request_body(request=request)
         assert parsed == {"model": "m", "api_base": "http://evil.example"}
+
+
+class TestFormHelpersUnparsedLabel:
+    """get_request_body/get_form_data must agree with the auth pre-read on
+    non-canonical multipart labels (echo-scan #9)."""
+
+    @pytest.mark.asyncio
+    async def test_get_request_body_parses_json_under_mixed_case_multipart(self):
+        payload = orjson.dumps({"file": "x", "model": "whisper-1"})
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [(b"content-type", b"Multipart/Form-Data; boundary=x")],
+            "query_string": b"",
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": payload, "more_body": False}
+
+        request = Request(scope, receive)
+        parsed = await get_request_body(request)
+        assert parsed == {"file": "x", "model": "whisper-1"}
+
+    @pytest.mark.asyncio
+    async def test_get_form_data_parses_json_under_mixed_case_multipart(self):
+        payload = orjson.dumps({"file": "x", "model": "whisper-1"})
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [(b"content-type", b"Multipart/Form-Data; boundary=x")],
+            "query_string": b"",
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": payload, "more_body": False}
+
+        request = Request(scope, receive)
+        parsed = await get_form_data(request)
+        assert parsed == {"file": "x", "model": "whisper-1"}

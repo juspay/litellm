@@ -625,11 +625,20 @@ async def list_service_accounts(
             detail=f"status must be one of {sorted(valid)}",
         )
 
+    is_proxy_admin = user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN
+    if status in ("creation_requests", "rotation_requests") and not is_proxy_admin:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="Only proxy admins can list service account request queues",
+        )
+
     where: dict = {}
     if status == "my_keys":
         where = {"is_active": True, "is_key_rotation_requested": False}
-        if owner_user_id:
-            where["owner_ids"] = {"has": owner_user_id}
+        # Owner scoping always comes from the authenticated principal, never
+        # a caller-supplied owner_user_id; admins may scope to a named owner.
+        scope_user_id = owner_user_id if (is_proxy_admin and owner_user_id) else user_api_key_dict.user_id
+        where["owner_ids"] = {"has": scope_user_id}
     elif status == "creation_requests":
         where = {"is_active": False, "is_key_rotation_requested": False}
     elif status == "rotation_requests":
@@ -795,6 +804,20 @@ async def approve_service_account(
             )
 
         sa_name = getattr(sa, "name", None) or data.user_id
+
+        # Separation of duties: the approver must differ from the user who
+        # filed the request. The SA row records the requester's user_id in
+        # `requester`; an admin who is also the requester must not approve
+        # (and thereby mint/extend/receive) their own key material.
+        sa_requester = getattr(sa, "requester", None)
+        if sa_requester is not None and sa_requester == user_api_key_dict.user_id:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Separation of duties: the requester of a service account "
+                    "cannot approve it. Ask another proxy admin to approve."
+                ),
+            )
 
         # On creation approval, the approver may edit the request's fields
         # before the key is issued. Apply any provided editable fields to the

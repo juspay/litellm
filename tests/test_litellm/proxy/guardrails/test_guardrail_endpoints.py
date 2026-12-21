@@ -2082,3 +2082,20 @@ async def test_list_submissions_summary_counts_unaffected_by_filters(mocker):
     assert result.summary.total == 2  # unfiltered
     assert result.summary.pending_review == 1
     assert result.summary.active == 1
+
+
+def test_get_category_yaml_rejects_traversal_names():
+    """Regression (echo-scan #3): category_name must be a flat
+    [A-Za-z0-9_-]+ stem — no traversal, no extension, no separators."""
+    from litellm.proxy.guardrails.guardrail_endpoints import get_category_yaml
+
+    for bad in ("../../etc/passwd", "foo/bar", "foo.yaml", ".hidden", "a b", "a/b/c"):
+        try:
+            import asyncio
+
+            asyncio.get_event_loop().run_until_complete(get_category_yaml(bad))
+        except Exception as e:
+            # 400 from the HTTPException path is what we want
+            assert getattr(e, "status_code", 400) == 400
+        else:
+            pytest.fail(f"category_name {bad!r} was accepted")

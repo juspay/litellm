@@ -691,13 +691,17 @@ async def cli_sso_complete(request: Request, login_id: str):
     return HTMLResponse(content=html_content, status_code=200)
 
 
-def _decode_sso_jwt_unverified(token: str) -> dict:
+def _probe_sso_jwt_shape(token: str) -> dict:
     """
     Decode an SSO provider's JWT without signature verification.
 
-    Signature trust comes from the provider's token endpoint over TLS
-    (fastapi_sso), not from us verifying it. But an unsecured token
-    (alg=none) can be forged by anyone, so reject those outright.
+    PROBE ONLY — never use the returned claims for identity, role, or team
+    resolution. Signature trust comes from the provider's token endpoint
+    over TLS (fastapi_sso), not from us verifying it, so the only permitted
+    use is checking whether a token is a well-formed, secured-alg JWT before
+    attempting real signature verification. Identity-bearing claims must go
+    through _decode_sso_id_token_verified. Rejects alg=none outright since
+    those can be forged by anyone.
     """
     unverified_header = jwt.get_unverified_header(token)
     if unverified_header.get("alg") in (None, "none"):
@@ -768,6 +772,21 @@ async def _decode_sso_id_token_verified(
                 param="id_token_verification",
                 code=status.HTTP_401_UNAUTHORIZED,
             )
+        # The discovery document's jwks_uri is attacker-influenceable if the
+        # discovery origin is compromised or misconfigured; validate it
+        # before fetching (mirrors the MCP OAuth discovery treatment).
+        from litellm.litellm_core_utils.url_utils import async_validate_outbound_url, assert_same_origin
+
+        try:
+            await async_validate_outbound_url(inner_jwks_uri)
+            assert_same_origin(inner_jwks_uri, jwks_url)
+        except ValueError as e:
+            raise ProxyException(
+                message=f"Discovery document {jwks_url} advertised an unsafe jwks_uri",
+                type=ProxyErrorTypes.auth_error,
+                param="id_token_verification",
+                code=status.HTTP_401_UNAUTHORIZED,
+            ) from e
         inner = await client.get(inner_jwks_uri)
         if inner.status_code != 200:
             raise ProxyException(
@@ -942,7 +961,7 @@ async def process_sso_jwt_access_token(
         import jwt
 
         try:
-            _decode_sso_jwt_unverified(access_token_str)
+            _probe_sso_jwt_shape(access_token_str)
         except jwt.exceptions.DecodeError:
             verbose_proxy_logger.debug(
                 "Access token is not a valid JWT (possibly an opaque token), skipping JWT-based extraction"

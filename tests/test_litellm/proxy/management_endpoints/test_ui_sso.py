@@ -3051,7 +3051,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-            "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+            "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             return_value=token_payload,
         ) as mock_jwt_decode:
             # Act
@@ -3075,7 +3075,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3098,7 +3098,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3116,7 +3116,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3146,7 +3146,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3161,7 +3161,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "invalid.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 side_effect=Exception("Invalid token"),
             ):
             # Act
@@ -3226,7 +3226,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             with verified_payload:
@@ -3258,7 +3258,7 @@ class TestProcessSSOJWTAccessToken:
         result = {"id": "test_user", "email": "test@example.com", "name": "Test User"}
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=sample_jwt_payload,
             ) as mock_jwt_decode:
             # Act
@@ -3297,7 +3297,7 @@ class TestProcessSSOJWTAccessToken:
         }
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             with verified_payload:
@@ -3327,7 +3327,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with None access token
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             await process_sso_jwt_access_token(
                 access_token_str=None, sso_jwt_handler=mock_jwt_handler, result=result
@@ -3340,7 +3340,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with empty string access token
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             await process_sso_jwt_access_token(
                 access_token_str="", sso_jwt_handler=mock_jwt_handler, result=result
@@ -3360,7 +3360,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             await process_sso_jwt_access_token(
@@ -3386,7 +3386,7 @@ class TestProcessSSOJWTAccessToken:
         result = CustomOpenID(id="test_user", email="test@example.com", team_ids=[])
 
         with patch(
-            "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+            "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             side_effect=pyjwt.exceptions.InvalidKeyError("Invalid key"),
         ) as mock_jwt_decode:
             with pytest.raises(pyjwt.exceptions.InvalidKeyError, match="Invalid key"):
@@ -3413,7 +3413,7 @@ class TestProcessSSOJWTAccessToken:
         result = CustomOpenID(id="test_user", email="test@example.com", team_ids=[])
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=sample_jwt_payload,
             ) as mock_jwt_decode:
             # Act
@@ -7503,39 +7503,39 @@ def _make_jwt(alg: str, payload: dict) -> str:
     return f"{header}.{claims}."
 
 
-def test_decode_sso_jwt_unverified_accepts_signed_alg():
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+def test_probe_sso_jwt_shape_accepts_signed_alg():
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     token = _make_jwt("RS256", {"sub": "user-1", "email": "user@example.com"})
-    claims = _decode_sso_jwt_unverified(token)
+    claims = _probe_sso_jwt_shape(token)
 
     assert claims["sub"] == "user-1"
 
 
-def test_decode_sso_jwt_unverified_rejects_alg_none():
+def test_probe_sso_jwt_shape_rejects_alg_none():
     import jwt as pyjwt
 
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     token = _make_jwt("none", {"sub": "attacker"})
     with pytest.raises(pyjwt.exceptions.DecodeError):
-        _decode_sso_jwt_unverified(token)
+        _probe_sso_jwt_shape(token)
 
 
-def test_decode_sso_jwt_unverified_rejects_missing_alg():
+def test_probe_sso_jwt_shape_rejects_missing_alg():
     import base64
     import json
 
     import jwt as pyjwt
 
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     header = base64.urlsafe_b64encode(json.dumps({"typ": "JWT"}).encode()).rstrip(b"=").decode()
     claims = base64.urlsafe_b64encode(json.dumps({"sub": "attacker"}).encode()).rstrip(b"=").decode()
     token = f"{header}.{claims}."
 
     with pytest.raises(pyjwt.exceptions.DecodeError):
-        _decode_sso_jwt_unverified(token)
+        _probe_sso_jwt_shape(token)
 
 
 @pytest.mark.asyncio

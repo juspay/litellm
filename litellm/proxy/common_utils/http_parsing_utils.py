@@ -286,6 +286,13 @@ async def get_form_data(request: Request) -> Dict[str, Any]:
 
     Handles when OpenAI SDKs pass form keys as `timestamp_granularities[]="word"` instead of `timestamp_granularities=["word", "sentence"]`
     """
+    content_type = request.headers.get("content-type", "")
+    if _is_unparsed_form_label(content_type):
+        # Non-canonical multipart casing: request.form() returns empty
+        # FormData without consuming the body. Fall through to the shared
+        # JSON parser so handlers see the same payload the auth pre-read
+        # validated.
+        return await _read_request_body(request)
     form = await request.form()
     form_data = dict(form)
     parsed_form_data: dict[str, Any] = {}
@@ -353,6 +360,11 @@ async def get_request_body(request: Request) -> Dict[str, Any]:
         if _is_json_content_type(content_type):
             return await _read_request_body(request)
         elif _is_form_content_type(content_type):
+            if _is_unparsed_form_label(content_type):
+                # Non-canonical multipart casing: request.form() would return
+                # empty FormData without consuming the body. Parse the raw
+                # body as JSON so the handler sees what the auth pre-read saw.
+                return await _read_request_body(request)
             return await get_form_data(request)
         else:
             raise ValueError(f"Unsupported content type: {content_type}")

@@ -23,6 +23,7 @@ from litellm.integrations.gcs_bucket.log_encryption import (
     encrypted_object_name,
     try_load_encryption_config_from_env,
 )
+from litellm._logging import _redact_string
 from litellm.integrations.gcs_bucket.redaction import (
     REDACT_ENABLED,
     redact_messages,
@@ -413,7 +414,7 @@ class ProductionGCSLogger(CustomLogger):
                     "requested": kwargs.get("model"),
                     "deployment": metadata.get("deployment"),
                     "model_group": metadata.get("model_group"),
-                    "api_base": litellm_params.get("api_base"),
+                    "api_base": _redact_string(str(litellm_params.get("api_base") or "")) or None,
                     "provider": litellm_params.get("custom_llm_provider"),
                 },
                 "request": {
@@ -421,16 +422,16 @@ class ProductionGCSLogger(CustomLogger):
                     "first_message": (
                         kwargs.get("messages", [])
                         if REDACT_ENABLED
-                        else json.dumps(kwargs.get("messages", []), default=str)
+                        else _redact_string(json.dumps(kwargs.get("messages", []), default=str))
                     ),
                     "max_tokens": kwargs.get("max_tokens"),
                     "route": metadata.get("user_api_key_request_route"),
                 },
                 "error": {
                     "type": type(response_obj).__name__,
-                    "message": str(response_obj),
-                    "exception": str(kwargs.get("exception", "")),
-                    "traceback": str(kwargs.get("traceback_exception", "")),
+                    "message": _redact_string(str(response_obj)),
+                    "exception": _redact_string(str(kwargs.get("exception", ""))),
+                    "traceback": _redact_string(str(kwargs.get("traceback_exception", ""))),
                 },
                 "timing": {
                     "start_time": str(start_time),
