@@ -14610,3 +14610,43 @@ async def test_parse_request_data_by_content_type_reads_json_sent_as_multipart(
     request: Final = _request_with_body("multipart/form-data; boundary=x", body)
 
     assert await _parse_request_data_by_content_type(request) == expected
+
+
+@pytest.mark.asyncio
+async def test_pass_through_request_debug_log_masks_target_credentials_and_secret_body_fields(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The request debug line carries the target URL, headers and body. Fork #308 masked the URL and body at this
+    call site; here the central log redaction already removes URL userinfo, credential query parameters and
+    secret-named body fields, so this pins that the line never carries them."""
+    import logging
+
+    refused: Final = ProxyException(message="refused", type="invalid_request_error", param=None, code=400)
+    with patch("litellm.proxy.proxy_server.proxy_logging_obj") as proxy_logging:
+        proxy_logging.post_call_failure_hook = AsyncMock()
+        proxy_logging.pre_call_hook = AsyncMock(side_effect=refused)
+        request: Final = MagicMock(spec=Request)
+        request.method = "POST"
+        request.body = AsyncMock(return_value=b"")
+        request.headers = Headers({"content-type": "application/json"})
+        request.query_params = QueryParams({})
+
+        with caplog.at_level(logging.DEBUG, logger="LiteLLM Proxy"), pytest.raises(ProxyException):
+            await pass_through_request(
+                request=request,
+                target="https://ops:hunter2@upstream.example/v1/run?sig=plainsignature&region=eu",
+                custom_headers={},
+                user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+                custom_body={"model": "m", "client_secret": "plain-body-secret", "note": "kept"},
+            )
+
+    logged: Final = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if "Pass through endpoint sending request" in record.getMessage()
+    )
+    assert "upstream.example/v1/run" in logged
+    assert "region=eu" in logged
+    assert "kept" in logged
+    for secret in ("hunter2", "plainsignature", "plain-body-secret"):
+        assert secret not in logged, secret
