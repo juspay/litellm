@@ -63,6 +63,10 @@ _PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES: Final = frozenset(
         "/jwt/key/mapping/new",
         "/jwt/key/mapping/update",
         "/jwt/key/mapping/delete",
+        "/model/block",
+        "/model/unblock",
+        "/team/model/add",
+        "/team/model/delete",
         # key management — keep in sync with KeyManagementRoutes write entries
         KeyManagementRoutes.KEY_GENERATE.value,
         KeyManagementRoutes.KEY_UPDATE.value,
@@ -80,6 +84,14 @@ _PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES: Final = frozenset(
 # enum templates with `{key_id}`. The blocklist above can't match templated
 # paths directly because the request route carries the resolved key id.
 _PROXY_ADMIN_VIEW_ONLY_BLOCKED_KEY_SUFFIXES: Final = ("/regenerate", "/reset_spend")
+# Write routes whose path ends in a parameter-free action, blocked for PROXY_ADMIN_VIEW_ONLY on any method (fork #280).
+_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTE_SUFFIXES: Final = (
+    "/service-account/request-rotation",
+    "/service-account/approve",
+    "/service-account/reject",
+    "/token",
+    "/register",
+)
 
 _LLM_API_ROUTE_GROUPS: Final = frozenset(("llm_api_routes", "llm_api_routes_without_mcp"))
 _EU_JEV_DECISION_ROUTE: Final = "/eu_jev/v1/systemone"
@@ -943,6 +955,331 @@ class RouteChecks:
     # write-allowlist below.
     _SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
+    # Explicit allowlist of the GET routes PROXY_ADMIN_VIEW_ONLY may read, as in the fork (#280, C10.10). Read access is
+    # NOT derived from the route table: a route is viewer-readable only if listed here (or in admin_viewer_routes /
+    # global_spend_tracking_routes), so a new GET endpoint is denied to the read-only admin until deliberately added.
+    # Entries may be exact paths, {param} templates or trailing-* wildcards.
+    _ADMIN_VIEWER_ALLOWED_GET_ROUTES: Final = frozenset(
+        [
+            # fork #280 allowlist (production)
+            "/health/latest",
+            "/health/history",
+            "/health/backlog",
+            "/health/drain",
+            "/health/readiness",
+            "/health/readiness/details",
+            "/health/license",
+            "/health/liveness",
+            "/health/liveliness",
+            "/health/shared-status",
+            "/model/metrics",
+            "/model/metrics/exceptions",
+            "/model/metrics/slow_responses",
+            "/model/streaming_metrics",
+            "/model/settings",
+            "/models/{model_id}",
+            "/v1/models/{model_id}",
+            "/debug/asyncio-tasks",
+            "/cache/ping",
+            "/cache/settings",
+            "/cache/redis/info",
+            "/test",
+            "/routes",
+            "/",
+            "/docs/oauth2-redirect",
+            "/openapi.json",
+            "/redoc",
+            "/robots.txt",
+            "/get_favicon",
+            "/get_image",
+            "/get_logo_url",
+            "/claude-code/marketplace.json",
+            "/claude-code/plugins/{plugin_name}",
+            "/litellm/.well-known/litellm-ui-config",
+            "/.well-known/litellm-ui-config",
+            "/.well-known/jwks.json",
+            "/.well-known/openid-configuration",
+            "/public/*",
+            "/user/dau",
+            "/user/wau",
+            "/user/mau",
+            "/user/daily/activity/aggregated",
+            "/user/analytics/leaderboard",
+            "/agent/daily/activity",
+            "/organization/daily/activity",
+            "/customer/daily/activity",
+            "/end_user/daily/activity",
+            "/end_user/info",
+            "/end_user/list",
+            "/tag/dau",
+            "/tag/distinct",
+            "/tag/mau",
+            "/tag/wau",
+            "/tag/summary",
+            "/tag/user-agent/per-user-analytics",
+            "/spend/logs/error_stats",
+            "/spend/logs/failure_logs_analytics_paginated",
+            "/global/all_end_users",
+            "/global/activity/exceptions",
+            "/global/activity/exceptions/deployment",
+            "/project/info",
+            "/project/list",
+            "/organization/info",
+            "/access_group/list",
+            "/access_group/{access_group}/info",
+            "/v1/access_group",
+            "/v1/access_group/{access_group_id}",
+            "/v1/unified_access_group",
+            "/v1/unified_access_group/{access_group_id}",
+            "/jwt/key/mapping/info",
+            "/jwt/key/mapping/list",
+            "/service-account/list",
+            "/bench/run/list",
+            "/prompts/list",
+            "/prompts/{prompt_id}",
+            "/prompts/{prompt_id}/info",
+            "/prompts/{prompt_id}/versions",
+            "/fine_tuning/jobs/{fine_tuning_job_id:path}",
+            "/v1/fine_tuning/jobs/{fine_tuning_job_id:path}",
+            "/settings",
+            "/router/settings",
+            "/router/fields",
+            "/adaptive_router/state",
+            "/cloudzero/settings",
+            "/vantage/settings",
+            "/email/event_settings",
+            "/config/cost_discount_config",
+            "/config/cost_margin_config",
+            "/get/allowed_ips",
+            "/get/default_team_settings",
+            "/get/internal_user_settings",
+            "/get/sso_settings",
+            "/get/ui_settings",
+            "/get/ui_theme_settings",
+            "/team/filter/ui",
+            "/team/permissions_list",
+            "/team/{team_id}/members/me",
+            "/utils/supported_openai_params",
+            "/schedule/anthropic_beta_headers_reload/status",
+            "/active/callbacks",
+            "/callback",
+            "/guardrails/ui/add_guardrail_settings",
+            "/guardrails/ui/category_yaml/{category_name}",
+            "/guardrails/ui/major_airlines",
+            "/guardrails/ui/provider_specific_params",
+            "/guardrails/usage/detail/{guardrail_id}",
+            "/guardrails/usage/logs",
+            "/guardrails/{guardrail_id}",
+            "/guardrails/{guardrail_id}/info",
+            "/policies/attachments/{attachment_id}",
+            "/policies/compare",
+            "/policies/list",
+            "/policies/name/{policy_name}/versions",
+            "/policies/usage/overview",
+            "/policies/{policy_id}",
+            "/policies/{policy_id}/resolved-guardrails",
+            "/policy/info/{policy_name}",
+            "/policy/list",
+            "/policy/templates",
+            "/v1/mcp/access_groups",
+            "/v1/mcp/discover",
+            "/v1/mcp/network/client-ip",
+            "/v1/mcp/openapi-registry",
+            "/v1/mcp/registry.json",
+            "/v1/mcp/server",
+            "/v1/mcp/server/health",
+            "/v1/mcp/server/submissions",
+            "/v1/mcp/server/{server_id}",
+            "/v1/mcp/server/{server_id}/oauth-user-credential/status",
+            "/v1/mcp/toolset",
+            "/v1/mcp/toolset/{toolset_id}",
+            "/v1/mcp/user-credentials",
+            "/v1/mcp/user-env-vars/status",
+            "/credentials",
+            "/credentials/by_model/{model_id}",
+            "/credentials/by_name/{credential_name:path}",
+            "/credentials/migrate-encryption/check",
+            "/provider/budgets",
+            "/sso/readiness",
+            # branch routes: analytics / activity reads
+            "/agent/daily/activity/aggregated",
+            "/agent/daily/activity/aggregated/keys",
+            "/agent/daily/activity/aggregated/model_top_keys",
+            "/agent/daily/activity/aggregated/search",
+            "/agent/daily/activity/export",
+            "/customer/daily/activity/aggregated",
+            "/customer/daily/activity/aggregated/keys",
+            "/customer/daily/activity/aggregated/model_top_keys",
+            "/customer/daily/activity/aggregated/search",
+            "/customer/daily/activity/export",
+            "/end_user/daily/activity/aggregated",
+            "/end_user/daily/activity/aggregated/keys",
+            "/end_user/daily/activity/aggregated/model_top_keys",
+            "/end_user/daily/activity/aggregated/search",
+            "/end_user/daily/activity/export",
+            "/organization/daily/activity/aggregated",
+            "/organization/daily/activity/aggregated/keys",
+            "/organization/daily/activity/aggregated/model_top_keys",
+            "/organization/daily/activity/aggregated/search",
+            "/organization/daily/activity/export",
+            "/gateway/daily/activity",
+            "/gateway/errors/activity",
+            "/team/spend/by_user",
+            "/subscription_accounts/usage",
+            "/auto_router/benchmarks",
+            "/auto_router/shadow_eval",
+            "/auto_router/shadow_eval/{job_id}",
+            "/auto_router/shadow_eval/{job_id}/rubric_results",
+            "/telemetry/reports",
+            # branch routes: listing / info reads
+            "/access_group/{access_group}/budget",
+            "/key/aliases",
+            "/model/deprecations",
+            "/v1/model/deprecations",
+            # skill hub listings, versions, download counts and submission scans (mounted when the hub is on)
+            "/skill-hub/skills",
+            "/skill-hub/skills/{name}",
+            "/skill-hub/skills/{name}/versions",
+            "/skill-hub/skills/{name}/versions/{version_id}",
+            "/skill-hub/skills/{name}/downloads/export",
+            "/skill-hub/skills/{plugin_name}/downloads",
+            "/skill-hub/submissions",
+            "/skill-hub/submissions/{submission_id}",
+            "/skill-hub/submissions/{submission_id}/scan",
+            # deployment topology, which viewers already see in model/info (fork #308)
+            "/model/{model_id}/kubernetes_pods",
+            "/alerts",
+            "/alerts/monitoring",
+            "/alerts/{alert_id}",
+            "/management/v1/*",
+            # branch routes: settings reads (no secrets)
+            "/alerting/model-deprecations/state",
+            "/alerting/model-deprecations/tags",
+            "/config/block_requests_for_models_without_pricing",
+            "/get/background_chat_settings",
+            "/get/mcp_tool_search_settings",
+            "/get/websearch_interception_settings",
+            "/telemetry/settings",
+            "/telemetry/ui_events/enabled",
+            # branch routes: health
+            "/health/deployment_warnings",
+            # branch routes: unauthenticated informational surfaces
+            "/.well-known/agent-skills/index.json",
+            "/.well-known/skills/index.json",
+        ]
+    )
+
+    # GET routes deliberately denied to PROXY_ADMIN_VIEW_ONLY. Requests deny by default, so this set is not consulted at
+    # request time; the classification test requires every GET route the viewer check can see to be in exactly one of
+    # the two sets, which forces a new endpoint to be classified on purpose.
+    _ADMIN_VIEWER_DENIED_GET_ROUTES: Final = frozenset(
+        [
+            # fork #280 denylist (production)
+            "/config/yaml",
+            "/config/pass_through_endpoint",
+            "/config/pass_through_endpoint/team/{team_id}",
+            "/config_overrides/hashicorp_vault",
+            "/api/plugins",
+            "/api/plugins/auth-token",
+            "/onboarding/get_token",
+            "/sso/key/generate",
+            "/sso/cli/poll/{key_id}",
+            "/scim/v2",
+            "/scim/v2/",
+            "/scim/v2/Groups",
+            "/scim/v2/Groups/{group_id}",
+            "/scim/v2/ResourceTypes",
+            "/scim/v2/ResourceTypes/{resource_type_id}",
+            "/scim/v2/Schemas",
+            "/scim/v2/Schemas/{schema_id:path}",
+            "/scim/v2/ServiceProviderConfig",
+            "/scim/v2/Users",
+            "/scim/v2/Users/{user_id}",
+            "/debug/memory/details",
+            "/debug/memory/summary",
+            "/memory-usage-in-mem-cache",
+            "/memory-usage-in-mem-cache-items",
+            "/otel-spans",
+            "/v1/memory",
+            "/v1/memory/{key:path}",
+            "/spend/logs/ui/report/{log_id}",
+            "/fallback/{model}",
+            "/team/{team_id:path}/callback",
+            "/{provider}/v1/batches",
+            "/{provider}/v1/batches/{batch_id:path}",
+            "/{provider}/v1/files",
+            "/{provider}/v1/files/{file_id:path}",
+            "/{provider}/v1/files/{file_id:path}/content",
+            "/authorize",
+            "/sso/callback",
+            "/sso/debug/callback",
+            "/sso/debug/login",
+            "/fallback/login",
+            "/v1/mcp/oauth/authorize",
+            "/v1/mcp/server/oauth/{server_id}/authorize",
+            "/{mcp_server_name}/authorize",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-authorization-server/mcp/{mcp_server_name}",
+            "/.well-known/oauth-authorization-server/{mcp_server_name}",
+            "/.well-known/oauth-authorization-server/{mcp_server_name}/mcp",
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp/{mcp_server_name}",
+            "/.well-known/oauth-protected-resource/{mcp_server_name}/mcp",
+            "/a2a/{agent_id}/.well-known/agent.json",
+            "/v1/evals",
+            "/v1/evals/{eval_id}",
+            "/v1/evals/{eval_id}/runs",
+            "/v1/evals/{eval_id}/runs/{run_id}",
+            "/v1/videos/characters/{character_id}",
+            "/videos/characters/{character_id}",
+            "/v1/workflows/runs",
+            "/v1/workflows/runs/{run_id}",
+            "/v1/workflows/runs/{run_id}/events",
+            "/v1/workflows/runs/{run_id}/messages",
+            "/search_tools/list",
+            "/search_tools/ui/available_providers",
+            "/search_tools/{search_tool_id}",
+            "/v1/tool/list",
+            "/v1/tool/policy/options",
+            "/v1/tool/{tool_name:path}",
+            "/v1/tool/{tool_name:path}/detail",
+            "/v1/tool/{tool_name:path}/logs",
+            "/v1/mcp/server/{server_id}/user-env-vars",
+            # branch routes: credential material
+            "/credentials/user_connections",
+            "/credentials/{credential_name:path}/jwks",
+            # branch routes: auth flows (not viewer surfaces)
+            "/login/resume",
+            "/sso/saml/login",
+            "/sso/saml/metadata",
+            "/liteadmin/slack/connect/{token}",
+            # branch routes: runtime introspection
+            "/debug/report",
+            "/coordination_redis/settings",
+            # branch routes: request payloads / per-request scoped
+            "/cost_optimization/prompt_caching/requests",
+            "/auto_router/session",
+            "/v1/skills/{skill_id}/archive",
+            # skill hub archive and content downloads
+            "/skill-hub/skills/{name}/archive",
+            "/skill-hub/skills/{name}/content",
+            "/skill-hub/skills/{name}/versions/{version_id}/archive",
+            "/skill-hub/submissions/{submission_id}/archive",
+            # branch routes: proxied or inference-adjacent surfaces
+            "/plugin-proxy/{plugin_name}/{path:path}",
+            "/toolset/{toolset_name}/mcp",
+            "/{mcp_server_name}/mcp",
+            # branch routes: routed before the viewer check (/lens is allowed earlier); listed so classification stays exhaustive
+            "/lens",
+            "/lens/login",
+            "/lens/login/",
+            "/lens/service",
+            "/lens/ui",
+            "/lens/ui/{path:path}",
+            "/lens/{path:path}",
+        ]
+    )
+
     # Explicit write routes that PROXY_ADMIN_VIEW_ONLY must NEVER call. The
     # role-principle is "no writes, ever" — the management_routes list is the
     # authoritative source for which non-llm routes are writes; we just need
@@ -991,17 +1328,17 @@ class RouteChecks:
         """
         Check access for PROXY_ADMIN_VIEW_ONLY role.
 
-        Admin Viewer follows a read-parity-with-Proxy-Admin rule: anything Proxy
-        Admin can read/list/get, Admin Viewer can read/list/get. The only
-        exclusions are cost-incurring inference routes (Playground, /chat/
-        completions, etc.) and any state-mutating request.
+        Admin Viewer reads only what has been deliberately classified as a viewer
+        read, as in production (fork #280): no cost-incurring inference routes,
+        no state-mutating request, and no unclassified GET.
 
         Implementation:
           1. LLM/inference routes → 403 (cost-incurring).
-          2. Safe HTTP method (GET/HEAD/OPTIONS) → allow by default. This is
-             the read-parity guarantee — every new GET endpoint added anywhere
-             in the codebase is automatically readable by Admin Viewer
-             without needing to remember to add it to an allowlist.
+          2. Known write routes → 403 on any HTTP method (fork #280).
+             Safe HTTP method (GET/HEAD/OPTIONS) → allow only routes in
+             `_ADMIN_VIEWER_ALLOWED_GET_ROUTES`, admin_viewer_routes or
+             global_spend_tracking_routes; else 403. A new GET endpoint is
+             closed to Admin Viewer until it is classified (fork #280, C10.10).
           3. Unsafe HTTP method (POST/PUT/PATCH/DELETE):
              - Allow `/user/update` only when restricted to user_email.
              - Allow `/user/password/change` (endpoint only writes the caller's own row).
@@ -1039,12 +1376,53 @@ class RouteChecks:
                     detail=f"user not allowed to access this route, role= {_user_role}. Trying to access: {route}",
                 )
             # Allow read operations on management routes (like /user/info, /team/info, /model/info)
+        # Known write routes are refused on any HTTP method before reads are considered, as in the fork (#280): a
+        # write exposed on GET, or a method change on an existing write endpoint, must not slip through as a read.
+        if (
+            RouteChecks.check_route_access(route=route, allowed_routes=_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES)
+            or RouteChecks.check_route_access(
+                route=route, allowed_routes=RouteChecks._ADMIN_VIEWER_BLOCKED_WRITE_ROUTES
+            )
+            or (route.startswith("/key/") and route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_KEY_SUFFIXES))
+            or (
+                # A self-scoped credential route (a user registering their own OAuth client) writes only the caller's
+                # row, so it keeps its own check below.
+                route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTE_SUFFIXES)
+                and not RouteChecks.is_self_scoped_credential_route(route=route, request=request)
+            )
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"user not allowed to access this route, role= {_user_role}. Trying to access: {route}",
+            )
+
         method: Final = request.method.upper() if request is not None else "GET"
         is_safe_method: Final = method in RouteChecks._SAFE_HTTP_METHODS
 
-        # ── Safe HTTP method: default-allow ──────────────────────────────
+        # ── Safe HTTP method: explicit read allowlists only (fork #280, C10.10) ──
+        # A GET/HEAD/OPTIONS is allowed only on a route in _ADMIN_VIEWER_ALLOWED_GET_ROUTES, admin_viewer_routes or
+        # global_spend_tracking_routes; anything else is refused, so a new GET endpoint stays closed to this role until
+        # it is classified on purpose.
         if is_safe_method:
-            return
+            from litellm.proxy.auth.auth_utils import get_request_route_template  # noqa: PLC0415  # auth_utils imports this module
+
+            route_template: Final = get_request_route_template(request) if request is not None else None
+            allowed_reads: Final = (
+                list(RouteChecks._ADMIN_VIEWER_ALLOWED_GET_ROUTES),
+                LiteLLMRoutes.admin_viewer_routes.value,
+                LiteLLMRoutes.global_spend_tracking_routes.value,
+            )
+            if any(
+                RouteChecks.check_route_access(route=candidate, allowed_routes=allowed)
+                for allowed in allowed_reads
+                for candidate in (route, route_template)
+                if candidate is not None
+            ):
+                return
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"user not allowed to access this route, role= {_user_role}. Trying to access: {route}",
+            )
 
         # ── Unsafe HTTP method: explicit checks ──────────────────────────
         # Allow `/user/update` for self-service email change.

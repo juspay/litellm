@@ -217,7 +217,9 @@ def test_user_banner_read_open_to_non_admin_roles(role):
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
     ],
 )
-def test_latest_release_info_read_open_to_non_admin_roles(role):  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_latest_release_info_read_open_to_non_admin_roles(
+    role,
+):  # test-quality-ok: allowed path returns None, not raising is the observable
     user_obj = LiteLLM_UserTable(
         user_id="test_user",
         user_email="test@example.com",
@@ -244,7 +246,9 @@ def test_latest_release_info_read_open_to_non_admin_roles(role):  # test-quality
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
     ],
 )
-def test_reference_exchange_rates_read_open_to_non_admin_roles(role: str) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_reference_exchange_rates_read_open_to_non_admin_roles(
+    role: str,
+) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks.non_proxy_admin_allowed_routes_check(
         user_obj=LiteLLM_UserTable(user_id="test_user", user_email="test@example.com", user_role=role),
         _user_role=role,
@@ -2708,19 +2712,15 @@ ADMIN_VIEWER_REPORTED_GET_ROUTES = [
     "/customer/list",
     "/guardrails/list",
     "/policies/attachments/list",
-    # Hypothetical future GETs — must not require an allowlist entry.
-    "/some/future/read/endpoint",
-    "/another/admin-tool/status",
 ]
 
 
 @pytest.mark.parametrize("route", ADMIN_VIEWER_REPORTED_GET_ROUTES)
 def test_proxy_admin_viewer_default_allows_any_get(route):
     """
-    PROXY_ADMIN_VIEW_ONLY must be able to GET any non-inference endpoint.
-
-    This is a structural guarantee: the route-check defaults to allow for
-    safe HTTP methods so we don't have to maintain an explicit allowlist.
+    PROXY_ADMIN_VIEW_ONLY can GET every route classified as a viewer read.
+    (Name kept for history: reads are no longer allowed by default, see
+    test_proxy_admin_viewer_is_refused_an_unclassified_get.)
     """
     user_obj = LiteLLM_UserTable(
         user_id="viewer_user",
@@ -5385,7 +5385,9 @@ def _post(route: str) -> Request:
     return Request({"type": "http", "method": "POST", "path": route, "headers": [], "query_string": b""})
 
 
-def test_an_admin_viewer_reaches_the_user_delete_handler_which_authorizes_the_caller() -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_an_admin_viewer_reaches_the_user_delete_handler_which_authorizes_the_caller() -> (
+    None
+):  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks._check_proxy_admin_viewer_access(
         route="/user/delete",
         _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
@@ -5410,7 +5412,9 @@ def test_letting_admin_viewers_reach_user_delete_unblocks_no_other_write(still_b
 
 
 @pytest.mark.parametrize("role", [LitellmUserRoles.INTERNAL_USER.value, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value])
-def test_non_admin_roles_reach_the_user_delete_handler(role: str) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_non_admin_roles_reach_the_user_delete_handler(
+    role: str,
+) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks.non_proxy_admin_allowed_routes_check(
         user_obj=LiteLLM_UserTable(user_id="caller", user_email="caller@example.com", user_role=role),
         _user_role=role,
@@ -5497,3 +5501,81 @@ def test_the_view_team_admin_role_gets_exactly_the_view_only_internal_user_route
     assert team_admin == viewer
     assert viewer["/spend/keys"] == "allowed"
     assert viewer["/key/generate"] != "allowed"
+
+
+@pytest.mark.parametrize("route", ["/some/future/read/endpoint", "/another/admin-tool/status", "/debug/report"])
+def test_proxy_admin_viewer_is_refused_an_unclassified_get(route: str) -> None:
+    """Production (fork #280, C10.10) grants PROXY_ADMIN_VIEW_ONLY a GET only on a route deliberately classified as a
+    viewer read, so a new or unlisted endpoint stays closed to the role until someone adds it."""
+    request: Final = MagicMock(spec=Request)
+    request.method = "GET"
+    request.query_params = {}
+
+    with pytest.raises(HTTPException) as refused:
+        RouteChecks.non_proxy_admin_allowed_routes_check(
+            user_obj=None,
+            _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
+            route=route,
+            request=request,
+            valid_token=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value),
+            request_data={},
+        )
+    assert refused.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "route", ["/model/block", "/team/model/add", "/key/sk-1/regenerate", "/v1/mcp/server/oauth/srv-1/token"]
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_proxy_admin_viewer_is_refused_a_write_route_on_any_method(route: str, method: str) -> None:
+    """Known write routes are refused before reads are considered, so a write exposed on GET cannot pass as a read."""
+    request: Final = MagicMock(spec=Request)
+    request.method = method
+    request.query_params = {}
+
+    with pytest.raises(HTTPException) as refused:
+        RouteChecks.non_proxy_admin_allowed_routes_check(
+            user_obj=None,
+            _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
+            route=route,
+            request=request,
+            valid_token=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value),
+            request_data={},
+        )
+    assert refused.value.status_code == 403
+
+
+def test_admin_viewer_get_route_classification_is_exhaustive() -> None:
+    """Every GET route the viewer check can see is classified exactly once (fork #280, C10.10). A new GET endpoint
+    fails this test until it is added to _ADMIN_VIEWER_ALLOWED_GET_ROUTES or _ADMIN_VIEWER_DENIED_GET_ROUTES, so it
+    can never be granted to the read-only admin role by accident. Inference routes are refused to the role before
+    this point, and admin_viewer_routes / global_spend_tracking_routes are allowed by their own lists."""
+    from fastapi.routing import APIRoute
+
+    from litellm.proxy._types import LiteLLMRoutes
+    from litellm.proxy.discovery_endpoints.skill_hub_endpoints import router as skill_hub_router
+    from litellm.proxy.proxy_server import app
+
+    allowed: Final = list(RouteChecks._ADMIN_VIEWER_ALLOWED_GET_ROUTES)
+    denied: Final = list(RouteChecks._ADMIN_VIEWER_DENIED_GET_ROUTES)
+    unclassified: Final[list[str]] = []
+    twice: Final[list[str]] = []
+    # The skill hub router is mounted only when the hub is enabled; its routes are classified all the same.
+    for route in (*app.routes, *skill_hub_router.routes):
+        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
+            continue
+        path: Final = route.path
+        if RouteChecks.is_llm_api_route(route=path) or any(
+            RouteChecks.check_route_access(route=path, allowed_routes=listed)
+            for listed in (LiteLLMRoutes.admin_viewer_routes.value, LiteLLMRoutes.global_spend_tracking_routes.value)
+        ):
+            continue
+        in_allowed: Final = RouteChecks.check_route_access(route=path, allowed_routes=allowed)
+        in_denied: Final = RouteChecks.check_route_access(route=path, allowed_routes=denied)
+        if in_allowed and in_denied:
+            twice.append(path)
+        elif not (in_allowed or in_denied):
+            unclassified.append(path)
+
+    assert not unclassified, f"classify these GET routes for PROXY_ADMIN_VIEW_ONLY: {sorted(unclassified)}"
+    assert not twice, f"these GET routes are both allowed and denied: {sorted(twice)}"
