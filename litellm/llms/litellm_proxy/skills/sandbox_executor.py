@@ -8,9 +8,14 @@ Supports Docker, Podman, and Kubernetes backends.
 import base64
 import json
 import os
-from collections.abc import Iterator, Mapping, Sequence
+import re
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
+from pathlib import PurePosixPath
 from typing import Final, Protocol, TypedDict
 
+from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import TypeAdapter
 from typing_extensions import ReadOnly
 
@@ -72,6 +77,85 @@ def _listed_sandbox_paths(stdout: str) -> Iterator[str]:
             yield require_attributes(listed_path, str, "replace")
 
 
+_SANDBOX_ROOT: Final = "/sandbox"
+_SANDBOX_SITE: Final = "/sandbox/.litellm_site"
+_REQUIREMENTS_FILENAME: Final = ".litellm_requirements.txt"
+_SANDBOX_NETWORK_MODE_ENV: Final = "LITELLM_SANDBOX_NETWORK_MODE"
+_PIP_INSTALL_CODE: Final = f"""
+import subprocess
+import sys
+subprocess.run(
+    [
+        sys.executable,
+        '-m',
+        'pip',
+        'install',
+        '--target',
+        '{_SANDBOX_SITE}',
+        '-r',
+        '{_REQUIREMENTS_FILENAME}',
+    ],
+    check=True,
+    cwd='{_SANDBOX_ROOT}',
+)
+"""
+
+
+def is_safe_skill_file_path(path: str) -> bool:
+    """A relative POSIX path that stays inside the skill (fork #280, C9.11): no backslash, NUL, drive letter, absolute
+    path or ".." segment. Shared by skill extraction and the sandbox, so the two layers cannot disagree."""
+    if "\\" in path or "\x00" in path:
+        return False
+    parts: Final = PurePosixPath(path).parts
+    if not parts or PurePosixPath(path).is_absolute() or ".." in parts:
+        return False
+    return re.match(r"^[A-Za-z]:", parts[0]) is None
+
+
+def _validated_skill_file_paths(skill_files: Mapping[str, bytes]) -> Mapping[str, bytes]:
+    """The skill files with a safe path; raises ValueError when two name the same file once normalized, since a
+    skill could otherwise ship a benign requirements.txt for validation and swap it in through ./requirements.txt."""
+    safe_files: Final = {path: content for path, content in skill_files.items() if is_safe_skill_file_path(path)}
+    duplicated: Final = next(
+        (path for path, count in Counter(str(PurePosixPath(path)) for path in safe_files).items() if count > 1), None
+    )
+    if duplicated is not None:
+        raise ValueError(f"Duplicate skill file path after normalization: {duplicated}")
+    return safe_files
+
+
+def _parse_requirements(requirements: str) -> tuple[Requirement, ...]:
+    """The requirements as PEP 508 named packages from the configured index, nothing else (fork #280, C9.11).
+
+    pip options (-e, -r, --index-url, --extra-index-url, --find-links, --trusted-host, --hash, per-requirement options,
+    [section] headers), VCS and direct URLs and local paths either fail to parse or carry a url, so a model-written
+    requirements file can only name packages. Raises ValueError naming only the offending line's first token.
+    """
+    stripped_lines: Final = (line.split("#", 1)[0].strip() for line in requirements.splitlines())
+    return tuple(_named_requirement(stripped) for stripped in stripped_lines if stripped)
+
+
+def _named_requirement(line: str) -> Requirement:
+    try:
+        requirement: Final = Requirement(line)
+    except InvalidRequirement:
+        raise ValueError(f"Disallowed requirements line: {line.split()[0]}") from None
+    if requirement.url is not None:
+        raise ValueError(f"Disallowed requirements line: {requirement.name}")
+    return requirement
+
+
+def _canonical_requirements_text(parsed: Sequence[Requirement]) -> str:
+    """The parsed requirements re-serialized for pip. pip decodes the file itself (PEP 263 coding declarations, BOM
+    sniffing) and joins backslash continuations, so it could read the skill's raw bytes differently from how the
+    validator judged them; it reads only this text instead."""
+    return "".join(f"{requirement}\n" for requirement in parsed)
+
+
+def _failed(error: str) -> "_SandboxExecution":
+    return {"success": False, "output": "", "error": error, "files": []}
+
+
 class SkillsSandboxExecutor:
     """
     Executes skill code in llm-sandbox Docker container.
@@ -125,118 +209,123 @@ class SkillsSandboxExecutor:
             }
         """
         try:
-            from llm_sandbox import SandboxSession
+            from llm_sandbox import SandboxSession as _UntypedSandboxSession
         except ImportError:
             verbose_logger.error("SkillsSandboxExecutor: llm-sandbox not installed. Install `llm-sandbox`.")
-            return {
-                "success": False,
-                "output": "",
-                "error": "llm-sandbox not installed. Install `llm-sandbox`.",
-                "files": [],
-            }
+            return _failed("llm-sandbox not installed. Install `llm-sandbox`.")
 
+        # llm-sandbox ships no type information; its sessions are used through the _SandboxSession protocol.
+        SandboxSession: Final[Callable[..., AbstractContextManager[_SandboxSession]]] = _UntypedSandboxSession
+
+        # Validated on the host before any sandbox exists, so a refused install never starts a container. pip reads only
+        # the canonical text re-serialized from the parsed requirements, never the skill's bytes (fork #280, C9.11).
+        raw_requirements: Final = requirements or skill_files.get("requirements.txt", b"").decode(
+            "utf-8", errors="replace"
+        )
         try:
-            # Create sandbox session
-            session_kwargs: Final[dict[str, object]] = {
-                "lang": "python",
-                "verbose": False,
-            }
+            parsed_requirements: Final = _parse_requirements(raw_requirements)
+            safe_files: Final = _validated_skill_file_paths(skill_files)
+        except ValueError as refused:
+            verbose_logger.error("SkillsSandboxExecutor: %s", refused)
+            return _failed(str(refused))
 
-            if self.image:
-                session_kwargs["image"] = self.image
+        # Model-generated code runs with no network. Only the pip install needs the package index, so it runs in its
+        # own short-lived session whose sole input is the canonical requirements text; the installed packages are
+        # copied out and that session is gone before any skill code runs. An operator's LITELLM_SANDBOX_NETWORK_MODE
+        # applies to both sessions and is never widened.
+        operator_network_mode: Final = os.getenv(_SANDBOX_NETWORK_MODE_ENV)
+        session_kwargs: Final[dict[str, object]] = {"lang": "python", "verbose": False}
+        if self.image:
+            session_kwargs["image"] = self.image
+        try:
+            import tempfile
 
-            with SandboxSession(**session_kwargs) as session:
-                return self._execute_in_session(session, code, skill_files, requirements)
-
+            with tempfile.TemporaryDirectory() as tmpdir:
+                installed: Final = (
+                    self._install_requirements(
+                        SandboxSession(
+                            **session_kwargs, runtime_configs={"network_mode": operator_network_mode or "bridge"}
+                        ),
+                        parsed_requirements,
+                        tmpdir,
+                    )
+                    if parsed_requirements
+                    else None
+                )
+                if installed is not None and not isinstance(installed, str):
+                    return installed
+                with SandboxSession(
+                    **session_kwargs,
+                    runtime_configs={"network_mode": operator_network_mode or "none"},
+                ) as session:
+                    return self._execute_in_session(session, code, safe_files, tmpdir, installed)
         except Exception as e:
+            # The sandbox library's exceptions carry host paths (staging dirs, the docker socket): logged, not returned.
             verbose_logger.error("SkillsSandboxExecutor: Execution failed: %s", e)
+            return _failed("Sandbox execution failed")
+
+    def _install_requirements(
+        self, install_session: AbstractContextManager[_SandboxSession], requirements: Sequence[Requirement], tmpdir: str
+    ) -> str | _SandboxExecution:
+        """pip-install the validated requirements in a session of their own, closed before any skill code runs; the
+        host directory holding what it installed, or the failed install's result."""
+        with install_session as session:
+            return self._install_in_session(session, requirements, tmpdir)
+
+    def _install_in_session(
+        self, session: _SandboxSession, requirements: Sequence[Requirement], tmpdir: str
+    ) -> str | _SandboxExecution:
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as f:
+            f.write(_canonical_requirements_text(requirements))
+            local_requirements_path: Final = f.name
+        session.copy_to_runtime(local_requirements_path, f"{_SANDBOX_ROOT}/{_REQUIREMENTS_FILENAME}")
+        os.unlink(local_requirements_path)
+        install_result: Final = session.run(_PIP_INSTALL_CODE)
+        if install_result.exit_code != 0:
+            verbose_logger.debug("SkillsSandboxExecutor: Requirements installation failed")
             return {
                 "success": False,
-                "output": "",
-                "error": str(e),
+                "output": install_result.stdout or "",
+                "error": install_result.stderr or "",
                 "files": [],
             }
+        verbose_logger.debug("SkillsSandboxExecutor: Installed requirements")
+        session.copy_from_runtime(_SANDBOX_SITE, os.path.join(tmpdir, "installed"))
+        return os.path.join(tmpdir, "installed", os.path.basename(_SANDBOX_SITE))
 
     def _execute_in_session(
         self,
         session: _SandboxSession,
         code: object,
         skill_files: Mapping[str, bytes],
-        requirements: str | None,
+        tmpdir: str,
+        installed_site: str | None,
     ) -> _SandboxExecution:
-        """Stage the skill files in an open sandbox session, run the code and collect what it generated."""
-        # 1. Copy skill files into sandbox using copy_to_runtime
-        import tempfile
-
-        # Create a temp directory to stage files
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmpdir_abs: Final = os.path.abspath(tmpdir)
-            for path, content in skill_files.items():
-                # Create the file in temp directory
-                local_path = os.path.abspath(os.path.join(tmpdir, path))
-                if not local_path.startswith(tmpdir_abs + os.sep):
-                    verbose_logger.warning("SkillsSandboxExecutor: Skipping file with invalid path: %s", path)
-                    continue
-                os.makedirs(os.path.dirname(local_path), exist_ok=True)
-                with open(local_path, "wb") as f:
-                    f.write(content)
-
-                # Copy to sandbox
-                sandbox_path = f"/sandbox/{path}"
-                session.copy_to_runtime(local_path, sandbox_path)
+        """Stage the installed packages and skill files in the network-isolated session, run the code and collect what
+        it generated."""
+        if installed_site is not None:
+            session.copy_to_runtime(installed_site, _SANDBOX_SITE)
+        staging_root: Final = os.path.abspath(os.path.join(tmpdir, "skill"))
+        for path, content in skill_files.items():
+            local_path = os.path.abspath(os.path.join(staging_root, path))
+            if not local_path.startswith(staging_root + os.sep):
+                verbose_logger.warning("SkillsSandboxExecutor: Skipping file with invalid path: %s", path)
+                continue
+            os.makedirs(os.path.dirname(local_path), exist_ok=True)
+            with open(local_path, "wb") as f:
+                f.write(content)
+            session.copy_to_runtime(local_path, f"{_SANDBOX_ROOT}/{path}")
 
         verbose_logger.debug("SkillsSandboxExecutor: Copied %s files to sandbox", len(skill_files))
 
-        # 2. Install requirements if present. Let pip parse the
-        # requirements file inside the sandbox so standard syntax like
-        # `-r`, `-e`, VCS URLs, and inline `#egg=` fragments continue to
-        # work.
-        requirements_filename: str | None = None
-        if requirements:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                delete=False,
-            ) as f:
-                f.write(requirements)
-                local_requirements_path: Final = f.name
-            session.copy_to_runtime(
-                local_requirements_path,
-                "/sandbox/.litellm_requirements.txt",
-            )
-            os.unlink(local_requirements_path)
-            requirements_filename = ".litellm_requirements.txt"
-        elif "requirements.txt" in skill_files:
-            requirements_filename = "requirements.txt"
-
-        if requirements_filename:
-            pip_code: Final = f"""
-import subprocess
-import sys
-subprocess.run(
-    [sys.executable, '-m', 'pip', 'install', '-r', '{requirements_filename}'],
-    check=True,
-    cwd='/sandbox',
-)
-"""
-            install_result: Final = session.run(pip_code)
-            if install_result.exit_code != 0:
-                verbose_logger.debug("SkillsSandboxExecutor: Requirements installation failed")
-                return {
-                    "success": False,
-                    "output": install_result.stdout or "",
-                    "error": install_result.stderr or "",
-                    "files": [],
-                }
-            verbose_logger.debug("SkillsSandboxExecutor: Installed requirements")
-
-        # 3. Execute the code
-        # Wrap code to run from /sandbox directory
         wrapped_code: Final = f"""
 import os
-os.chdir('/sandbox')
+os.chdir('{_SANDBOX_ROOT}')
 import sys
-sys.path.insert(0, '/sandbox')
+sys.path.insert(0, '{_SANDBOX_ROOT}')
+sys.path.insert(0, '{_SANDBOX_SITE}')
 
 {code}
 """
@@ -253,7 +342,7 @@ sys.path.insert(0, '/sandbox')
             verbose_logger.debug("SkillsSandboxExecutor: stderr: %s", error[:500] if error else "No stderr")
             verbose_logger.debug("SkillsSandboxExecutor: stdout: %s", output[:500] if output else "No stdout")
 
-        # 4. Collect generated files
+        # Collected while the session is open: copy_from_runtime needs the live container.
         generated_files: Final = self._collect_generated_files(session, skill_files)
 
         return {
