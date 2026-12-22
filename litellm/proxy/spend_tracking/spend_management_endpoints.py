@@ -3556,7 +3556,8 @@ async def ui_view_spend_logs(
         # Calculate total pages
         total_pages: Final = (total_records + page_size - 1) // page_size
 
-        verbose_proxy_logger.debug("data= %s", json.dumps(data, indent=4, default=str))
+        # Counts only: the rows carry request bodies, hashed keys and model params (fork #280, C10.6).
+        verbose_proxy_logger.debug("spend logs ui rows_returned=%s", len(data))
 
         return await _build_ui_spend_logs_response(
             prisma_client,
@@ -4158,7 +4159,9 @@ async def _drop_all_key_and_team_committed_spend(prisma_client: PrismaClient) ->
     tags=["Budget & Spend Tracking"],
     dependencies=[Depends(user_api_key_auth)],
 )
-async def global_spend_reset():
+async def global_spend_reset(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
@@ -4170,6 +4173,14 @@ async def global_spend_reset():
 
     """
     from litellm.proxy.proxy_server import prisma_client
+
+    # The handler checks the role itself, as the fork does (#280): route lists and a key's allowed_routes must not be
+    # the only thing between a non-admin and a proxy-wide spend reset.
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to reset global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -4199,13 +4210,23 @@ async def global_spend_reset():
     dependencies=[Depends(user_api_key_auth)],
     include_in_schema=False,
 )
-async def global_spend_refresh():
+async def global_spend_refresh(
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+):
     """
     ADMIN ONLY / MASTER KEY Only Endpoint
 
     Globally refresh spend MonthlyGlobalSpend view
     """
     from litellm.proxy.proxy_server import prisma_client
+
+    # The handler checks the role itself, as the fork does (#280): route lists and a key's allowed_routes must not be
+    # the only thing between a non-admin and a proxy-wide spend refresh.
+    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "Not authorized to refresh global spend"},
+        )
 
     if prisma_client is None:
         raise ProxyException(
@@ -4330,7 +4351,6 @@ async def global_spend_logs(
 
     More efficient implementation of /spend/logs, by creating a view over the spend logs table.
     """
-    import traceback
 
     from litellm.integrations.prometheus_helpers.prometheus_api import (
         get_daily_spend_from_prometheus,
@@ -4377,12 +4397,11 @@ async def global_spend_logs(
                 return response
 
     except Exception as e:
-        error_trace: Final = traceback.format_exc()
-        error_str: Final = str(e) + "\n" + error_trace
-        verbose_proxy_logger.error("/global/spend/logs Error: %s", error_str)
+        # The exception and traceback stay in the server log; the caller gets a constant (fork #301).
+        verbose_proxy_logger.exception("/global/spend/logs Error")
         if isinstance(e, HTTPException):
             raise ProxyException(
-                message=getattr(e, "detail", f"/global/spend/logs Error({error_str})"),
+                message=str(getattr(e, "detail", "/global/spend/logs Error")),
                 type="internal_error",
                 param=openai_error_param(e),
                 code=getattr(e, "status_code", status.HTTP_500_INTERNAL_SERVER_ERROR),
@@ -4390,7 +4409,7 @@ async def global_spend_logs(
         elif isinstance(e, ProxyException):
             raise e
         raise ProxyException(
-            message="/global/spend/logs Error" + error_str,
+            message="/global/spend/logs Error",
             type="internal_error",
             param=openai_error_param(e),
             code=status.HTTP_500_INTERNAL_SERVER_ERROR,

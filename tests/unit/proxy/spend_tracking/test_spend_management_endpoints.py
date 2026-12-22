@@ -9425,7 +9425,7 @@ async def test_global_spend_refresh_runs_the_refresh_on_the_writer_when_a_reader
         PrismaClient(database_url="postgresql://writer@localhost/litellm", proxy_logging_obj=ps.proxy_logging_obj),
     )
 
-    response: Final = await spend_management_endpoints.global_spend_refresh()
+    response: Final = await spend_management_endpoints.global_spend_refresh(user_api_key_dict=_GLOBAL_SPEND_ADMIN)
 
     assert response == {"message": "MonthlyGlobalSpend view refreshed", "status": "success"}, journal.statements
     assert [statement for statement in journal.statements if statement[1].startswith("REFRESH")] == [
@@ -9487,7 +9487,7 @@ async def test_global_spend_reset_drops_the_committed_key_and_team_spend_the_gau
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", _reset_prisma(_ResetDb()))
     monkeypatch.setattr(litellm, "callbacks", registered_callbacks)
 
-    response: Final = await global_spend_reset()
+    response: Final = await global_spend_reset(user_api_key_dict=_GLOBAL_SPEND_ADMIN)
 
     assert response["status"] == "success"
     assert [spend.memory.get(twin) for twin in twins] == [twin_after, twin_after]
@@ -9515,7 +9515,7 @@ async def test_global_spend_reset_drops_every_key_twin_reading_the_keys_in_bound
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", _reset_prisma(db))
     monkeypatch.setattr(litellm, "callbacks", [MagicMock(spec=PrometheusLogger)])
 
-    response: Final = await global_spend_reset()
+    response: Final = await global_spend_reset(user_api_key_dict=_GLOBAL_SPEND_ADMIN)
 
     assert response["status"] == "success"
     assert spend.memory == {}
@@ -9530,7 +9530,7 @@ async def test_global_spend_reset_still_succeeds_when_listing_the_committed_coun
     monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", _reset_prisma(db))
     monkeypatch.setattr(litellm, "callbacks", [MagicMock(spec=PrometheusLogger)])
 
-    response: Final = await global_spend_reset()
+    response: Final = await global_spend_reset(user_api_key_dict=_GLOBAL_SPEND_ADMIN)
 
     assert response["status"] == "success"
     db.litellm_teamtable.update_many.assert_awaited_once()
@@ -9731,3 +9731,49 @@ def test_ui_view_spend_logs_denies_any_unauthorized_repeated_team_before_spendin
         "team-unauthorized",
     ]
     observer.assert_not_called()
+
+
+# /global/spend/reset and /global/spend/refresh check the caller's role in the handler (fork #280).
+_GLOBAL_SPEND_ADMIN: Final = UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler_name", ["global_spend_reset", "global_spend_refresh"])
+@pytest.mark.parametrize(
+    "role", [LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, LitellmUserRoles.INTERNAL_USER, LitellmUserRoles.ORG_ADMIN, None]
+)
+async def test_only_a_proxy_admin_may_reset_or_refresh_global_spend(
+    monkeypatch: pytest.MonkeyPatch, handler_name: str, role: LitellmUserRoles | None
+) -> None:
+    """Route lists and a key's allowed_routes must not be all that stands between a non-admin and a proxy-wide
+    spend write, so each handler refuses any role but proxy_admin before touching the database (fork #280)."""
+    from fastapi import HTTPException
+
+    prisma: Final = MagicMock()
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", prisma)
+    handler: Final = getattr(spend_management_endpoints, handler_name)
+
+    with pytest.raises(HTTPException) as refused:
+        await handler(user_api_key_dict=UserAPIKeyAuth(user_role=role))
+
+    assert refused.value.status_code == 403
+    assert not prisma.mock_calls
+
+
+@pytest.mark.asyncio
+async def test_global_spend_logs_answers_an_unexpected_failure_without_its_text_or_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exception and traceback stay in the server log; the caller gets a constant 500 (fork #301)."""
+    raw: Final = 'relation "MonthlyGlobalSpend" does not exist (host=10.0.0.7)'
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", MagicMock())
+    monkeypatch.setattr(
+        "litellm.integrations.prometheus_helpers.prometheus_api.is_prometheus_connected",
+        MagicMock(side_effect=RuntimeError(raw)),
+    )
+
+    with pytest.raises(ProxyException) as raised:
+        await spend_management_endpoints.global_spend_logs(api_key=None, user_api_key_dict=_GLOBAL_SPEND_ADMIN)
+
+    assert (raised.value.code, raised.value.message) == ("500", "/global/spend/logs Error")
+    assert "Traceback" not in raised.value.message
