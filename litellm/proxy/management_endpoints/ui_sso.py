@@ -816,7 +816,7 @@ async def cli_sso_start(request: Request):
 
     verification_uri_complete: Final[str | None] = (
         (
-            get_custom_url(request_base_url=str(request.base_url), route="sso/key/generate")
+            get_custom_url(request_base_url=str(request.base_url), route="sso/key/generate", request=request)
             + "?"
             + urlencode(
                 {
@@ -3851,7 +3851,7 @@ class SSOAuthenticationHandler:
         """
         from litellm.proxy.utils import get_custom_url
 
-        redirect_url = get_custom_url(request_base_url=str(request.base_url))
+        redirect_url = get_custom_url(request_base_url=str(request.base_url), request=request)
         if redirect_url.endswith("/"):
             redirect_url += sso_callback_route
         else:
@@ -4299,7 +4299,7 @@ class SSOAuthenticationHandler:
             await warn_if_id_jag_assertion_uncaptured(sso_assertion)
 
         disabled_non_admin_personal_key_creation: Final = get_disabled_non_admin_personal_key_creation()
-        litellm_dashboard_ui = get_custom_url(request_base_url=str(request.base_url), route="ui/")
+        litellm_dashboard_ui = get_custom_url(request_base_url=str(request.base_url), route="ui/", request=request)
 
         if get_secret_bool("EXPERIMENTAL_UI_LOGIN"):
             _user_info: LiteLLM_UserTable | None = None

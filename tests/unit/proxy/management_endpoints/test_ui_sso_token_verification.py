@@ -212,3 +212,42 @@ async def test_an_sso_state_is_accepted_once_and_only_if_this_proxy_minted_it(mo
     await ui_sso._consume_sso_state("minted-state")
     with pytest.raises(ProxyException, match="not issued by this proxy or already used"):
         await ui_sso._consume_sso_state("minted-state")
+
+
+@pytest.mark.parametrize(
+    ("allowed_hosts", "proxy_base_url", "expected"),
+    [
+        pytest.param(None, None, "/ui/", id="untrusted-host-gets-a-relative-url"),
+        pytest.param("proxy.example.test", None, "https://proxy.example.test/ui/", id="allowlisted-host"),
+        pytest.param(None, "https://pinned.example.test", "https://pinned.example.test/ui/", id="proxy-base-url-wins"),
+    ],
+)
+def test_a_login_redirect_never_points_at_a_host_the_client_chose(
+    monkeypatch: pytest.MonkeyPatch, allowed_hosts: str | None, proxy_base_url: str | None, expected: str
+) -> None:
+    """The Host header is client-controlled: building a login/SSO redirect from it would send the post-login
+    redirect, and the IdP redirect_uri, to a host an attacker picked (fork #280, C4.7)."""
+    from starlette.requests import Request
+
+    from litellm.proxy.utils import get_custom_url
+
+    for name, value in (("ALLOWED_REDIRECT_HOSTS", allowed_hosts), ("PROXY_BASE_URL", proxy_base_url)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    host: Final = (allowed_hosts or "evil.example.test").encode()
+    request: Final = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/login",
+            "server": (host.decode(), 443),
+            "headers": [(b"host", host)],
+            "query_string": b"",
+            "client": ("203.0.113.9", 4000),
+        }
+    )
+
+    assert get_custom_url(str(request.base_url), route="ui/", request=request) == expected

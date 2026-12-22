@@ -133,7 +133,7 @@ try:
 except ImportError:
     raise ImportError("backoff is not installed. Please install it via 'pip install backoff'")
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import litellm
@@ -10584,11 +10584,49 @@ def join_paths(base_path: str, route: str) -> str:
     return final_path
 
 
-def get_custom_url(request_base_url: str, route: str | None = None) -> str:
-    # Use environment variable value, otherwise use URL from request
+def request_host_is_trusted_for_redirect(request: Request) -> bool:
+    """True when the request's Host header may build an absolute login/SSO redirect URL (fork #280, C4.7).
+
+    The Host header is client-controlled, and behind an in-cluster reverse proxy the direct peer is always private,
+    so a private peer is not enough. Trust comes only from configuration: the Host is in ALLOWED_REDIRECT_HOSTS, or the
+    request came through a trusted proxy (use_x_forwarded_for plus mcp_trusted_proxy_ranges). PROXY_BASE_URL skips this
+    check altogether."""
+    from urllib.parse import urlparse  # noqa: PLC0415  # only this rarely taken path needs it
+
+    allowed_hosts: Final = {
+        host.strip().lower() for host in os.getenv("ALLOWED_REDIRECT_HOSTS", "").split(",") if host.strip()
+    }
+    if allowed_hosts and (urlparse(str(request.base_url)).hostname or "").lower() in allowed_hosts:
+        return True
+    from litellm.proxy.auth.ip_address_utils import IPAddressUtils  # noqa: PLC0415  # auth imports proxy utils
+
+    return IPAddressUtils.is_request_from_trusted_proxy(request)
+
+
+def get_custom_url_relative(route: str | None = None) -> str:
+    """The origin-relative base for a login/SSO redirect whose Host cannot be trusted: the browser resolves it against
+    the origin it is already on, so no client-chosen host enters the URL."""
+    from litellm.proxy.middleware.per_request_root_path_middleware import (  # noqa: PLC0415  # lazy: middleware imports utils
+        get_request_root_path,
+    )
+
+    base_path: Final = get_request_root_path() or "/"
+    return join_paths(base_path, route) if route is not None else base_path
+
+
+def get_custom_url(request_base_url: str, route: str | None = None, request: Request | None = None) -> str:
+    """The proxy's public URL for a route: PROXY_BASE_URL, else the request's base URL. A login/SSO caller passes
+    ``request``; without PROXY_BASE_URL and with an untrusted Host it gets an origin-relative URL instead, so a request
+    sent with "Host: evil.example" cannot receive the post-login redirect or the IdP redirect_uri (fork #280, C4.7)."""
     server_base_url: Final = get_proxy_base_url()
     if server_base_url is not None:
         base_url = server_base_url
+    elif request is not None and not request_host_is_trusted_for_redirect(request):
+        verbose_proxy_logger.warning(
+            "get_custom_url: untrusted Host header on login/SSO redirect; using relative URL. "
+            "Set PROXY_BASE_URL or ALLOWED_REDIRECT_HOSTS to pin the public origin."
+        )
+        return get_custom_url_relative(route)
     else:
         base_url = request_base_url
 

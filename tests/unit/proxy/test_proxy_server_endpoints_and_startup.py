@@ -138,6 +138,8 @@ def test_cors_exposes_cache_key_header_to_browser_js():
 
 
 def test_login_v2_returns_redirect_url_and_sets_cookie(monkeypatch):
+    # The test client's host is trusted only when configured (fork #280, C4.7).
+    monkeypatch.setenv("ALLOWED_REDIRECT_HOSTS", "testserver")
     mock_login_result = {"user_id": "test-user"}
     mock_prisma_client = MagicMock()
     mock_authenticate_user = AsyncMock(return_value=mock_login_result)

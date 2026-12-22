@@ -20388,7 +20388,7 @@ async def fallback_login(request: Request):
     from litellm.proxy.discovery_endpoints.ui_discovery_endpoints import SSO_FALLBACK_COOKIE
 
     login_page: Final = RedirectResponse(
-        url=get_custom_url(str(request.base_url)).rstrip("/") + "/ui/login", status_code=303
+        url=get_custom_url(str(request.base_url), request=request).rstrip("/") + "/ui/login", status_code=303
     )
     login_page.set_cookie(
         key=SSO_FALLBACK_COOKIE,
@@ -20445,7 +20445,7 @@ async def login(request: Request):
     jwt_token: Final = encode_ui_session_jwt(returned_ui_token_object, cast(str, master_key))
 
     # Build redirect URL
-    litellm_dashboard_ui = get_custom_url(str(request.base_url))
+    litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
     litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
     litellm_dashboard_ui += "/ui?login=success"
 
@@ -20503,7 +20503,7 @@ async def login_resume(request: Request) -> RedirectResponse:
     from litellm.proxy.utils import get_custom_url
 
     dashboard: Final = RedirectResponse(
-        url=get_custom_url(str(request.base_url)).rstrip("/") + "/ui?login=success", status_code=303
+        url=get_custom_url(str(request.base_url), request=request).rstrip("/") + "/ui?login=success", status_code=303
     )
     dashboard.delete_cookie(key="litellm_cp_return_to")
     session_token: Final = request.cookies.get("token")
@@ -20551,7 +20551,7 @@ async def login_v2(request: Request):
 
         jwt_token: Final = encode_ui_session_jwt(returned_ui_token_object, cast(str, master_key))
 
-        litellm_dashboard_ui = get_custom_url(str(request.base_url))
+        litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
         litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
         from litellm.proxy.management_endpoints.ui_sso import read_return_to_cookie
 
@@ -20625,7 +20625,7 @@ async def login_v3(request: Request):
 
         jwt_token: Final = encode_ui_session_jwt(returned_ui_token_object, cast(str, master_key))
 
-        litellm_dashboard_ui = get_custom_url(str(request.base_url))
+        litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
         litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
         litellm_dashboard_ui += "/ui?login=success"
 
@@ -20781,7 +20781,7 @@ async def onboarding(invite_link: str, request: Request):
     if user_obj is None:
         raise HTTPException(status_code=401, detail={"error": "User does not exist in db."})
 
-    litellm_dashboard_ui = get_custom_url(str(request.base_url))
+    litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
     litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
     litellm_dashboard_ui += "/ui/onboarding"
     import jwt
@@ -21066,7 +21066,7 @@ async def claim_onboarding_link(data: InvitationClaim, request: Request):
             detail={"error": "Failed to create onboarding session. Please retry the invitation link."},
         ) from e
 
-    litellm_dashboard_ui = get_custom_url(str(request.base_url))
+    litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
     litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
     litellm_dashboard_ui += "/ui?login=success"
     return {

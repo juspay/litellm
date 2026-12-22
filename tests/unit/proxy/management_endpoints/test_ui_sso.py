@@ -2895,7 +2895,7 @@ class TestSSOHandlerIntegration:
         assert SSOAuthenticationHandler.should_use_sso_handler(None, None, None) is False
 
     @patch.dict(os.environ, {}, clear=False)
-    def test_get_redirect_url_for_sso(self):
+    def test_get_redirect_url_for_sso(self, monkeypatch):
         """Test the redirect URL generation for SSO"""
         from litellm.proxy.management_endpoints.ui_sso import SSOAuthenticationHandler
 
@@ -2903,6 +2903,9 @@ class TestSSOHandlerIntegration:
         # isolated from local settings.
         os.environ.pop("PROXY_BASE_URL", None)
         os.environ.pop("SERVER_ROOT_PATH", None)
+
+        # The request's own host is trusted only when configured (fork #280, C4.7).
+        monkeypatch.setenv("ALLOWED_REDIRECT_HOSTS", "test.litellm.ai")
 
         # Mock request object
         mock_request = MagicMock()
