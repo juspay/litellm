@@ -114,6 +114,7 @@ from litellm.proxy.common_utils.html_forms.jwt_display_template import (
     jwt_display_template,
 )
 from litellm.proxy.common_utils.html_forms.native_client_consent import team_select_field
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt
 from litellm.proxy.common_utils.state_cache import StateCache
 from litellm.proxy.common_utils.user_api_key_cache import AUTH_OBJECTS_TARGET, UserApiKeyCache
 from litellm.proxy.db.exception_handler import PrismaDBExceptionHandler
@@ -190,6 +191,35 @@ router: Final = APIRouter()
 # Metadata fields (token_type, expires_in, scope) are intentionally kept so
 # response convertors see the same fields in the PKCE path as in the non-PKCE path.
 _OAUTH_TOKEN_FIELDS: Final = frozenset({"access_token", "id_token", "refresh_token"})
+# Claims the /sso/debug pages may render (fork #280, C7.2). The debug callback must never echo the whole identity
+# assertion (group lists aside, internal ids and custom PII) to the browser that completed the flow; the role and team
+# mapping inputs stay, since showing why a login mapped where it did is the page's purpose.
+_SSO_DEBUG_CLAIM_ALLOWLIST: Final = frozenset(
+    {
+        "sub",
+        "email",
+        "email_verified",
+        "name",
+        "given_name",
+        "family_name",
+        "preferred_username",
+        "picture",
+        "locale",
+        "iss",
+        "aud",
+        "exp",
+        "iat",
+        "nbf",
+        "jti",
+        "at_hash",
+        "nonce",
+        "team_id",
+        "team_alias",
+        "teams",
+        "groups",
+        "roles",
+    }
+)
 _CLI_SSO_FLOW_CACHE_KEY_PREFIX: Final = f"{CLI_SSO_SESSION_CACHE_KEY_PREFIX}:flow"
 _CLI_SSO_START_RATE_LIMIT_CACHE_KEY_PREFIX: Final = f"{_CLI_SSO_FLOW_CACHE_KEY_PREFIX}:start_rate_limit"
 _CLI_SSO_START_RATE_LIMIT_WINDOW_SECONDS: Final = 60
@@ -5342,11 +5372,26 @@ class GoogleSSOHandler:
         return result or {}, assertion_from_sso_login(google_tokens.id_token, google_tokens.refresh_token)
 
 
-def _raise_if_sso_debug_disabled() -> None:
-    """The debug routes run the browser-redirect SSO flow, so they cannot carry a
-    bearer credential; an explicit opt-in flag is the only way to gate them."""
-    if get_secret_bool("ENABLE_SSO_DEBUG") is not True:
+def _require_sso_debug_access(request: Request) -> None:
+    """Gate /sso/debug/* as the fork does (#280, C7.2): an operator opt-in (general_settings.enable_sso_debug, else
+    ENABLE_SSO_DEBUG) and a proxy-admin UI session. The pages render IdP responses, so they must not be reachable in
+    production, and a browser that never logged in as an admin is turned away rather than started on an SSO flow."""
+    from litellm.proxy.proxy_server import general_settings, master_key  # noqa: PLC0415  # startup owns them
+
+    debug_enabled: Final = general_settings.get("enable_sso_debug", get_secret_bool("ENABLE_SSO_DEBUG") is True)
+    if debug_enabled is not True:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+    session_cookie: Final = request.cookies.get("token")
+    if not session_cookie or not master_key:
+        raise HTTPException(status_code=401, detail={"error": "Admin session required for SSO debug endpoints."})
+    try:
+        session_claims: Final = decode_ui_session_jwt(session_cookie, master_key)
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=401, detail={"error": "Admin session required for SSO debug endpoints."}
+        ) from None
+    if session_claims.get("user_role") != LitellmUserRoles.PROXY_ADMIN.value:
+        raise HTTPException(status_code=403, detail={"error": "Only proxy admins can use SSO debug endpoints."})
 
 
 @router.get("/sso/debug/login", tags=["experimental"], include_in_schema=False)
@@ -5356,7 +5401,7 @@ async def debug_sso_login(request: Request):
     PROXY_BASE_URL should be the your deployed proxy endpoint, e.g. PROXY_BASE_URL="https://litellm-production-7002.up.railway.app/"
     Example:
     """
-    _raise_if_sso_debug_disabled()
+    _require_sso_debug_access(request)
 
     from litellm.proxy.proxy_server import premium_user
 
@@ -5403,7 +5448,7 @@ async def debug_sso_callback(request: Request):
     """
     Returns the OpenID object returned by the SSO provider
     """
-    _raise_if_sso_debug_disabled()
+    _require_sso_debug_access(request)
 
     import json
 
@@ -5475,8 +5520,16 @@ async def debug_sso_callback(request: Request):
 
     # Defense-in-depth: ensure no bearer tokens leak into the rendered HTML even if
     # a non-conforming IdP places them in its userinfo response.
-    safe_raw_claims: Final = {k: v for k, v in (received_response or {}).items() if k not in _OAUTH_TOKEN_FIELDS}
-    safe_access_token_claims = {k: v for k, v in (access_token_payload or {}).items() if k not in _OAUTH_TOKEN_FIELDS}
+    safe_raw_claims: Final = {
+        k: v
+        for k, v in (received_response or {}).items()
+        if k in _SSO_DEBUG_CLAIM_ALLOWLIST and k not in _OAUTH_TOKEN_FIELDS
+    }
+    safe_access_token_claims = {
+        k: v
+        for k, v in (access_token_payload or {}).items()
+        if k in _SSO_DEBUG_CLAIM_ALLOWLIST and k not in _OAUTH_TOKEN_FIELDS
+    }
 
     await warn_if_id_jag_capture_gap()
     sso_payload: Final = {

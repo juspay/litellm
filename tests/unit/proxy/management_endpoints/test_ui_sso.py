@@ -57,6 +57,13 @@ from tests.unit.proxy.auth._user_table import UserTable, prisma_over, user_row, 
 from tests.unit.proxy.rust_auth_stores import FakeUserStore, RustAuthStores
 
 
+@pytest.fixture
+def _sso_debug_gate_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests of what the /sso/debug pages render; the opt-in and admin-session gate is tested on its own."""
+    monkeypatch.setattr("litellm.proxy.management_endpoints.ui_sso._require_sso_debug_access", lambda request: None)
+
+
+
 @pytest.fixture(autouse=True)
 def _sso_tokens_pass_signature_verification(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests cover what is read from an SSO token once it is trusted. Verification against the provider's JWKS
@@ -8844,6 +8851,7 @@ async def test_sso_debug_routes_return_404_unless_explicitly_enabled(enable_sso_
     assert callback_exc.value.status_code == 404
 
 
+@pytest.mark.usefixtures("_sso_debug_gate_open")
 @pytest.mark.asyncio
 async def test_debug_sso_callback_renders_full_jwt_claims():
     """
@@ -8948,6 +8956,7 @@ async def test_debug_sso_callback_renders_full_jwt_claims():
     assert payload["access_token_claims"]["groups"] == ["litellm-users"]
 
 
+@pytest.mark.usefixtures("_sso_debug_gate_open")
 @pytest.mark.asyncio
 async def test_debug_sso_callback_handles_missing_raw_response():
     """
@@ -9064,6 +9073,7 @@ async def _render_debug_page(provider_env, id_jag_registered, force_inert=False)
     return response.body.decode()
 
 
+@pytest.mark.usefixtures("_sso_debug_gate_open")
 @pytest.mark.asyncio
 async def test_debug_page_logs_no_capture_gap_for_a_google_login(caplog):
     """Google reads the id_token off its token response like generic OIDC does, so the debug page
@@ -9077,6 +9087,7 @@ async def test_debug_page_logs_no_capture_gap_for_a_google_login(caplog):
     assert "GENERIC_CLIENT_ID" not in body
 
 
+@pytest.mark.usefixtures("_sso_debug_gate_open")
 @pytest.mark.asyncio
 async def test_debug_page_is_byte_identical_when_the_provider_captures():
     """A deployment with no gap must get the page it got before this change, to the byte. The
@@ -9092,6 +9103,7 @@ async def test_debug_page_is_byte_identical_when_the_provider_captures():
     assert "id_jag" not in with_feature
 
 
+@pytest.mark.usefixtures("_sso_debug_gate_open")
 @pytest.mark.asyncio
 async def test_debug_page_is_byte_identical_when_no_id_jag_server_is_registered():
     """Most deployments run Google SSO and no id_jag server at all; their debug page must not
@@ -10699,8 +10711,9 @@ class TestSessionTokenCookie:
     """Regression tests for the ``token`` session cookie set by every sign-in path
     (username/password login, SSO callback, the CLI /v2, /v3 login exchange helpers).
     It was previously set with no Secure/HttpOnly/SameSite attributes at all -- always
-    sent over plain HTTP and readable by any script on the page. HttpOnly must stay off
-    deliberately: the dashboard reads this cookie via document.cookie."""
+    sent over plain HTTP and readable by any script on the page. HttpOnly follows the fork (#280):
+    on for a JSON login, whose token the dashboard stores itself, and off for the SSO redirect, which
+    delivers the token only through this cookie, read via document.cookie."""
 
     @staticmethod
     def _cookie(resp) -> str:
@@ -10718,7 +10731,8 @@ class TestSessionTokenCookie:
         assert "token=jwt-token-value" in cookie
         assert "Secure" in cookie
         assert "SameSite=lax" in cookie
-        assert "HttpOnly" not in cookie
+        # Not a redirect, so the token reached the browser another way and the server copy is HttpOnly (fork #280).
+        assert "HttpOnly" in cookie
 
     def test_not_secure_over_direct_http(self, monkeypatch):
         from fastapi import Response

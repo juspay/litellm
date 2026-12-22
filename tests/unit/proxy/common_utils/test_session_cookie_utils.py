@@ -125,3 +125,65 @@ async def test_mcp_still_recognises_a_session_the_proxy_issued(monkeypatch: pyte
     assert await _bearer_is_litellm_credential(ui_session)
     assert await _bearer_is_litellm_credential(byok)
     assert not await _bearer_is_litellm_credential(foreign)
+
+
+def _debug_request(cookies: dict[str, str]) -> Request:
+    header: Final = "; ".join(f"{name}={value}" for name, value in cookies.items()).encode()
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/sso/debug/login",
+            "server": ("proxy.example.test", 443),
+            "headers": [(b"host", b"proxy.example.test"), *([(b"cookie", header)] if header else [])],
+            "query_string": b"",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "cookies", "status"),
+    [
+        pytest.param(False, {"token": "ADMIN"}, 404, id="not-opted-in"),
+        pytest.param(True, {}, 401, id="no-session"),
+        pytest.param(True, {"token": "FORGED"}, 401, id="session-signed-with-the-master-key"),
+        pytest.param(True, {"token": "USER"}, 403, id="not-a-proxy-admin"),
+        pytest.param(True, {"token": "ADMIN"}, None, id="proxy-admin"),
+    ],
+)
+def test_sso_debug_pages_need_an_opt_in_and_a_proxy_admin_session(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, cookies: dict[str, str], status: int | None
+) -> None:
+    """The debug pages render IdP responses, so production keeps them off unless an operator opts in, and then only
+    a proxy admin's browser may use them (fork #280, C7.2)."""
+    from fastapi import HTTPException
+
+    from litellm.proxy import proxy_server
+    from litellm.proxy.management_endpoints.ui_sso import _require_sso_debug_access
+
+    monkeypatch.setattr(proxy_server, "master_key", _MASTER_KEY)
+    monkeypatch.setattr(proxy_server, "general_settings", {"enable_sso_debug": enabled})
+    tokens: Final = {
+        "ADMIN": sessions.encode_ui_session_jwt({"user_role": "proxy_admin"}, _MASTER_KEY),
+        "USER": sessions.encode_ui_session_jwt({"user_role": "internal_user"}, _MASTER_KEY),
+        "FORGED": jwt.encode(
+            {"user_role": "proxy_admin", "exp": int(time.time()) + 60}, _MASTER_KEY, algorithm="HS256"
+        ),
+    }
+    request: Final = _debug_request({name: tokens[value] for name, value in cookies.items()})
+
+    if status is None:
+        _require_sso_debug_access(request)
+        return
+    with pytest.raises(HTTPException) as refused:
+        _require_sso_debug_access(request)
+    assert refused.value.status_code == status
+
+
+def test_the_sso_debug_page_renders_only_allowlisted_claims() -> None:
+    from litellm.proxy.management_endpoints.ui_sso import _SSO_DEBUG_CLAIM_ALLOWLIST, _OAUTH_TOKEN_FIELDS
+
+    assert {"sub", "email", "groups", "roles", "team_id"} <= _SSO_DEBUG_CLAIM_ALLOWLIST
+    assert not (_SSO_DEBUG_CLAIM_ALLOWLIST & _OAUTH_TOKEN_FIELDS)
+    assert "employee_ssn" not in _SSO_DEBUG_CLAIM_ALLOWLIST
