@@ -50,3 +50,16 @@ async def test_get_favicon_remote_url_is_not_server_fetched(monkeypatch):
 
     assert response.status_code == 307
     assert response.headers["location"] == "https://invalid.com/favicon.ico"
+
+
+@pytest.mark.asyncio
+async def test_a_custom_local_favicon_is_served_as_an_attachment(monkeypatch, tmp_path):
+    favicon = tmp_path / "favicon.ico"
+    favicon.write_bytes(b"\x00\x00\x01\x00" + b"\x00" * 32)
+    monkeypatch.setenv("LITELLM_FAVICON_URL", str(favicon))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+        response = await ac.get("/get_favicon")
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == "attachment"

@@ -2234,6 +2234,39 @@ async def update_ui_settings(
     }
 
 
+_LOGO_EXTENSIONS: Final = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/x-icon": ".ico",
+}
+
+
+def _reencoded_logo(uploaded: bytes, media_type: str) -> tuple[bytes, str]:
+    """The logo to store and its extension. Re-encoded to PNG through Pillow, so only decoded pixels are kept and a
+    polyglot (an image header followed by anything) is stripped (fork #280, C10.6). Pillow is not a runtime dependency
+    of every image; without it the bytes the magic-byte check accepted are stored, and /get_image serves custom logos
+    as attachments either way."""
+    import io
+
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        verbose_proxy_logger.warning("Pillow is not installed; storing the uploaded logo without re-encoding it")
+        return uploaded, _LOGO_EXTENSIONS[media_type]
+    reencoded: Final = io.BytesIO()
+    try:
+        with Image.open(io.BytesIO(uploaded)) as image:
+            image.load()
+            image.save(reencoded, format="PNG")
+    except (UnidentifiedImageError, OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=400, detail="Invalid image file: it could not be decoded as an image."
+        ) from error
+    return reencoded.getvalue(), ".png"
+
+
 @router.post(
     "/upload/logo",
     tags=["UI Theme Settings"],
@@ -2245,10 +2278,11 @@ async def upload_logo(
 ):
     """
     Upload a custom logo for the admin UI.
-    Accepts image files (PNG, JPG, JPEG, SVG) and stores them for use in the UI.
+    Accepts PNG, JPG, GIF, WEBP and ICO images, judged by their bytes, and stores them for use in the UI.
     """
     import os
-    from pathlib import Path
+
+    from litellm.proxy.common_utils.static_asset_utils import detect_local_image_media_type
 
     if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
         raise HTTPException(
@@ -2256,26 +2290,24 @@ async def upload_logo(
             detail="Only proxy admins can upload a UI logo.",
         )
 
-    # Validate file type
-    allowed_extensions: Final = {".png", ".jpg", ".jpeg", ".svg"}
-    file_extension: Final = Path(file.filename or "").suffix.lower()
-
-    if file_extension not in allowed_extensions:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid file type. Allowed types: {', '.join(allowed_extensions)}",
-        )
-
     # Read bounded to one byte past the limit, so an oversized upload is never
     # fully buffered in memory before being rejected.
     max_logo_size_bytes: Final = 5 * 1024 * 1024
-    file_content: Final = await file.read(max_logo_size_bytes + 1)
-    if len(file_content) > max_logo_size_bytes:
+    uploaded: Final = await file.read(max_logo_size_bytes + 1)
+    if len(uploaded) > max_logo_size_bytes:
         raise HTTPException(status_code=400, detail="File size too large. Maximum size is 5MB.")
 
-    # Create uploads directory if it doesn't exist
-    current_dir: Final = os.path.dirname(os.path.abspath(__file__))
-    upload_dir: Final = os.path.join(current_dir, "..", "uploads")
+    # Judged by magic bytes, not the client's filename (fork #280, C10.6): the served image must never be HTML-ish
+    # (SVG) or a renamed non-image, and this is exactly the set /get_image serves back.
+    media_type: Final = detect_local_image_media_type(uploaded)
+    if media_type is None:
+        raise HTTPException(status_code=400, detail="Invalid file type. Upload a PNG, JPG, GIF, WEBP, or ICO image.")
+    stored: Final = _reencoded_logo(uploaded, media_type)
+    file_content: Final = stored[0]
+    file_extension: Final = stored[1]
+
+    # Written outside the importable proxy package (fork #280): a directory inside litellm/proxy sits on sys.path.
+    upload_dir: Final = os.path.expanduser(os.getenv("LITELLM_UPLOADS_DIR", "~/.litellm_uploads"))
     os.makedirs(upload_dir, exist_ok=True)
 
     # Generate unique filename

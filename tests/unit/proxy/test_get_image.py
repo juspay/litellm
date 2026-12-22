@@ -47,3 +47,34 @@ async def test_get_image_remote_logo_does_not_use_stale_cache(monkeypatch, tmp_p
     assert response.status_code == 307
     assert response.headers["location"] == "http://example.com/logo.jpg"
     mock_get.assert_not_called()
+
+
+async def _get(path: str) -> httpx.Response:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+        return await ac.get(path)
+
+
+@pytest.mark.asyncio
+async def test_a_custom_local_logo_is_served_as_an_attachment(monkeypatch, tmp_path):
+    """Admin-uploaded bytes are served unauthenticated from the proxy origin; as an attachment a polyglot is never
+    rendered as a document on direct navigation (fork #280, C10.6)."""
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    monkeypatch.setenv("UI_LOGO_PATH", str(logo))
+
+    response = await _get("/get_image")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["content-disposition"] == "attachment"
+
+
+@pytest.mark.asyncio
+async def test_a_remote_logo_redirect_carries_no_embedded_credentials(monkeypatch):
+    monkeypatch.setenv("UI_LOGO_PATH", "https://user:secret@cdn.example.com/logo.png")
+
+    response = await _get("/get_image")
+
+    assert response.status_code == 307
+    assert "secret" not in response.headers["location"]
+    assert response.headers["location"].endswith("cdn.example.com/logo.png")

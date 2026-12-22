@@ -21088,7 +21088,9 @@ def _serve_custom_ui_logo(candidate: str) -> Response | None:
     # Remote logo URLs are loaded by the browser. The proxy should not fetch
     # arbitrary admin-configured URLs server-side.
     if candidate.startswith(("http://", "https://")):
-        return RedirectResponse(url=candidate)
+        # Scrubbed of embedded credentials, so a URL that picked up user:pass or credential query params does not
+        # leak them in the Location header (fork #280).
+        return RedirectResponse(url=sanitize_url_credentials(candidate))
 
     safe_logo: Final = resolve_validated_local_image_path(candidate)
     if safe_logo is None:
@@ -21099,7 +21101,9 @@ def _serve_custom_ui_logo(candidate: str) -> Response | None:
         return None
 
     safe_logo_path, media_type = safe_logo
-    return FileResponse(safe_logo_path, media_type=media_type)
+    # Admin-uploaded bytes are served unauthenticated from the proxy origin; as an attachment, a polyglot is not
+    # rendered as a document on direct navigation, while the dashboard's <img> is unaffected (fork #280, C10.6).
+    return FileResponse(safe_logo_path, media_type=media_type, headers={"Content-Disposition": "attachment"})
 
 
 @app.get("/get_image", include_in_schema=False)
@@ -21200,7 +21204,10 @@ async def get_favicon():
         safe_favicon: Final = resolve_validated_local_image_path(favicon_url)
         if safe_favicon is not None:
             safe_favicon_path, media_type = safe_favicon
-            return FileResponse(safe_favicon_path, media_type=media_type)
+            # An operator-chosen file served unauthenticated: as an attachment, like a custom logo (fork #280).
+            return FileResponse(
+                safe_favicon_path, media_type=media_type, headers={"Content-Disposition": "attachment"}
+            )
         verbose_proxy_logger.warning(
             "LITELLM_FAVICON_URL %r is not a supported image file or does not exist, falling back to default favicon",
             favicon_url,

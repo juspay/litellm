@@ -3935,19 +3935,93 @@ def test_upload_logo_allows_proxy_admin(monkeypatch, tmp_path):
             user_role=LitellmUserRoles.PROXY_ADMIN,
         )
 
+    monkeypatch.setenv("LITELLM_UPLOADS_DIR", str(tmp_path))
     app.dependency_overrides[user_api_key_auth] = _admin_auth
     try:
-        resp = client.post(
-            "/upload/logo",
-            files={"file": ("logo.png", b"\x89PNG\r\n\x1a\n" + b"x" * 32, "image/png")},
-        )
+        resp = client.post("/upload/logo", files={"file": ("logo.png", _png_bytes(), "image/png")})
         assert resp.status_code == 200, resp.text
         assert resp.json()["status"] == "success"
+        assert os.path.dirname(resp.json()["file_path"]) == str(tmp_path)
     finally:
         app.dependency_overrides.pop(user_api_key_auth, None)
-        uploaded_path = resp.json().get("file_path")
-        if uploaded_path and os.path.exists(uploaded_path):
-            os.remove(uploaded_path)
+
+
+def _png_bytes() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), (200, 30, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def _logo_admin(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[None]:
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+
+    async def _admin_auth() -> UserAPIKeyAuth:
+        return UserAPIKeyAuth(user_id="admin-1", api_key="hashed-admin-key", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+    monkeypatch.setenv("LITELLM_UPLOADS_DIR", str(tmp_path))
+    app.dependency_overrides[user_api_key_auth] = _admin_auth
+    yield
+    app.dependency_overrides.pop(user_api_key_auth, None)
+
+
+@pytest.mark.usefixtures("_logo_admin")
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        pytest.param("logo.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', id="svg"),
+        pytest.param("logo.png", b"<html><script>alert(1)</script></html>", id="html-named-png"),
+        pytest.param("logo.png", b"\x89PNG\r\n\x1a\n" + b"not-an-image" * 4, id="png-header-only"),
+    ],
+)
+def test_upload_logo_refuses_anything_that_is_not_a_decodable_raster_image(filename: str, content: bytes) -> None:
+    """Judged by bytes and decoded, not by the filename (fork #280, C10.6)."""
+    resp = client.post("/upload/logo", files={"file": (filename, content, "image/png")})
+
+    assert resp.status_code == 400, resp.text
+
+
+@pytest.mark.usefixtures("_logo_admin")
+def test_upload_logo_stores_only_the_decoded_pixels_of_a_polyglot(tmp_path) -> None:
+    """A valid image with a script appended passes the magic-byte check; the Pillow re-encode drops the tail."""
+    polyglot = _png_bytes() + b"<script>alert(document.cookie)</script>"
+
+    resp = client.post("/upload/logo", files={"file": ("logo.png", polyglot, "image/png")})
+
+    assert resp.status_code == 200, resp.text
+    with open(resp.json()["file_path"], "rb") as stored:
+        stored_bytes = stored.read()
+    assert stored_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert b"<script>" not in stored_bytes
+    assert resp.json()["filename"].endswith(".png")
+
+
+@pytest.mark.usefixtures("_logo_admin")
+def test_upload_logo_without_pillow_stores_the_validated_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pillow is not a runtime dependency of every image; the magic-byte check still applies without it."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_pillow(name: str, *args: object, **kwargs: object) -> object:
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_pillow)
+    gif = b"GIF89a" + b"\x01\x00\x01\x00" + b"\x00" * 16
+
+    resp = client.post("/upload/logo", files={"file": ("logo.gif", gif, "image/gif")})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["filename"].endswith(".gif")
+    with open(resp.json()["file_path"], "rb") as stored:
+        assert stored.read() == gif
 
 
 class TestPtuCostAttributionUISetting:
