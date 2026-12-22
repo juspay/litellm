@@ -12164,9 +12164,12 @@ def _browser_session_cookie(
         if session_key is None
         else session_key
     )
+    from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
+
+    # Signed as the proxy signs a dashboard session: with the UI-session key derived from the master key (fork #280).
     return jwt.encode(
         {"user_id": user_id, "key": key, "login_method": "sso", "exp": 946684800 if expired_cookie else 9999999999},
-        signing_key,
+        ui_session_signing_key(signing_key),
         algorithm="HS256",
     )
 
