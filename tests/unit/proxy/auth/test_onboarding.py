@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 import litellm
 from litellm.proxy._types import InvitationClaim, ProxyException
+from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
 
 _POLICY_NO_BREACH_CHECK = {"password_policy_check_breached_passwords": False}
 
@@ -85,7 +86,7 @@ def _make_onboarding_token(
             "user_id": user_id,
             "exp": litellm.utils.get_utc_datetime() + timedelta(minutes=15),
         },
-        master_key,
+        ui_session_signing_key(master_key),  # the proxy signs onboarding tokens with the UI-session key (fork #280)
         algorithm="HS256",
     )
 
@@ -205,9 +206,9 @@ async def test_get_token_returns_onboarding_token_without_minting_ui_key():
     assert "token" in result
     assert "login_url" in result
 
-    outer_claims = jwt.decode(result["token"], "sk-test-master-key", algorithms=["HS256"])
+    outer_claims = jwt.decode(result["token"], ui_session_signing_key("sk-test-master-key"), algorithms=["HS256"])
     onboarding_token = outer_claims["key"]
-    onboarding_claims = jwt.decode(onboarding_token, "sk-test-master-key", algorithms=["HS256"])
+    onboarding_claims = jwt.decode(onboarding_token, ui_session_signing_key("sk-test-master-key"), algorithms=["HS256"])
     assert onboarding_claims["token_type"] == "litellm_onboarding"
     assert onboarding_claims["invitation_link"] == "invite-abc"
     assert onboarding_claims["user_id"] == "user-123"
@@ -473,7 +474,7 @@ async def test_claim_token_sets_accepted_at_after_password_written():
     link_update_data = prisma.db.litellm_invitationlink.update.call_args.kwargs["data"]
     assert "is_accepted" not in link_update_data
     assert link_update_data["accepted_at"] is not None
-    outer_claims = jwt.decode(result["token"], "sk-test-master-key", algorithms=["HS256"])
+    outer_claims = jwt.decode(result["token"], ui_session_signing_key("sk-test-master-key"), algorithms=["HS256"])
     assert outer_claims["key"] == "sk-generated-key"
 
 

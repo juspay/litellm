@@ -1985,6 +1985,8 @@ async def test_rotate_guardrail_params_master_key_reencrypts_under_the_new_key(m
     )
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    # A master-key-only deployment, which must opt in to deriving the at-rest key from the master key (fork #280).
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master")
     stored = encrypt_guardrail_litellm_params({"guardrail": "bedrock", "mode": "pre_call", "api_key": "vendor-key"})
     prisma_client = MagicMock()
@@ -2037,6 +2039,8 @@ async def test_rotate_guardrail_params_retries_a_row_edited_during_rotation(monk
     )
 
     monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    # A master-key-only deployment, which must opt in to deriving the at-rest key from the master key (fork #280).
+    monkeypatch.setenv("LITELLM_ALLOW_SALT_KEY_FALLBACK", "1")
     monkeypatch.setattr("litellm.proxy.proxy_server.master_key", "sk-old-master")
     snapshot = _Row(
         guardrail_id="g-1", updated_at="t1", litellm_params=encrypt_guardrail_litellm_params({"api_key": "old-key"})

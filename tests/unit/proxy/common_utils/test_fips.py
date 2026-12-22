@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from jwt.algorithms import HMACAlgorithm
 
 from litellm.proxy.auth.login_utils import encode_ui_session_jwt
+from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
 from litellm.proxy.common_utils.fips import (
     FipsModeError,
     cryptography_enforces_fips,
@@ -593,12 +594,14 @@ def test_fips_mode_refuses_a_ui_session_cookie_signed_with_a_master_key_under_11
 
 def test_fips_mode_signs_the_ui_session_cookie_with_hmac_digest(fips_mode: None, hmac_digest: MagicMock) -> None:
     token: Final = encode_ui_session_jwt(_UI_TOKEN, _HMAC_KEY)
+    # Sessions are signed with the UI-session key derived from the master key (fork #280).
+    signing_key: Final = ui_session_signing_key(_HMAC_KEY)
 
-    assert jwt.PyJWT().decode(token, _HMAC_KEY, algorithms=["HS256"])["user_id"] == "u"
-    assert [call.args[0] for call in hmac_digest.call_args_list] == [_HMAC_KEY.encode()]
+    assert jwt.PyJWT().decode(token, signing_key, algorithms=["HS256"])["user_id"] == "u"
+    assert [call.args[0] for call in hmac_digest.call_args_list] == [signing_key]
 
 
 def test_standard_mode_signs_the_ui_session_cookie_with_a_short_master_key() -> None:
     token: Final = encode_ui_session_jwt(_UI_TOKEN, _SHORT_HMAC_KEY)
 
-    assert jwt.decode(token, _SHORT_HMAC_KEY, algorithms=["HS256"])["user_id"] == "u"
+    assert jwt.decode(token, ui_session_signing_key(_SHORT_HMAC_KEY), algorithms=["HS256"])["user_id"] == "u"

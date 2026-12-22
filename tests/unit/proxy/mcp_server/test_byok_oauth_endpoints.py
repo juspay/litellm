@@ -66,6 +66,7 @@ def test_verify_pkce_tampered_challenge():
 from fastapi import FastAPI
 
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.common_utils.session_cookie_utils import byok_session_signing_key, ui_session_signing_key
 from litellm.proxy.mcp_server.byok_oauth_endpoints import (
     _byok_session_auth,
 )
@@ -436,7 +437,7 @@ async def test_token_endpoint_success():
     # Verify JWT payload
     import jwt as pyjwt
 
-    payload = pyjwt.decode(data["access_token"], test_master_key, algorithms=["HS256"])
+    payload = pyjwt.decode(data["access_token"], byok_session_signing_key(test_master_key), algorithms=["HS256"])
     assert payload["user_id"] == "user-42"
     assert payload["server_id"] == "server-1"
     assert payload["type"] == "byok_session"
@@ -918,7 +919,7 @@ def test_authorize_post_accepts_ui_session_cookie(unauthenticated_client):
                 "login_method": "sso",
                 "exp": int(time.time()) + 3600,
             },
-            "test-master-key",
+            ui_session_signing_key("test-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(unauthenticated_client, cookie_jwt)
@@ -953,7 +954,7 @@ def test_authorize_post_rejects_cookie_with_revoked_session_key(unauthenticated_
                 "login_method": "sso",
                 "exp": int(time.time()) + 3600,
             },
-            "test-master-key",
+            ui_session_signing_key("test-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(unauthenticated_client, cookie_jwt)
@@ -979,7 +980,7 @@ def test_authorize_post_accepts_cookie_with_live_session_key(unauthenticated_cli
                 "login_method": "sso",
                 "exp": int(time.time()) + 3600,
             },
-            "test-master-key",
+            ui_session_signing_key("test-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(unauthenticated_client, cookie_jwt)
@@ -1017,7 +1018,7 @@ def test_authorize_post_rejects_replayed_byok_session_token(unauthenticated_clie
                 "server_id": "sid",
                 "type": "byok_session",
             },
-            "real-master-key",
+            byok_session_signing_key("real-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(
@@ -1090,7 +1091,7 @@ def test_authorize_post_rejects_cookie_missing_login_method(unauthenticated_clie
     with patch("litellm.proxy.proxy_server.master_key", "real-master-key"):
         malformed = _jwt.encode(
             {"user_id": "some-user"},
-            "real-master-key",
+            ui_session_signing_key("real-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(
@@ -1274,7 +1275,7 @@ def test_authorize_post_rejects_cookie_without_exp(unauthenticated_client):
     with patch("litellm.proxy.proxy_server.master_key", "real-master-key"):
         no_exp = _jwt.encode(
             {"user_id": "u", "login_method": "sso"},
-            "real-master-key",
+            ui_session_signing_key("real-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(unauthenticated_client, no_exp, api_key="k")
@@ -1292,7 +1293,7 @@ def test_authorize_post_rejects_expired_cookie(unauthenticated_client):
                 "login_method": "sso",
                 "exp": int(time.time()) - 60,  # 1 minute ago
             },
-            "real-master-key",
+            ui_session_signing_key("real-master-key"),
             algorithm="HS256",
         )
         resp = _authorize_post_with_cookie(unauthenticated_client, expired, api_key="k")
@@ -1989,7 +1990,9 @@ async def test_authenticated_browser_identity_checks_embedded_session(
     key: Final = encrypt_bearer_token(session.model_dump_json(exclude_none=True), LITELLM_SESSION_TOKEN_PREFIX)
     cookie: Final = jwt.encode(
         {"user_id": "alice", "key": None if case == "missing_key" else key, "login_method": "sso", "exp": 9999999999},
-        "different-key-at-least-32-bytes-long" if case == "tampered" else "local-test-cookie-signing-key-32-bytes",
+        ui_session_signing_key(
+            "different-key-at-least-32-bytes-long" if case == "tampered" else "local-test-cookie-signing-key-32-bytes"
+        ),
         algorithm="HS256",
     )
     request: Final = Request({"type": "http", "headers": [(b"cookie", ("token=" + cookie).encode())]})

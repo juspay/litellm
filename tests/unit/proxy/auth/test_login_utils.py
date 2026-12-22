@@ -609,7 +609,10 @@ class TestEncodeUiSessionJwt:
     def _decode(self, token: str) -> dict:
         import jwt
 
-        return jwt.decode(token, "sk-master-for-tests", algorithms=["HS256"])
+        from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
+
+        # Signed with the UI-session key derived from the master key (fork #280).
+        return jwt.decode(token, ui_session_signing_key("sk-master-for-tests"), algorithms=["HS256"])
 
     def test_encoded_cookie_carries_bounded_exp(self):
         import time
