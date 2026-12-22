@@ -195,3 +195,19 @@ def credentials_prisma(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     prisma: Final = SimpleNamespace(db=database, writer_db=database)
     monkeypatch.setattr(proxy_server, "prisma_client", prisma)
     return prisma
+
+
+@pytest.fixture(autouse=True)
+def _stdio_commands_spawn_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests build stdio configs for whatever command they name; whether this host has that binary, and whether
+    it sits somewhere safe, is test_stdio_gate's concern. The allowlist still applies; the command is not pinned."""
+    from fastapi import HTTPException
+
+    from litellm.proxy.mcp_server.stdio_gate import allowed_mcp_stdio_command
+
+    def spawn_as_written(command: str) -> str:
+        if allowed_mcp_stdio_command(command) is None:
+            raise HTTPException(status_code=403, detail=f"MCP stdio command '{command}' is not in the allowlist.")
+        return command
+
+    monkeypatch.setattr("litellm.proxy.mcp_server.upstream.pin_mcp_stdio_command", spawn_as_written)

@@ -46,7 +46,7 @@ from litellm.litellm_core_utils.initialize_dynamic_callback_params import (
 )
 from litellm.models.budget import BudgetLimitList, BudgetLimits, BudgetRolloverCap
 from litellm.proxy.auth.access_group_rules import AccessGroupRule, _validate_rules
-from litellm.proxy.mcp_server.stdio_gate import MCP_STDIO_DISABLED_MESSAGE, is_mcp_stdio_enabled
+from litellm.proxy.mcp_server.stdio_gate import MCP_STDIO_DISABLED_MESSAGE, allowed_mcp_stdio_command, is_mcp_stdio_enabled
 from litellm.types.agents import (
     AgentCaller as AgentCaller,  # noqa: PLC0414  # public re-export
 )
@@ -1463,10 +1463,10 @@ def _validate_mcp_transport_fields(values: object) -> None:
         raise ValueError("command is required for stdio transport")
     if not values.get("args"):
         raise ValueError("args is required for stdio transport")
-    if os.path.basename(str(command)) not in MCP_STDIO_ALLOWED_COMMANDS:
+    if allowed_mcp_stdio_command(str(command)) is None:
         raise ValueError(
             f"Command '{command}' is not in the allowed commands list "
-            f"for stdio transport. Allowed commands: {sorted(MCP_STDIO_ALLOWED_COMMANDS)}"
+            f"for stdio transport, or is a relative path. Allowed commands: {sorted(MCP_STDIO_ALLOWED_COMMANDS)}"
         )
 
 

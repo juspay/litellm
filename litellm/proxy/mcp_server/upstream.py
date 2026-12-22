@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import os
 from typing import Final
 
 import httpx2
 from fastapi import HTTPException
 
-from litellm.constants import MCP_CLIENT_TIMEOUT, MCP_NPM_CACHE_DIR, MCP_STDIO_ALLOWED_COMMANDS
+from litellm.constants import MCP_CLIENT_TIMEOUT, MCP_NPM_CACHE_DIR
 from litellm.mcp_client.client import MCPClient, MCPSigV4Auth
 from litellm.proxy._types import MCPTransport, UserAPIKeyAuth
 from litellm.proxy.mcp_server.legacy_callbacks import ElicitationCallback, SamplingCallback
@@ -33,7 +32,7 @@ from litellm.proxy.mcp_server.outbound_credentials.types import (
     ServerSpec,
     TokenExchangeConfig,
 )
-from litellm.proxy.mcp_server.stdio_gate import MCP_STDIO_DISABLED_MESSAGE, is_mcp_stdio_enabled
+from litellm.proxy.mcp_server.stdio_gate import MCP_STDIO_DISABLED_MESSAGE, is_mcp_stdio_enabled, pin_mcp_stdio_command
 from litellm.types.mcp import (
     MCPAuth,
     MCPStdioConfig,
@@ -167,28 +166,14 @@ async def resolve_upstream_auth(
 def _stdio_config(server: MCPServer, stdio_env: dict[str, str] | None) -> MCPStdioConfig | None:
     if not is_mcp_stdio_enabled():
         raise HTTPException(status_code=403, detail=MCP_STDIO_DISABLED_MESSAGE)
-    if server.command:
-        command: Final = os.path.basename(server.command)
-        lowercase: Final = command.lower()
-        normalized: Final = next(
-            (
-                lowercase.removesuffix(suffix)
-                for suffix in (".exe", ".cmd", ".bat", ".com")
-                if lowercase.endswith(suffix)
-            ),
-            lowercase,
-        )
-        if command not in MCP_STDIO_ALLOWED_COMMANDS and normalized not in MCP_STDIO_ALLOWED_COMMANDS:
-            raise HTTPException(
-                status_code=403,
-                detail=f"MCP stdio command '{server.command}' is not in the allowlist ({sorted(MCP_STDIO_ALLOWED_COMMANDS)}). "
-                "Add it to LITELLM_MCP_STDIO_EXTRA_COMMANDS to allow this command.",
-            )
-    if not server.command or server.args is None:
+    # Refuses a command off the allowlist or a binary anyone else could swap, then spawns the pinned path so PATH is
+    # not consulted again at exec time (fork #280).
+    pinned_command: Final = pin_mcp_stdio_command(server.command) if server.command else None
+    if not pinned_command or server.args is None:
         return None
     environment: Final = stdio_env if stdio_env is not None else server.env
     return MCPStdioConfig(
-        command=server.command,
+        command=pinned_command,
         args=server.args,
         env={"NPM_CONFIG_CACHE": MCP_NPM_CACHE_DIR, **environment} if environment is not None else None,
     )
