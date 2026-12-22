@@ -2917,7 +2917,6 @@ class TestTemporaryMCPSessionEndpoints:
         present (browser navigation), _mcp_oauth_user_api_key_auth should
         decode the cookie JWT and authenticate via the API key stored in it.
         """
-
         from litellm.proxy.management_endpoints.mcp_management_endpoints import (
             _mcp_oauth_user_api_key_auth,
         )

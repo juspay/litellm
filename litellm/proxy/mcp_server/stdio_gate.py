@@ -1,6 +1,7 @@
 import os
 import shutil
 import stat
+from pathlib import PurePath
 from typing import Final
 
 from litellm._logging import verbose_logger
@@ -79,15 +80,13 @@ def _refuse_unsafe_stdio_binary(command: str, pinned: str, file_stat: os.stat_re
             detail=f"MCP stdio command '{command}' resolves to '{pinned}' which is owned by uid {file_stat.st_uid}; "
             "only root or the proxy's own user may own an executable MCP stdio command.",
         )
-    current = pinned
-    while (parent := os.path.dirname(current)) != current:
+    for parent in PurePath(pinned).parents:
         if os.stat(parent).st_mode & stat.S_IWOTH:
             raise HTTPException(
                 status_code=403,
                 detail=f"MCP stdio command '{command}' resolves to '{pinned}' under the world-writable directory "
                 f"'{parent}'; move the binary to a protected location or pin an allowlisted path.",
             )
-        current = parent
 
 
 def pin_mcp_stdio_command(command: str) -> str:

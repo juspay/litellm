@@ -1,6 +1,5 @@
 import enum
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from types import MappingProxyType as MappingProxyType  # noqa: PLC0414  # public re-export
@@ -46,7 +45,11 @@ from litellm.litellm_core_utils.initialize_dynamic_callback_params import (
 )
 from litellm.models.budget import BudgetLimitList, BudgetLimits, BudgetRolloverCap
 from litellm.proxy.auth.access_group_rules import AccessGroupRule, _validate_rules
-from litellm.proxy.mcp_server.stdio_gate import MCP_STDIO_DISABLED_MESSAGE, allowed_mcp_stdio_command, is_mcp_stdio_enabled
+from litellm.proxy.mcp_server.stdio_gate import (
+    MCP_STDIO_DISABLED_MESSAGE,
+    allowed_mcp_stdio_command,
+    is_mcp_stdio_enabled,
+)
 from litellm.types.agents import (
     AgentCaller as AgentCaller,  # noqa: PLC0414  # public re-export
 )

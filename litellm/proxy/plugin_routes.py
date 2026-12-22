@@ -33,6 +33,7 @@ import posixpath
 import ssl
 import time
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Final
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -140,9 +141,8 @@ def _safe_response_headers(raw: "Mapping[str, str]") -> dict[str, str]:
 
 
 # In-memory plugin registry — populated from general_settings at startup
-_plugin_registry: dict[
-    str, PluginConfig
-] = {}  # rebind-ok: replaced whole on reload, so readers never see it half-built
+# Replaced whole on reload, so readers never see it half-built (fork #280, C10.2).
+_plugin_registry: Mapping[str, PluginConfig] = MappingProxyType({})  # rebind-ok: replaced whole on reload
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +305,8 @@ def register_plugins_from_config(general_settings: dict[str, object]) -> None:
     entries: Final[list[object]] = raw if isinstance(raw, list) else []
     new_registry: Final = {p.name: p for p in (PluginConfig.model_validate(entry) for entry in entries)}
     # One rebind, so a reader never sees a cleared or half-filled registry (fork #280, C10.2).
-    global _plugin_registry  # noqa: PLW0603
-    _plugin_registry = new_registry
+    global _plugin_registry  # noqa: PLW0603  # the single rebind is the point
+    _plugin_registry = MappingProxyType(new_registry)  # rebind-ok: replaced whole, never mutated
 
 
 # ---------------------------------------------------------------------------
@@ -317,12 +317,10 @@ def plugin_proxy_target_url(plugin_url: str, path: str, query: str) -> str:
     first, so ``/plugin-proxy/<name>/../../admin`` cannot climb out of the plugin's configured base URL however the
     plugin's own server treats dot segments. A trailing slash is kept, since some upstreams treat /foo and /foo/
     differently."""
-    resolved = posixpath.normpath("/" + path).lstrip("/")
-    if resolved == ".":
-        resolved = ""
-    if path.endswith("/") and resolved and not resolved.endswith("/"):
-        resolved += "/"
-    target: Final = f"{plugin_url.rstrip('/')}/{resolved}"
+    normalized: Final = posixpath.normpath("/" + path).lstrip("/")
+    resolved: Final = "" if normalized == "." else normalized
+    keeps_slash: Final = path.endswith("/") and bool(resolved) and not resolved.endswith("/")
+    target: Final = f"{plugin_url.rstrip('/')}/{resolved}{'/' if keeps_slash else ''}"
     return f"{target}?{query}" if query else target
 
 

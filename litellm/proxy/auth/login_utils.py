@@ -13,9 +13,6 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-import jwt
-
-from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt as sign_ui_session_jwt
 from fastapi import HTTPException
 
 import litellm
@@ -35,6 +32,7 @@ from litellm.proxy.auth.auth_utils import is_sso_provider_fully_configured
 from litellm.proxy.auth.login_throttle import LoginAttempt, LoginThrottle
 from litellm.proxy.auth.password_policy import is_breach_check_enabled, is_password_breached
 from litellm.proxy.common_utils.fips import fips_mode_active
+from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt as sign_ui_session_jwt
 from litellm.proxy.management_endpoints.internal_user_endpoints import user_update
 from litellm.proxy.management_endpoints.key_management_endpoints import (
     generate_key_helper_fn,

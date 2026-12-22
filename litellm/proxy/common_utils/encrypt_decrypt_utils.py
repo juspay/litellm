@@ -309,7 +309,9 @@ def _derive_key(signing_key: str) -> bytes:
     return hashlib.sha256(signing_key.encode()).digest()
 
 
-def _seal_aes_gcm(value: str, signing_key: str, aad: bytes | None) -> bytes:
+def _seal_aes_gcm(  # pyright: ignore[reportUnusedFunction]  # tests write legacy v2 values with it
+    value: str, signing_key: str, aad: bytes | None
+) -> bytes:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     nonce: Final = os.urandom(12)

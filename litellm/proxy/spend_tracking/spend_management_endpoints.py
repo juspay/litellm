@@ -4351,7 +4351,6 @@ async def global_spend_logs(
 
     More efficient implementation of /spend/logs, by creating a view over the spend logs table.
     """
-
     from litellm.integrations.prometheus_helpers.prometheus_api import (
         get_daily_spend_from_prometheus,
         is_prometheus_connected,

@@ -217,9 +217,7 @@ def test_user_banner_read_open_to_non_admin_roles(role):
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
     ],
 )
-def test_latest_release_info_read_open_to_non_admin_roles(
-    role,
-):  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_latest_release_info_read_open_to_non_admin_roles(role):  # test-quality-ok: allowed path returns None, not raising is the observable
     user_obj = LiteLLM_UserTable(
         user_id="test_user",
         user_email="test@example.com",
@@ -246,9 +244,7 @@ def test_latest_release_info_read_open_to_non_admin_roles(
         LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
     ],
 )
-def test_reference_exchange_rates_read_open_to_non_admin_roles(
-    role: str,
-) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_reference_exchange_rates_read_open_to_non_admin_roles(role: str) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks.non_proxy_admin_allowed_routes_check(
         user_obj=LiteLLM_UserTable(user_id="test_user", user_email="test@example.com", user_role=role),
         _user_role=role,
@@ -5385,9 +5381,7 @@ def _post(route: str) -> Request:
     return Request({"type": "http", "method": "POST", "path": route, "headers": [], "query_string": b""})
 
 
-def test_an_admin_viewer_reaches_the_user_delete_handler_which_authorizes_the_caller() -> (
-    None
-):  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_an_admin_viewer_reaches_the_user_delete_handler_which_authorizes_the_caller() -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks._check_proxy_admin_viewer_access(
         route="/user/delete",
         _user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value,
@@ -5412,9 +5406,7 @@ def test_letting_admin_viewers_reach_user_delete_unblocks_no_other_write(still_b
 
 
 @pytest.mark.parametrize("role", [LitellmUserRoles.INTERNAL_USER.value, LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value])
-def test_non_admin_roles_reach_the_user_delete_handler(
-    role: str,
-) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
+def test_non_admin_roles_reach_the_user_delete_handler(role: str) -> None:  # test-quality-ok: allowed path returns None, not raising is the observable
     RouteChecks.non_proxy_admin_allowed_routes_check(
         user_obj=LiteLLM_UserTable(user_id="caller", user_email="caller@example.com", user_role=role),
         _user_role=role,

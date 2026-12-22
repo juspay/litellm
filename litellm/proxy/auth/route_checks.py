@@ -1,3 +1,4 @@
+import itertools
 import re
 from collections.abc import Collection, Iterable, Mapping
 from typing import Final, cast
@@ -1319,6 +1320,46 @@ class RouteChecks:
     _ADMIN_VIEWER_ENDPOINT_AUTHORIZED_ROUTES: Final = frozenset(["/user/delete"])
 
     @staticmethod
+    def _is_admin_viewer_blocked_write(route: str, request: Request | None) -> bool:
+        """A known write route, refused to Admin Viewer on any HTTP method before reads are considered (fork #280): a
+        write exposed on GET, or a method change on an existing write endpoint, must not slip through as a read."""
+        if RouteChecks.check_route_access(route=route, allowed_routes=_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES):
+            return True
+        if RouteChecks.check_route_access(route=route, allowed_routes=RouteChecks._ADMIN_VIEWER_BLOCKED_WRITE_ROUTES):
+            return True
+        if route.startswith("/key/") and route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_KEY_SUFFIXES):
+            return True
+        # A self-scoped credential route (a user registering their own OAuth client) writes only the caller's row, so
+        # it keeps its own check.
+        return route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTE_SUFFIXES) and not (
+            RouteChecks.is_self_scoped_credential_route(route=route, request=request)
+        )
+
+    @staticmethod
+    def _check_admin_viewer_read(route: str, user_role: str, request: Request | None) -> None:
+        """A GET/HEAD/OPTIONS is allowed to Admin Viewer only on a route in _ADMIN_VIEWER_ALLOWED_GET_ROUTES,
+        admin_viewer_routes or global_spend_tracking_routes; anything else is refused, so a new GET endpoint stays
+        closed to this role until it is classified on purpose (fork #280, C10.10)."""
+        from litellm.proxy.auth.auth_utils import get_request_route_template  # noqa: PLC0415  # import cycle
+
+        route_template: Final = get_request_route_template(request) if request is not None else None
+        allowed_reads: Final = (
+            list(RouteChecks._ADMIN_VIEWER_ALLOWED_GET_ROUTES),
+            LiteLLMRoutes.admin_viewer_routes.value,
+            LiteLLMRoutes.global_spend_tracking_routes.value,
+        )
+        candidates: Final = tuple(candidate for candidate in (route, route_template) if candidate is not None)
+        if any(
+            RouteChecks.check_route_access(route=candidate, allowed_routes=allowed)
+            for allowed, candidate in itertools.product(allowed_reads, candidates)
+        ):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"user not allowed to access this route, role= {user_role}. Trying to access: {route}",
+        )
+
+    @staticmethod
     def _check_proxy_admin_viewer_access(
         route: str,
         _user_role: str,
@@ -1378,51 +1419,16 @@ class RouteChecks:
             # Allow read operations on management routes (like /user/info, /team/info, /model/info)
         # Known write routes are refused on any HTTP method before reads are considered, as in the fork (#280): a
         # write exposed on GET, or a method change on an existing write endpoint, must not slip through as a read.
-        if (
-            RouteChecks.check_route_access(route=route, allowed_routes=_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTES)
-            or RouteChecks.check_route_access(
-                route=route, allowed_routes=RouteChecks._ADMIN_VIEWER_BLOCKED_WRITE_ROUTES
-            )
-            or (route.startswith("/key/") and route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_KEY_SUFFIXES))
-            or (
-                # A self-scoped credential route (a user registering their own OAuth client) writes only the caller's
-                # row, so it keeps its own check below.
-                route.endswith(_PROXY_ADMIN_VIEW_ONLY_BLOCKED_ROUTE_SUFFIXES)
-                and not RouteChecks.is_self_scoped_credential_route(route=route, request=request)
-            )
-        ):
+        if RouteChecks._is_admin_viewer_blocked_write(route, request):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"user not allowed to access this route, role= {_user_role}. Trying to access: {route}",
             )
 
         method: Final = request.method.upper() if request is not None else "GET"
-        is_safe_method: Final = method in RouteChecks._SAFE_HTTP_METHODS
-
-        # ── Safe HTTP method: explicit read allowlists only (fork #280, C10.10) ──
-        # A GET/HEAD/OPTIONS is allowed only on a route in _ADMIN_VIEWER_ALLOWED_GET_ROUTES, admin_viewer_routes or
-        # global_spend_tracking_routes; anything else is refused, so a new GET endpoint stays closed to this role until
-        # it is classified on purpose.
-        if is_safe_method:
-            from litellm.proxy.auth.auth_utils import get_request_route_template  # noqa: PLC0415  # auth_utils imports this module
-
-            route_template: Final = get_request_route_template(request) if request is not None else None
-            allowed_reads: Final = (
-                list(RouteChecks._ADMIN_VIEWER_ALLOWED_GET_ROUTES),
-                LiteLLMRoutes.admin_viewer_routes.value,
-                LiteLLMRoutes.global_spend_tracking_routes.value,
-            )
-            if any(
-                RouteChecks.check_route_access(route=candidate, allowed_routes=allowed)
-                for allowed in allowed_reads
-                for candidate in (route, route_template)
-                if candidate is not None
-            ):
-                return
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"user not allowed to access this route, role= {_user_role}. Trying to access: {route}",
-            )
+        if method in RouteChecks._SAFE_HTTP_METHODS:
+            RouteChecks._check_admin_viewer_read(route, _user_role, request)
+            return
 
         # ── Unsafe HTTP method: explicit checks ──────────────────────────
         # Allow `/user/update` for self-service email change.

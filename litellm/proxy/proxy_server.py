@@ -142,7 +142,6 @@ from litellm.llms.bedrock.count_tokens.kimi_k3 import (
     kimi_k3_template_tokens,
     kimi_k3_tokens,
 )
-from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt, encode_ui_session_jwt
 from litellm.proxy._types import (
     UI_TEAM_ID,
     AwsErrorTypeProxyException,
@@ -192,6 +191,7 @@ from litellm.proxy.common_utils.realtime_utils import (  # noqa: F401, RUF100  #
     _realtime_request_body,  # pyright: ignore[reportPrivateUsage,reportUnusedImport]  # backwards-compatible package export
     realtime_request_body,
 )
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt, encode_ui_session_jwt
 from litellm.proxy.common_utils.token_count_settings import (
     TOKENIZER_LOAD_MAX_RUNNING,
     TOKENIZER_LOAD_REUSE_SECONDS,
@@ -20785,7 +20785,6 @@ async def onboarding(invite_link: str, request: Request):
     litellm_dashboard_ui = get_custom_url(str(request.base_url), request=request)
     litellm_dashboard_ui = litellm_dashboard_ui.rstrip("/")
     litellm_dashboard_ui += "/ui/onboarding"
-    import jwt
 
     user_email: Final = user_obj.user_email
     onboarding_token: Final = encode_ui_session_jwt(
@@ -20843,10 +20842,8 @@ def _get_onboarding_claims_from_request(request: Request) -> dict[str, object]:
     if onboarding_token.lower().startswith("bearer "):
         onboarding_token = onboarding_token.split(" ", 1)[1]
 
-    import jwt
-
     try:
-        return decode_ui_session_jwt(onboarding_token, master_key)
+        return dict(decode_ui_session_jwt(onboarding_token, master_key))
     except Exception:
         raise HTTPException(
             status_code=401,
@@ -20899,7 +20896,6 @@ async def _generate_onboarding_ui_session_token(user_obj: _UserTableRow) -> str:
     )
     key: Final = response["token"]
 
-    import jwt
 
     from litellm.types.proxy.ui_sso import ReturnedUITokenObject
 
