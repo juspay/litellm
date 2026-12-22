@@ -25,6 +25,7 @@ from litellm._internal_context import with_service_target
 from litellm._logging import verbose_logger
 from litellm.constants import MCP_ALL_TOOLS_WILDCARD, MCP_PEEKED_BODY_SCOPE_KEY
 from litellm.mcp_client.client import strip_auth_scheme
+from litellm.proxy.common_utils.session_cookie_utils import session_signing_keys
 from litellm.proxy._types import (
     UI_TEAM_ID,
     LiteLLM_AccessGroupTable,
@@ -254,7 +255,7 @@ def _caused_by(exc: BaseException, error_type: type[BaseException]) -> bool:
     return any(isinstance(link, error_type) for link in _cause_chain(exc))
 
 
-def _signed_with(token: str, secret: str) -> bool:
+def _signed_with(token: str, secret: str | bytes) -> bool:
     """True when ``token`` is a JWT whose HS256 signature verifies with ``secret``, whatever its claims say."""
     try:
         jwt.decode(
@@ -282,7 +283,10 @@ async def _bearer_is_litellm_credential(token: str) -> bool:
     )
     from litellm.proxy.proxy_server import master_key  # noqa: PLC0415  # startup owns the master key
 
-    if master_key and (secrets.compare_digest(token.encode(), master_key.encode()) or _signed_with(token, master_key)):
+    if master_key and (
+        secrets.compare_digest(token.encode(), master_key.encode())
+        or any(_signed_with(token, key) for key in (master_key, *session_signing_keys(master_key)))
+    ):
         return True
     if is_sealed_gateway_bearer(token):
         return True

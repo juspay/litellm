@@ -14,6 +14,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 import jwt
+
+from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt as sign_ui_session_jwt
 from fastapi import HTTPException
 
 import litellm
@@ -513,7 +515,7 @@ def encode_ui_session_jwt(returned_ui_token_object: ReturnedUITokenObject, maste
     (the MCP interactive sign-in) reject it.
     """
     claims: Final[dict[str, object]] = {**cast(dict, returned_ui_token_object), "exp": _ui_session_exp_timestamp()}
-    return jwt.encode(claims, master_key, algorithm="HS256")
+    return sign_ui_session_jwt(claims, master_key)
 
 
 def create_ui_token_object(

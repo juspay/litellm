@@ -27,6 +27,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from typing_extensions import ReadOnly, TypedDict
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt, encode_byok_session_jwt
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.mcp_server.catalog import public_catalog_operation
 from litellm.proxy.mcp_server.db import store_user_credential
@@ -126,15 +127,8 @@ def session_identity_from_cookie(request: Request) -> tuple[str | None, str | No
     if not token:
         return None, None
     try:
-        payload: Final = jwt.decode(
-            token,
-            master_key,
-            algorithms=["HS256"],
-            # Require an expiry claim so a leaked UI session cookie has a
-            # bounded lifetime. PyJWT verifies exp by default when present;
-            # require=["exp"] additionally rejects tokens that omit it.
-            options={"require": ["exp"]},
-        )
+        # The UI-session key (fork #280); an expiry is required so a leaked UI session cookie has a bounded lifetime.
+        payload: Final = decode_ui_session_jwt(token, master_key)
     except jwt.InvalidTokenError:
         return None, None
     if payload.get("type") == "byok_session":
@@ -1004,7 +998,7 @@ async def byok_token(
         "iat": now,
         "exp": now + 3600,
     }
-    access_token: Final = jwt.encode(payload, cast(str, master_key), algorithm="HS256")
+    access_token: Final = encode_byok_session_jwt(payload, cast(str, master_key))
 
     return JSONResponse(
         {

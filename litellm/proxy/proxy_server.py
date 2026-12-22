@@ -142,6 +142,7 @@ from litellm.llms.bedrock.count_tokens.kimi_k3 import (
     kimi_k3_template_tokens,
     kimi_k3_tokens,
 )
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt, encode_ui_session_jwt
 from litellm.proxy._types import (
     UI_TEAM_ID,
     AwsErrorTypeProxyException,
@@ -20787,15 +20788,14 @@ async def onboarding(invite_link: str, request: Request):
     import jwt
 
     user_email: Final = user_obj.user_email
-    onboarding_token: Final = jwt.encode(
+    onboarding_token: Final = encode_ui_session_jwt(
         {
             "token_type": "litellm_onboarding",
             "invitation_link": invite_link,
             "user_id": user_obj.user_id,
-            "exp": litellm.utils.get_utc_datetime() + timedelta(minutes=15),
+            "exp": int((litellm.utils.get_utc_datetime() + timedelta(minutes=15)).timestamp()),
         },
         master_key,
-        algorithm="HS256",
     )
     disabled_non_admin_personal_key_creation: Final = get_disabled_non_admin_personal_key_creation()
 
@@ -20811,11 +20811,7 @@ async def onboarding(invite_link: str, request: Request):
         server_root_path=get_server_root_path(),
         password_reset_required=False,
     )
-    jwt_token: Final = jwt.encode(
-        cast(dict, returned_ui_token_object),
-        master_key,
-        algorithm="HS256",
-    )
+    jwt_token: Final = encode_ui_session_jwt(cast(dict, returned_ui_token_object), master_key)
 
     litellm_dashboard_ui += f"?token={jwt_token}&user_email={user_email}"
     return {
@@ -20850,11 +20846,7 @@ def _get_onboarding_claims_from_request(request: Request) -> dict[str, object]:
     import jwt
 
     try:
-        return jwt.decode(
-            onboarding_token,
-            master_key,
-            algorithms=["HS256"],
-        )
+        return decode_ui_session_jwt(onboarding_token, master_key)
     except Exception:
         raise HTTPException(
             status_code=401,
@@ -20925,11 +20917,7 @@ async def _generate_onboarding_ui_session_token(user_obj: _UserTableRow) -> str:
         password_reset_required=False,
     )
     assert master_key is not None
-    return jwt.encode(
-        cast(dict, returned_ui_token_object),
-        master_key,
-        algorithm="HS256",
-    )
+    return encode_ui_session_jwt(cast(dict, returned_ui_token_object), master_key)
 
 
 @app.post("/onboarding/claim_token", include_in_schema=False)

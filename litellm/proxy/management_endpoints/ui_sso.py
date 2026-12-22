@@ -69,6 +69,7 @@ from litellm.constants import (
 )
 from litellm.litellm_core_utils.core_helpers import as_str_mapping, decoded_json_object, require_attributes
 from litellm.litellm_core_utils.dot_notation_indexing import get_nested_value
+from litellm.litellm_core_utils.duration_parser import duration_in_seconds
 from litellm.llms.custom_httpx.http_handler import (
     AsyncHTTPHandler,
     get_async_httpx_client,
@@ -3388,19 +3389,24 @@ _sso_return_to_redirect: Final = sso_return_to_redirect
 
 
 def set_session_token_cookie(response: Response, request: Request, jwt_token: str) -> None:
-    """Set the ``token`` session cookie shared by every sign-in path.
+    """Set the ``token`` session cookie shared by every sign-in path, with the fork's attributes (#280, C4.10).
 
-    Not HttpOnly: the dashboard reads this cookie via ``document.cookie`` to
-    populate its own Authorization headers (see
-    ``litellm/ui/litellm-dashboard/src/utils/cookieUtils.ts``), so marking it
-    HttpOnly would break login. Secure is still required whenever the public
-    origin is HTTPS, resolved the same trust-aware way as every other
-    litellm cookie."""
+    Secure whenever the public origin is HTTPS (resolved trust-aware, like every other litellm cookie), SameSite=Lax,
+    and a Max-Age of LITELLM_UI_SESSION_DURATION, the lifetime the JWT's own exp carries. HttpOnly depends on how the
+    token is delivered. A JSON login carries it in the body, which the dashboard stores in its own JS-readable cookie at
+    /ui (see ``storeLoginToken`` in ``litellm/ui/litellm-dashboard/src/utils/cookieUtils.ts``), so the server-set copy
+    is HttpOnly and out of reach of XSS. The SSO redirect delivers it only through this cookie, which the dashboard
+    reads from ``document.cookie``, so it stays readable. LITELLM_UI_SESSION_COOKIE_HTTPONLY=true or false forces
+    either shape."""
+    from litellm.secret_managers.main import get_secret_bool  # noqa: PLC0415  # secret managers import the proxy
+
+    forced_http_only: Final = get_secret_bool("LITELLM_UI_SESSION_COOKIE_HTTPONLY")
     response.set_cookie(
         key="token",
         value=jwt_token,
+        max_age=duration_in_seconds(str(LITELLM_UI_SESSION_DURATION)),
         secure=IPAddressUtils.is_request_https(request),
-        httponly=False,
+        httponly=not isinstance(response, RedirectResponse) if forced_http_only is None else forced_http_only,
         samesite="lax",
     )
 

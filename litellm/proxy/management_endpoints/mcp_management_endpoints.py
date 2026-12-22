@@ -49,6 +49,7 @@ from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter
 from typing_extensions import ReadOnly, TypedDict
 
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt
 from litellm.proxy.mcp_server.catalog import catalog_operation, public_catalog_operation
 
 try:
@@ -2320,13 +2321,8 @@ if MCP_AVAILABLE:
             token_cookie: Final = request.cookies.get("token")
             if token_cookie and master_key:
                 try:
-                    decoded: Final = _jwt.decode(
-                        token_cookie,
-                        master_key,
-                        algorithms=["HS256"],
-                        # UI session cookies may omit exp; don't require it.
-                        options={"verify_exp": False, "verify_aud": False},
-                    )
+                    # A UI session is an admin credential, so its expiry is required and checked (fork #280).
+                    decoded: Final = decode_ui_session_jwt(token_cookie, master_key)
                     session_claims: Final = _session_cookie_claims(decoded)
                     if session_claims.get("login_method") in ("sso", "username_password"):
                         cookie_key: Final = session_claims.get("key", "")
