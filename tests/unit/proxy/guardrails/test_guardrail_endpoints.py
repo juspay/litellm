@@ -1332,7 +1332,9 @@ async def test_create_guardrail_endpoint(
             await create_guardrail(MOCK_CREATE_REQUEST, user_api_key_dict=MOCK_ADMIN_USER)
 
         if scenario == "database_failure":
-            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
+            assert (
+                str(exc_info.value.detail) == "Internal server error"
+            )  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
 
@@ -1457,7 +1459,9 @@ async def test_update_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
+            assert (
+                str(exc_info.value.detail) == "Internal server error"
+            )  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
         elif scenario == "sync_fails_invalid_config":
@@ -1594,7 +1598,9 @@ async def test_patch_guardrail_endpoint(
             )
 
         if scenario == "database_failure":
-            assert str(exc_info.value.detail) == "Internal server error"  # the raw database error stays in the server log
+            assert (
+                str(exc_info.value.detail) == "Internal server error"
+            )  # the raw database error stays in the server log
         elif scenario == "no_prisma_client":
             assert "Prisma client not initialized" in str(exc_info.value.detail)
         elif scenario == "sync_fails_invalid_config":
@@ -2359,6 +2365,9 @@ async def test_register_guardrail_audit_row_records_the_pending_submission_witho
     "review, new_status", [(approve_guardrail_submission, "active"), (reject_guardrail_submission, "rejected")]
 )
 @pytest.mark.parametrize("params_stored_as_json_string", [False, True], ids=["json_object", "json_string"])
+# Written for a proxy with no at-rest key, where the params are stored as written. With a key, a review rewrites the
+# secrets under fresh ciphertext and the audit row lists them as changed (upstream behaviour, unchanged here).
+@pytest.mark.usefixtures("_no_at_rest_key")
 async def test_guardrail_submission_review_audit_row_shows_the_status_change(
     review: Callable[[str, UserAPIKeyAuth], Awaitable[Mapping[str, object]]],
     new_status: str,
@@ -4282,9 +4291,7 @@ async def test_guardrail_success_delivers_sync_callback_once_with_overlapping_wo
 
 
 _GUARDRAIL_RECORDS: Final = "standard_logging_guardrail_information"
-_PNG_BASE64: Final = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-)
+_PNG_BASE64: Final = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 _PNG: Final = f"data:image/png;base64,{_PNG_BASE64}"
 _BEDROCK_TEXT_ALLOWED: Final = {"action": "NONE", "outputs": [], "assessments": []}
 _BEDROCK_IMAGE_ALLOWED: Final = {**_BEDROCK_TEXT_ALLOWED, "guardrailCoverage": {"images": {"guarded": 1, "total": 1}}}
@@ -4468,11 +4475,16 @@ async def test_apply_guardrail_never_logs_a_verdict_the_caller_supplied(mocker: 
             MappingProxyType({}),
             id="callback-sets-message-logging-false",
         ),
-        pytest.param(_CapturingLogger, MappingProxyType({"litellm-enable-message-redaction": "true"}), id="request-header"),
+        pytest.param(
+            _CapturingLogger, MappingProxyType({"litellm-enable-message-redaction": "true"}), id="request-header"
+        ),
     ],
 )
 async def test_apply_guardrail_keeps_the_prompt_out_of_the_verdict_a_redacting_callback_receives(
-    mocker: MockerFixture, bedrock_action: str, capture_logger: Callable[[], _CapturingLogger], headers: Mapping[str, str]
+    mocker: MockerFixture,
+    bedrock_action: str,
+    capture_logger: Callable[[], _CapturingLogger],
+    headers: Mapping[str, str],
 ) -> None:
     answer: Final = {
         "action": "GUARDRAIL_INTERVENED",
@@ -4497,7 +4509,9 @@ async def test_apply_guardrail_keeps_the_prompt_out_of_the_verdict_a_redacting_c
     )
 
     assert [name for name, _ in _logged_verdicts(call)] == ["bedrock-guard"]
-    redacted_fields: Final = str({field: call.logged[field] for field in ("messages", "response", "guardrail_information")})
+    redacted_fields: Final = str(
+        {field: call.logged[field] for field in ("messages", "response", "guardrail_information")}
+    )
     assert "please bill my card" not in redacted_fields
     assert "4111111111111111" not in redacted_fields
 
@@ -4512,7 +4526,9 @@ async def test_one_callback_opting_out_of_message_logging_leaves_the_guardrail_d
         "assessments": [
             {
                 "sensitiveInformationPolicy": {
-                    "piiEntities": [{"type": "CREDIT_DEBIT_CARD_NUMBER", "match": "4111111111111111", "action": "ANONYMIZED"}]
+                    "piiEntities": [
+                        {"type": "CREDIT_DEBIT_CARD_NUMBER", "match": "4111111111111111", "action": "ANONYMIZED"}
+                    ]
                 }
             }
         ],
@@ -4694,3 +4710,9 @@ async def test_apply_guardrail_still_accepts_an_explicitly_empty_text(mocker: Mo
 
     assert call.response.status_code == 200
     assert call.response.json() == {"response_text": ""}
+
+
+@pytest.fixture
+def _no_at_rest_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+    monkeypatch.setattr("litellm.proxy.proxy_server.master_key", None)

@@ -2917,7 +2917,6 @@ class TestTemporaryMCPSessionEndpoints:
         present (browser navigation), _mcp_oauth_user_api_key_auth should
         decode the cookie JWT and authenticate via the API key stored in it.
         """
-        import jwt
 
         from litellm.proxy.management_endpoints.mcp_management_endpoints import (
             _mcp_oauth_user_api_key_auth,
@@ -2925,7 +2924,10 @@ class TestTemporaryMCPSessionEndpoints:
 
         master_key = "test-master-key"
         api_key_in_cookie = "sk-test-cookie-key"
-        token_cookie = jwt.encode(
+        from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt
+
+        # A cookie as the proxy issues it: UI-session key, with an expiry (fork #280).
+        token_cookie = encode_ui_session_jwt(
             {
                 "user_id": "user@example.com",
                 "key": api_key_in_cookie,
@@ -2933,7 +2935,6 @@ class TestTemporaryMCPSessionEndpoints:
                 "login_method": "sso",
             },
             master_key,
-            algorithm="HS256",
         )
 
         mock_request = MagicMock(spec=Request)

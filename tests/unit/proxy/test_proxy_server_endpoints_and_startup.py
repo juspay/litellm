@@ -195,7 +195,10 @@ def test_login_v2_returns_redirect_url_and_sets_cookie(monkeypatch):
     assert payload["user_id"] == "test-user"
     assert isinstance(payload.get("exp"), int) and payload["exp"] > 0
     assert set(payload.keys()) == {"user_id", "exp"}
-    assert secret == "test-master-key"
+    # Signed with the UI-session key derived from the master key, never the master key itself (fork #280, C7.5).
+    from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
+
+    assert secret == ui_session_signing_key("test-master-key")
     assert mock_jwt_encode.call_args.kwargs == {"algorithm": "HS256"}
 
 
@@ -229,7 +232,8 @@ def test_login_v2_sets_secure_cookie_over_direct_https(monkeypatch):
     assert response.status_code == 200
     cookie = response.headers.get("set-cookie")
     assert "Secure" in cookie
-    assert "HttpOnly" not in cookie  # deliberate: the dashboard reads this cookie via JS
+    # A JSON login: the dashboard stores the body's token in its own /ui cookie, so the server copy is HttpOnly (fork #280).
+    assert "HttpOnly" in cookie
     assert "samesite=lax" in cookie.lower()
 
 
@@ -713,10 +717,12 @@ def _dashboard_session_cookie(monkeypatch, session_key: str) -> str:
 
     if proxy_server.prisma_client is None:
         monkeypatch.setattr(proxy_server, "prisma_client", object())
-    return jwt.encode(
+    from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt
+
+    # A session cookie as the proxy issues it: signed with the UI-session key (fork #280, C7.5).
+    return encode_ui_session_jwt(
         {"user_id": "u-1", "key": session_key, "login_method": "username_password", "exp": 4102444800},
         "sk-test-master",
-        algorithm="HS256",
     )
 
 
