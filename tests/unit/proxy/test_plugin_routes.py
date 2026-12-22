@@ -19,7 +19,7 @@ import json
 import os
 import time
 from typing import Final, NoReturn
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import _hashlib
 import pytest
@@ -114,9 +114,7 @@ def test_registered_plugins_appear_in_list_without_restart() -> None:
             ]
         }
     )
-    names = sorted(
-        p["name"] for p in asyncio.run(list_plugins(user_api_key_dict=_admin()))
-    )
+    names = sorted(p["name"] for p in asyncio.run(list_plugins(user_api_key_dict=_admin())))
     assert names == ["agent-builder", "chat-ui"]
 
     # Removing a plugin from config drops it from the live list.
@@ -340,9 +338,9 @@ def test_plugin_session_claim_opens_under_the_documented_hmac_plugin_key(monkeyp
     monkeypatch.setenv("LITELLM_SALT_KEY", "sk-salt")
     plugin_key: Final = base64.urlsafe_b64encode(hmac.new(b"sk-salt", b"chat-ui", hashlib.sha256).digest())
 
-    claim: Final[dict[str, object]] = json.loads(
-        Fernet(plugin_key).decrypt(issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin"))
-    )
+    # The token is <fernet>.<issuer-mac> (fork #280); a plugin reads the Fernet part with its own key.
+    token: Final = issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
+    claim: Final[dict[str, object]] = json.loads(Fernet(plugin_key).decrypt(token.rpartition(".")[0]))
 
     assert (claim["plugin"], claim["user_id"], claim["user_role"]) == ("chat-ui", "user-1", "proxy_admin")
 
@@ -351,7 +349,7 @@ def test_plugin_session_claim_opens_under_the_documented_hmac_plugin_key(monkeyp
     not hasattr(_hashlib, "__file__"), reason="this Python links OpenSSL statically, out of ctypes reach"
 )
 @pytest.mark.usefixtures("fips_mode")
-def test_fips_mode_plugin_session_claim_opens_under_the_kbkdf_key_without_os_urandom_or_hmac_new(
+async def test_fips_mode_plugin_session_claim_opens_under_the_kbkdf_key_without_os_urandom_or_hmac_new(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     salt_key: Final = "sk-" + bytes(range(32)).hex()
@@ -369,10 +367,11 @@ def test_fips_mode_plugin_session_claim_opens_under_the_kbkdf_key_without_os_ura
     plugin_key: Final = base64.urlsafe_b64encode(hmac.digest(salt_key.encode(), fixed_input, "sha256"))
     token: Final = issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
 
-    claim: Final[dict[str, object]] = json.loads(Fernet(plugin_key).decrypt(token))
+    claim: Final[dict[str, object]] = json.loads(Fernet(plugin_key).decrypt(token.rpartition(".")[0]))
 
     assert (claim["plugin"], claim["user_id"], claim["user_role"]) == ("chat-ui", "user-1", "proxy_admin")
-    assert verify_plugin_session_claim("chat-ui", token) == claim
+    monkeypatch.setattr("litellm.proxy.plugin_routes._live_user_role", AsyncMock(return_value="proxy_admin"))
+    assert await verify_plugin_session_claim("chat-ui", token) == claim
 
 
 @pytest.mark.usefixtures("fips_mode")
@@ -383,3 +382,84 @@ def test_fips_mode_refuses_a_plugin_session_claim_under_a_salt_key_under_112_bit
 
     with pytest.raises(ValueError, match=r"LITELLM_SALT_KEY must be set and at least 112 bits \(14 bytes\)"):
         issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
+
+
+@pytest.fixture
+def _live_roles(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The users verify_plugin_session_claim finds right now, by id, with their current role."""
+    roles: Final[dict[str, str]] = {"user-1": "proxy_admin"}
+
+    async def live_role(user_id: str) -> str | None:
+        return roles.get(user_id)
+
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-salt")
+    monkeypatch.setattr("litellm.proxy.plugin_routes._live_user_role", live_role)
+    return roles
+
+
+async def test_a_claim_the_plugin_minted_itself_is_refused(_live_roles: dict[str, str]) -> None:
+    """A plugin holds its Fernet key, so it can encrypt any claim it likes; only the proxy-side issuer MAC proves the
+    proxy issued it (fork #280, C9.2)."""
+    plugin_key: Final = base64.urlsafe_b64encode(hmac.new(b"sk-salt", b"chat-ui", hashlib.sha256).digest())
+    forged_body: Final = (
+        Fernet(plugin_key)
+        .encrypt(
+            json.dumps(
+                {"plugin": "chat-ui", "user_id": "user-1", "user_role": "proxy_admin", "exp": 9_999_999_999}
+            ).encode()
+        )
+        .decode()
+    )
+    genuine: Final = issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
+
+    for forged in (forged_body, f"{forged_body}.{genuine.rpartition('.')[2]}", f"{forged_body}.bm90LWEtbWFj"):
+        with pytest.raises(ValueError, match="not proxy-issued"):
+            await verify_plugin_session_claim("chat-ui", forged)
+    assert (await verify_plugin_session_claim("chat-ui", genuine))["user_id"] == "user-1"
+
+
+async def test_a_claim_carries_the_users_current_role_and_fails_once_they_are_gone(_live_roles: dict[str, str]) -> None:
+    """The role is read at verify time (fork #280, C6.7): a demotion applies at once, and a removed or disabled user's
+    claim stops verifying inside its TTL."""
+    token: Final = issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
+
+    _live_roles["user-1"] = "internal_user"
+    assert (await verify_plugin_session_claim("chat-ui", token))["user_role"] == "internal_user"
+    del _live_roles["user-1"]
+    with pytest.raises(ValueError, match="unknown, disabled, or removed"):
+        await verify_plugin_session_claim("chat-ui", token)
+
+
+def test_plugin_claims_need_the_salt_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without LITELLM_SALT_KEY the per-plugin key would be computable from the plugin name alone (fork #280, C4.5)."""
+    monkeypatch.delenv("LITELLM_SALT_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="LITELLM_SALT_KEY is not configured"):
+        issue_plugin_session_claim("chat-ui", "user-1", "proxy_admin")
+
+
+@pytest.mark.parametrize(
+    ("path", "query", "expected"),
+    [
+        pytest.param("api/status", "", "https://plugin.internal/base/api/status", id="plain"),
+        pytest.param("../../admin", "", "https://plugin.internal/base/admin", id="dot-segments-stay-inside"),
+        pytest.param("a/../../b/", "x=1", "https://plugin.internal/base/b/?x=1", id="trailing-slash-and-query"),
+        pytest.param("..", "", "https://plugin.internal/base/", id="only-dots"),
+    ],
+)
+def test_the_plugin_proxy_cannot_climb_out_of_the_plugins_base_url(path: str, query: str, expected: str) -> None:
+    from litellm.proxy.plugin_routes import plugin_proxy_target_url
+
+    assert plugin_proxy_target_url("https://plugin.internal/base/", path, query) == expected
+
+
+def test_registering_plugins_swaps_the_registry_in_one_rebind() -> None:
+    """A reader holding the old registry keeps a whole one; it is never cleared under it (fork #280, C10.2)."""
+    from litellm.proxy import plugin_routes
+
+    plugin_routes.register_plugins_from_config({"plugins": [{"name": "a", "url": "https://a.internal"}]})
+    before: Final = plugin_routes._plugin_registry
+    plugin_routes.register_plugins_from_config({"plugins": [{"name": "b", "url": "https://b.internal"}]})
+
+    assert list(before) == ["a"]
+    assert list(plugin_routes._plugin_registry) == ["b"]

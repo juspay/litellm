@@ -29,6 +29,7 @@ import hashlib
 import hmac as _hmac
 import json
 import os
+import posixpath
 import ssl
 import time
 from collections.abc import Mapping
@@ -46,6 +47,7 @@ from litellm.proxy._types import PluginConfig, SpecialHeaders, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.encrypt_decrypt_utils import derive_key_from_salt_key
 from litellm.proxy.common_utils.fips import fips_mode_active
+from litellm.repositories.user_repository import UserRepository
 from litellm.types.llms.custom_http import httpxSpecialProvider
 
 router: Final = APIRouter()
@@ -138,7 +140,9 @@ def _safe_response_headers(raw: "Mapping[str, str]") -> dict[str, str]:
 
 
 # In-memory plugin registry — populated from general_settings at startup
-_plugin_registry: Final[dict[str, PluginConfig]] = {}
+_plugin_registry: dict[
+    str, PluginConfig
+] = {}  # rebind-ok: replaced whole on reload, so readers never see it half-built
 
 
 # ---------------------------------------------------------------------------
@@ -153,15 +157,54 @@ def _plugin_fernet(plugin_name: str) -> Fernet:
     Key material: HMAC-SHA256(LITELLM_SALT_KEY, plugin_name).
     A plugin possessing its own key cannot derive the master salt or
     forge claims intended for a different plugin.
+
+    Raises ValueError when LITELLM_SALT_KEY is unset, as in the fork (#280): an empty HMAC key would make the derived
+    key publicly computable from the plugin name, so issuance and verification fail closed instead.
     """
     if fips_mode_active():
         return Fernet(base64.urlsafe_b64encode(_fips_plugin_key(plugin_name)))
-    salt: Final = os.getenv("LITELLM_SALT_KEY", "").encode()
+    salt: Final = _plugin_salt_key()
     derived: Final = _hmac.new(salt, plugin_name.encode(), hashlib.sha256).digest()
     return Fernet(base64.urlsafe_b64encode(derived))
 
 
 _FIPS_PLUGIN_KEY_LABEL: Final = b"litellm-plugin:session-claim:"
+_FIPS_CLAIM_ISSUER_KEY_LABEL: Final = b"litellm-plugin:claim-issuer:"
+# Purpose string for the proxy-side issuer key (fork #280, C9.2). The per-plugin Fernet key is shared with the plugin,
+# so on its own it proves nothing about who minted a claim: a plugin could encrypt any payload it likes. Claims are
+# also signed with a key from a distinct purpose that never leaves the proxy, so only the proxy can issue claims it
+# accepts.
+_CLAIM_ISSUER_PURPOSE: Final = "litellm-plugin-claim-issuer-v1:"
+
+
+def _plugin_salt_key() -> bytes:
+    salt: Final = os.getenv("LITELLM_SALT_KEY")
+    if not salt:
+        raise ValueError("LITELLM_SALT_KEY is not configured; plugin session claims are unavailable")
+    return salt.encode()
+
+
+def _claim_issuer_key(plugin_name: str) -> bytes:
+    """The proxy-side HMAC key that signs issued claims: distinct from the plugin's Fernet key, never shared."""
+    if fips_mode_active():
+        return bytes.fromhex(derive_key_from_salt_key(_FIPS_CLAIM_ISSUER_KEY_LABEL, plugin_name.encode()))
+    return _hmac.new(_plugin_salt_key(), (_CLAIM_ISSUER_PURPOSE + plugin_name).encode(), hashlib.sha256).digest()
+
+
+def _sign_claim(plugin_name: str, ciphertext: str) -> str:
+    mac: Final = _hmac.digest(_claim_issuer_key(plugin_name), ciphertext.encode(), "sha256")
+    return f"{ciphertext}.{base64.urlsafe_b64encode(mac).decode().rstrip('=')}"
+
+
+def _claim_signature_is_valid(plugin_name: str, token: str) -> bool:
+    ciphertext, separator, mac_b64 = token.rpartition(".")
+    if not separator or not mac_b64 or "." in mac_b64:
+        return False
+    try:
+        mac: Final = base64.urlsafe_b64decode(mac_b64 + "=" * (-len(mac_b64) % 4))
+    except (ValueError, TypeError):
+        return False
+    return _hmac.compare_digest(mac, _hmac.digest(_claim_issuer_key(plugin_name), ciphertext.encode(), "sha256"))
 
 
 def _fips_plugin_key(plugin_name: str) -> bytes:
@@ -187,6 +230,9 @@ def issue_plugin_session_claim(plugin_name: str, user_id: str | None, user_role:
     The claim contains {user_id, user_role, plugin, exp}.  Crucially it
     contains NO litellm bearer token — the plugin can only derive the
     caller's identity, not act as them against the proxy.
+
+    The token is <fernet-ciphertext>.<issuer-mac>, as in the fork (#280): the plugin can decrypt the Fernet layer with
+    its own key, but only the proxy can compute the MAC, so a plugin can read claims and never mint one.
     """
     claim: Final = {
         "plugin": plugin_name,
@@ -194,17 +240,42 @@ def issue_plugin_session_claim(plugin_name: str, user_id: str | None, user_role:
         "user_role": user_role or "",
         "exp": int(time.time()) + _CLAIM_TTL_SECONDS,
     }
-    if fips_mode_active():
-        return _fips_fernet_token(_fips_plugin_key(plugin_name), json.dumps(claim).encode())
-    return _plugin_fernet(plugin_name).encrypt(json.dumps(claim).encode()).decode()
+    ciphertext: Final = (
+        _fips_fernet_token(_fips_plugin_key(plugin_name), json.dumps(claim).encode())
+        if fips_mode_active()
+        else _plugin_fernet(plugin_name).encrypt(json.dumps(claim).encode()).decode()
+    )
+    return _sign_claim(plugin_name, ciphertext)
 
 
-def verify_plugin_session_claim(plugin_name: str, ciphertext: str) -> PluginSessionClaim:
+async def _live_user_role(user_id: str) -> str | None:
+    """The user's role read now from the database, not the claim (fork #280, C6.7): a demoted, disabled or removed
+    user fails verification at once instead of riding the claim's TTL."""
+    if not user_id:
+        return None
+    from litellm.proxy.proxy_server import prisma_client  # noqa: PLC0415  # startup owns the client
+
+    if prisma_client is None:
+        return None
+    try:
+        row: Final = await UserRepository(prisma_client).table.find_first(where={"user_id": user_id})
+    except Exception:  # noqa: BLE001  # an unreadable user row resolves no role, which refuses the claim
+        return None
+    if row is None or getattr(row, "disabled", False):
+        return None
+    return row.user_role
+
+
+async def verify_plugin_session_claim(plugin_name: str, token: str) -> PluginSessionClaim:
     """Verify and decode a plugin session claim.
 
-    Raises ValueError if the HMAC is invalid, the audience is wrong, or
-    the claim is expired.  Returns the decoded claim dict on success.
+    Raises ValueError unless the proxy issued it (the issuer MAC, checked before anything is decrypted), the Fernet
+    layer is intact, the audience matches, it has not expired, and its user still exists with a role. The returned
+    claim carries that freshly read role.
     """
+    if not _claim_signature_is_valid(plugin_name, token):
+        raise ValueError("Plugin session claim is not proxy-issued")
+    ciphertext: Final = token.rpartition(".")[0]
     try:
         raw: Final = _plugin_fernet(plugin_name).decrypt(ciphertext.encode(), ttl=_CLAIM_TTL_SECONDS)
         claim: Final = _PLUGIN_SESSION_CLAIM.validate_python(json.loads(raw))
@@ -215,7 +286,10 @@ def verify_plugin_session_claim(plugin_name: str, ciphertext: str) -> PluginSess
         raise ValueError("Plugin claim audience mismatch")
     if int(claim.get("exp", 0)) < int(time.time()):
         raise ValueError("Plugin session claim expired")
-    return claim
+    live_role: Final = await _live_user_role(str(claim.get("user_id") or ""))
+    if not live_role:
+        raise ValueError("Plugin session claim user is unknown, disabled, or removed")
+    return {**claim, "user_role": live_role}
 
 
 # ---------------------------------------------------------------------------
@@ -230,13 +304,28 @@ def register_plugins_from_config(general_settings: dict[str, object]) -> None:
     raw: Final = general_settings.get("plugins")
     entries: Final[list[object]] = raw if isinstance(raw, list) else []
     new_registry: Final = {p.name: p for p in (PluginConfig.model_validate(entry) for entry in entries)}
-    _plugin_registry.clear()
-    _plugin_registry.update(new_registry)
+    # One rebind, so a reader never sees a cleared or half-filled registry (fork #280, C10.2).
+    global _plugin_registry  # noqa: PLW0603
+    _plugin_registry = new_registry
 
 
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+def plugin_proxy_target_url(plugin_url: str, path: str, query: str) -> str:
+    """The upstream URL for a plugin-proxy request (fork #280, C4.3). ``..`` segments in the captured path are resolved
+    first, so ``/plugin-proxy/<name>/../../admin`` cannot climb out of the plugin's configured base URL however the
+    plugin's own server treats dot segments. A trailing slash is kept, since some upstreams treat /foo and /foo/
+    differently."""
+    resolved = posixpath.normpath("/" + path).lstrip("/")
+    if resolved == ".":
+        resolved = ""
+    if path.endswith("/") and resolved and not resolved.endswith("/"):
+        resolved += "/"
+    target: Final = f"{plugin_url.rstrip('/')}/{resolved}"
+    return f"{target}?{query}" if query else target
+
+
 @router.get("/api/plugins", tags=["plugins"])
 async def list_plugins(
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
@@ -321,10 +410,7 @@ async def plugin_proxy(
             status_code=404,
         )
 
-    target_url = f"{plugin.url.rstrip('/')}/{path}"
-    query: Final = request.url.query
-    if query:
-        target_url = f"{target_url}?{query}"
+    target_url: Final = plugin_proxy_target_url(plugin.url, path, request.url.query)
 
     body: Final = await request.body()
 
@@ -360,7 +446,7 @@ async def plugin_proxy(
         resp: Final = await handler.client.send(req, follow_redirects=False)
     except Exception:
         return Response(
-            content=f"Cannot connect to plugin '{plugin_name}' at {plugin.url}",
+            content=f"Cannot connect to plugin '{plugin_name}'.",
             status_code=502,
         )
 
