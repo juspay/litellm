@@ -269,6 +269,28 @@ async def test_admin_scope_authorizes_a_proxy_admin_from_the_fetched_jwks() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allow_unscoped", [None, "false"], ids=["unset", "false"])
+async def test_a_proxy_with_no_audience_or_issuer_refuses_a_jwt_unless_the_operator_accepts_unscoped_tokens(
+    monkeypatch: pytest.MonkeyPatch, allow_unscoped: str | None
+) -> None:
+    """With neither JWT_AUDIENCE nor JWT_ISSUER, any application sharing the IdP's signing keys could mint a token
+    this proxy trusts, so production refuses it (fork #280, C7.8). The unit suite opts in; this test does not."""
+    monkeypatch.delenv("JWT_AUDIENCE", raising=False)
+    monkeypatch.delenv("JWT_ISSUER", raising=False)
+    if allow_unscoped is None:
+        monkeypatch.delenv("LITELLM_JWT_ALLOW_UNSCOPED")
+    else:
+        monkeypatch.setenv("LITELLM_JWT_ALLOW_UNSCOPED", allow_unscoped)
+
+    outcome: Final = await _authorize(
+        _token({"sub": "admin-1", "scope": "litellm_proxy_admin"}), "/key/generate", UserApiKeyCache(), _Jwks()
+    )
+
+    assert outcome.denial is not None
+    assert "LITELLM_JWT_ALLOW_UNSCOPED" in str(auth_denial.denial_error(outcome.denial))
+
+
+@pytest.mark.asyncio
 async def test_a_cached_jwks_is_not_fetched_again() -> None:
     jwks: Final = _Jwks()
     cache: Final = UserApiKeyCache()

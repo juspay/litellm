@@ -396,6 +396,10 @@ def isolate_host_environment(isolated_aws_config_files: tuple[Path, Path]) -> It
         # configured deployment does. A test of the unset case deletes it.
         if not os.environ.get("LITELLM_SALT_KEY"):
             environment.setenv("LITELLM_SALT_KEY", UNIT_TEST_SALT_KEY)
+        # Most JWT tests sign tokens with no aud or iss for a proxy with no JWT_AUDIENCE or JWT_ISSUER, which production
+        # refuses unless the operator opts in (fork #280, C7.8). The suite opts in; a test of the refusal deletes it.
+        if not os.environ.get("LITELLM_JWT_ALLOW_UNSCOPED"):
+            environment.setenv("LITELLM_JWT_ALLOW_UNSCOPED", "true")
         yield
 
 
