@@ -164,6 +164,9 @@ pub async fn verify(
             .map_err(rejected);
     }
 
+    if settings.audience.is_none() && settings.issuer.is_none() && !settings.allow_unscoped {
+        return Err(VerifyDenial::Invalid(TokenError::ScopeRequired).into());
+    }
     let key = match global_key(host, header.kid.as_deref(), settings, now).await? {
         Ok(key) => key,
         Err(failure) => return Err(VerifyDenial::Key(failure).into()),
@@ -1083,6 +1086,8 @@ z3POqharHd7mXhrNdEhmcRexhPXJqAeTnpACXtV2PeBXXVfQqzK+ApDygw81M7yf
         PROVIDER.call_once(|| install_crypto_provider().unwrap());
         JwtSettings {
             public_key_urls: vec![JWKS.to_owned()],
+            // These tests exercise key selection and claim checks; the scoping refusal has its own test below.
+            allow_unscoped: true,
             ..JwtSettings::default()
         }
     }
@@ -1406,6 +1411,34 @@ z3POqharHd7mXhrNdEhmcRexhPXJqAeTnpACXtV2PeBXXVfQqzK+ApDygw81M7yf
             verified.map(|_| ()),
             expected.map_err(|error| VerifyDenial::Invalid(error).into())
         );
+    }
+
+    #[rstest]
+    #[case::unscoped_refused(None, None, false, Err(VerifyDenial::Invalid(TokenError::ScopeRequired).into()))]
+    #[case::unscoped_opted_in(None, None, true, Ok(()))]
+    #[case::audience_scopes_it(Some("proxy"), None, false, Ok(()))]
+    #[case::issuer_scopes_it(None, Some(ISSUER), false, Ok(()))]
+    #[tokio::test]
+    async fn the_global_path_needs_an_audience_or_issuer_unless_unscoped_tokens_are_accepted(
+        settings: JwtSettings,
+        #[case] audience: Option<&str>,
+        #[case] issuer: Option<&str>,
+        #[case] allow_unscoped: bool,
+        #[case] expected: Result<(), Error>,
+    ) {
+        // Fork #280: without JWT_AUDIENCE or JWT_ISSUER any application sharing the IdP's signing keys would be
+        // trusted, so the global path refuses unless LITELLM_JWT_ALLOW_UNSCOPED accepts that risk.
+        let settings = JwtSettings {
+            audience: audience.map(str::to_owned),
+            issuer: issuer.map(str::to_owned),
+            allow_unscoped,
+            ..settings
+        };
+        let host = host(&[(JWKS, jwks(&[rsa_jwk("k", RSA_A_N)]))]);
+
+        let verified = verify(&host, &rs256(Some("k"), json!({"aud": "proxy", "iss": ISSUER})), &settings, AT).await;
+
+        assert_eq!(verified.map(|_| ()), expected);
     }
 
     #[rstest]

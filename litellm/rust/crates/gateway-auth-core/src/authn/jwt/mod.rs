@@ -37,6 +37,10 @@ pub struct JwtSettings {
     pub audience: Option<String>,
     /// `JWT_ISSUER`
     pub issuer: Option<String>,
+    /// `LITELLM_JWT_ALLOW_UNSCOPED=true`: accept a global-path token when neither `audience` nor `issuer` is set.
+    /// Off by default, as in the fork (#280): without either, any application sharing the IdP signing keys would be
+    /// trusted.
+    pub allow_unscoped: bool,
     pub leeway_seconds: u64,
     /// `general_settings.role_permissions`
     pub role_permissions: Box<[RolePermissions]>,

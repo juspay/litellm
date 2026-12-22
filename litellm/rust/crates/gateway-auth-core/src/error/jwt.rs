@@ -159,6 +159,13 @@ pub enum TokenError {
     /// `_get_decode_options`' `ValueError`, for an issuer with neither audience nor opt-out.
     #[error("audience must be provided unless disable_audience_validation=True")]
     AudienceRequired,
+    /// The fork's `_build_decode_kwargs` refusal (#280): the global path with neither `JWT_AUDIENCE` nor `JWT_ISSUER`.
+    #[error(
+        "JWT auth is enabled but neither JWT_AUDIENCE nor JWT_ISSUER is configured. Refusing to accept unscoped \
+         tokens: any application sharing the IdP signing keys would be trusted. Set JWT_AUDIENCE (and ideally \
+         JWT_ISSUER) to scope this proxy, or set LITELLM_JWT_ALLOW_UNSCOPED=true to explicitly accept the risk."
+    )]
+    ScopeRequired,
 }
 
 /// Why the selected JWK cannot check the token's signature (`PyJWK` and `prepare_key`).

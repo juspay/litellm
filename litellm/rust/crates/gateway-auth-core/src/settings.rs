@@ -68,6 +68,7 @@ fn jwt_settings(
             .unwrap_or_default(),
         audience: jwt.audience.clone().or_else(|| env("JWT_AUDIENCE")),
         issuer: env("JWT_ISSUER"),
+        allow_unscoped: env("LITELLM_JWT_ALLOW_UNSCOPED").is_some_and(|value| value.eq_ignore_ascii_case("true")),
         leeway_seconds: 0,
         role_permissions: role_permissions.unwrap_or_default().into(),
         ..JwtSettings::default()
