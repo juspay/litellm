@@ -1659,8 +1659,9 @@ if MCP_AVAILABLE:
             verbose_proxy_logger.exception("Error registering mcp server: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={"error": f"Error registering mcp server: {e}"},
-            )
+                # The exception stays in the server log above; the caller gets a constant (fork #280, C10.4).
+                detail={"error": "Error registering mcp server."},
+            ) from None
         if isinstance(new_mcp_server, McpIdentifierConflict):
             raise_mcp_identifier_conflict(new_mcp_server)
         # Do NOT add to runtime registry — pending servers are not active
@@ -2097,7 +2098,7 @@ if MCP_AVAILABLE:
             verbose_proxy_logger.exception("Error creating mcp server: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={"error": f"Error creating mcp server: {e}"},
+                detail={"error": "Error creating mcp server."},  # the cause is logged (fork #280, C10.4)
             )
         if isinstance(new_mcp_server, McpIdentifierConflict):
             raise_mcp_identifier_conflict(new_mcp_server)
@@ -2293,7 +2294,7 @@ if MCP_AVAILABLE:
             verbose_proxy_logger.exception("Error caching temporary mcp server: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={"error": f"Error caching temporary mcp server: {e}"},
+                detail={"error": "Error caching temporary mcp server."},  # the cause is logged (fork #280, C10.4)
             )
 
         return _redact_mcp_credentials(temp_record)

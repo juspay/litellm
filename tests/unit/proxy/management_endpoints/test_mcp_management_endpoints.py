@@ -4553,6 +4553,8 @@ class TestAddMCPServerAtomicity:
                 await add_mcp_server(payload=payload, user_api_key_dict=admin)
 
         assert exc_info.value.status_code == 500
+        # The cause stays in the server log; the caller gets a constant (fork #280, C10.4).
+        assert exc_info.value.detail == {"error": "Error creating mcp server."}
         mock_manager.add_server.assert_not_awaited()
         mock_manager.reload_servers_from_database.assert_not_awaited()
 
