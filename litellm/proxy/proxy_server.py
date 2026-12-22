@@ -2878,6 +2878,45 @@ async def _unhandled_exception_response(request: Request, exc: Exception) -> Res
     )
 
 
+_UI_BINARY_ASSET_SUFFIXES: Final = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".eot")
+
+
+def _rewrite_ui_file_for_root_path(file_path: str, litellm_asset_prefix: str, server_root_path: str) -> None:
+    try:
+        with open(file_path, encoding="utf-8") as f:
+            content: Final = f.read()
+    except UnicodeDecodeError:
+        return
+    except OSError as read_error:
+        verbose_proxy_logger.warning("Failed to read UI file %s for server_root_path: %s", file_path, read_error)
+        return
+    modified_content: Final = content.replace(litellm_asset_prefix, server_root_path).replace(
+        "/litellm/.well-known/litellm-ui-config", f"{server_root_path}/.well-known/litellm-ui-config"
+    )
+    try:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(modified_content)
+    except OSError as write_error:
+        verbose_proxy_logger.warning("Failed to rewrite UI file %s for server_root_path: %s", file_path, write_error)
+
+
+def _rewrite_ui_files_for_root_path(ui_path: str, litellm_asset_prefix: str, server_root_path: str) -> None:
+    """Rewrite the packaged dashboard files in place so the asset prefix and the well-known config path honor
+    ``server_root_path``. A file whose realpath leaves the UI directory (a symlink planted inside it) is skipped, so
+    the rewrite never touches files outside it (fork #280)."""
+    real_ui_root: Final = os.path.realpath(ui_path)
+    for root, _dirs, files in os.walk(ui_path, followlinks=False):
+        for filename in files:
+            real_file_path = os.path.realpath(os.path.join(root, filename))
+            if os.path.commonpath((real_file_path, real_ui_root)) != real_ui_root:
+                verbose_proxy_logger.warning(
+                    "Skipping UI path rewrite for %s: resolved path escapes the UI directory", filename
+                )
+                continue
+            if not filename.endswith(_UI_BINARY_ASSET_SUFFIXES):
+                _rewrite_ui_file_for_root_path(real_file_path, litellm_asset_prefix, server_root_path)
+
+
 router: Final = APIRouter()
 
 
@@ -3112,46 +3151,7 @@ try:
                 ui_path,
             )
         else:
-            # Iterate through files in the UI directory
-            for root, dirs, files in os.walk(ui_path):
-                for filename in files:
-                    file_path = os.path.join(root, filename)
-                    # Skip binary files and files that don't need path replacement
-                    if filename.endswith(
-                        (
-                            ".png",
-                            ".jpg",
-                            ".jpeg",
-                            ".gif",
-                            ".ico",
-                            ".woff",
-                            ".woff2",
-                            ".ttf",
-                            ".eot",
-                        )
-                    ):
-                        continue
-                    try:
-                        with open(file_path, "r", encoding="utf-8") as f:
-                            content = f.read()
-
-                        # Replace the asset prefix with the server root path
-                        modified_content = content.replace(
-                            f"{litellm_asset_prefix}",
-                            f"{server_root_path}",
-                        )
-
-                        # Replace the /.well-known/litellm-ui-config with the server root path
-                        modified_content = modified_content.replace(
-                            "/litellm/.well-known/litellm-ui-config",
-                            f"{server_root_path}/.well-known/litellm-ui-config",
-                        )
-
-                        with open(file_path, "w", encoding="utf-8") as f:
-                            f.write(modified_content)
-                    except (UnicodeDecodeError, PermissionError, OSError):
-                        # Skip binary files or files we can't write to
-                        continue
+            _rewrite_ui_files_for_root_path(ui_path, litellm_asset_prefix, server_root_path)
 
     # # Mount the _next directory at the root level
     app.mount(
