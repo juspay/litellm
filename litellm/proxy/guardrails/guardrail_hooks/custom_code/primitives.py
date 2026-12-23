@@ -7,6 +7,7 @@ and provide safe, sandboxed functionality for common guardrail operations.
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
@@ -19,7 +20,7 @@ from typing_extensions import ReadOnly, TypedDict
 import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping
-from litellm.litellm_core_utils.url_utils import SSRFError, async_safe_get, validate_url
+from litellm.litellm_core_utils.url_utils import SSRFError, async_safe_get, url_host_is_listed, validate_url
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, get_async_httpx_client
 from litellm.types.llms.custom_http import httpxSpecialProvider
 
@@ -591,6 +592,12 @@ async def http_request(
 
     effective_timeout: Final = _HTTP_DEFAULT_TIMEOUT if timeout is None else min(max(0.1, timeout), _HTTP_MAX_TIMEOUT)
 
+    allowed_hosts: Final = _http_allowed_hosts()
+    if allowed_hosts and not url_host_is_listed(url, allowed_hosts):
+        return _http_error_response(
+            f"Host '{get_url_domain(url) or url}' is not in the guardrail HTTP allowlist ({_HTTP_ALLOWED_HOSTS_ENV})"
+        )
+
     client: Final = get_async_httpx_client(
         llm_provider=httpxSpecialProvider.GuardrailCallback,
         params={
@@ -600,7 +607,13 @@ async def http_request(
     )
 
     try:
-        response: Final = await _execute_http_request(client, normalized_method, url, headers, body, effective_timeout)
+        response: Final = (
+            await _execute_allowlisted_http_request(
+                client, normalized_method, url, headers, body, effective_timeout, allowed_hosts
+            )
+            if allowed_hosts
+            else await _execute_http_request(client, normalized_method, url, headers, body, effective_timeout)
+        )
         return _http_success_response(response)
 
     except SSRFError as e:
@@ -618,6 +631,58 @@ async def http_request(
     except Exception as e:
         verbose_proxy_logger.warning("Custom code http_request unexpected error: %s", e)
         return _http_error_response(f"Unexpected error: {e}")
+
+
+_HTTP_ALLOWED_HOSTS_ENV: Final = "CUSTOM_CODE_HTTP_ALLOWED_HOSTS"
+_HTTP_MAX_REDIRECTS: Final = 10
+
+
+def _http_allowed_hosts() -> frozenset[str]:
+    """CUSTOM_CODE_HTTP_ALLOWED_HOSTS (fork #280): comma-separated ``hostname`` or ``hostname:port`` entries. When set,
+    the HTTP primitives reach only these hosts, which are admin-trusted and may be internal; unset, every destination
+    is SSRF-validated as before."""
+    return frozenset(
+        entry.strip().lower() for entry in os.getenv(_HTTP_ALLOWED_HOSTS_ENV, "").split(",") if entry.strip()
+    )
+
+
+async def _execute_allowlisted_http_request(
+    client: AsyncHTTPHandler,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None,
+    body: JsonValue,
+    timeout: float,
+    allowed_hosts: frozenset[str],
+) -> httpx.Response:
+    """Send the request with every hop, redirects included, on a listed host. A listed host skips the private-range
+    check but is still pinned to its resolved address (HTTP is rewritten to the validated IP), so DNS rebinding cannot
+    move it after the check. A redirect to an unlisted host is returned to the caller, not followed."""
+    json_body, data_body = _prepare_http_body(body)
+    outbound_headers: Final = {name: value for name, value in (headers or {}).items() if name.lower() != "host"}
+    hop_url = url
+    for _ in range(_HTTP_MAX_REDIRECTS):
+        destination_url, host_header = await asyncio.to_thread(validate_url, hop_url, allowed_hosts)
+        request = client.client.build_request(
+            method,
+            destination_url,
+            headers={**outbound_headers, "Host": host_header},
+            json=json_body,
+            data=data_body,
+            timeout=timeout,
+        )
+        response = await client.client.send(request, follow_redirects=False)
+        location = response.headers.get("location") if response.is_redirect else None
+        if not location:
+            return response
+        next_url = str(httpx.URL(hop_url).join(location))
+        if not url_host_is_listed(next_url, allowed_hosts):
+            verbose_proxy_logger.warning(
+                "Custom code http_request refused a redirect to an unlisted host: %s", next_url
+            )
+            return response
+        hop_url = next_url
+    raise httpx.TooManyRedirects(f"Exceeded {_HTTP_MAX_REDIRECTS} redirects")
 
 
 async def _execute_http_request(

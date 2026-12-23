@@ -875,3 +875,47 @@ def test_config_without_timeout_uses_the_default():
         _initialize_from_config("custom-code-default-timeout", {}).execution_timeout
         == DEFAULT_EXECUTION_TIMEOUT_SECONDS
     )
+
+
+@pytest.mark.asyncio
+async def test_with_an_http_allowlist_a_listed_internal_host_is_reached(local_server, monkeypatch):
+    """CUSTOM_CODE_HTTP_ALLOWED_HOSTS hosts are admin-trusted and may be internal (fork #280)."""
+    monkeypatch.setenv("CUSTOM_CODE_HTTP_ALLOWED_HOSTS", f"127.0.0.1:{local_server.port}")
+    guardrail = _reporting_guardrail(f'http_get("http://127.0.0.1:{local_server.port}/marker")')
+
+    reason = await _block_reason(guardrail)
+
+    assert "status=200 body=marker error=None" in reason
+    assert local_server.hits == [("GET", "/marker")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["http_get", "http_post"])
+async def test_with_an_http_allowlist_an_unlisted_host_is_refused_before_any_request(
+    local_server, second_server, monkeypatch, call
+):
+    """Even a host user_url_allowed_hosts admits is refused when it is not on the guardrail allowlist."""
+    monkeypatch.setenv("CUSTOM_CODE_HTTP_ALLOWED_HOSTS", f"127.0.0.1:{local_server.port}")
+    monkeypatch.setattr(litellm, "user_url_allowed_hosts", [f"127.0.0.1:{second_server.port}"])
+    guardrail = _reporting_guardrail(f'{call}("http://127.0.0.1:{second_server.port}/marker")')
+
+    reason = await _block_reason(guardrail)
+
+    assert "not in the guardrail HTTP allowlist (CUSTOM_CODE_HTTP_ALLOWED_HOSTS)" in reason
+    assert second_server.hits == []
+
+
+@pytest.mark.asyncio
+async def test_with_an_http_allowlist_a_redirect_to_an_unlisted_host_is_not_followed(
+    local_server, second_server, monkeypatch
+):
+    monkeypatch.setenv("CUSTOM_CODE_HTTP_ALLOWED_HOSTS", f"127.0.0.1:{local_server.port}")
+    guardrail = _reporting_guardrail(
+        f'http_get("http://127.0.0.1:{local_server.port}/redirect-to/{second_server.port}")'
+    )
+
+    reason = await _block_reason(guardrail)
+
+    assert "status=302" in reason
+    assert local_server.hits == [("GET", f"/redirect-to/{second_server.port}")]
+    assert second_server.hits == []

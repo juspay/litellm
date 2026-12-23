@@ -23,6 +23,7 @@ Admins can opt out via two ``litellm`` globals (wired from proxy config):
 import asyncio
 import functools
 import socket
+from collections.abc import Collection
 from ipaddress import IPv6Address, ip_address, ip_network
 from typing import Final, Protocol
 from urllib.parse import quote, urlparse, urlsplit, urlunparse
@@ -326,14 +327,15 @@ def _sockaddr_host(sockaddr: _SockAddr) -> str:
     return host
 
 
-def _is_host_allowlisted(hostname: str, effective_port: int) -> bool:
-    """Check whether a host is in the admin-configured allowlist.
+def _is_host_allowlisted(hostname: str, effective_port: int, extra_allowed_hosts: Collection[str] = ()) -> bool:
+    """Check whether a host is in the admin-configured allowlist (``user_url_allowed_hosts`` plus any
+    ``extra_allowed_hosts`` the caller trusts).
 
     Admin entries may be ``hostname`` (any port) or ``hostname:port``. IPv6
     literals are written bracketed (``[::1]`` / ``[::1]:8080``). Matching
     is case-insensitive on the hostname.
     """
-    configured: Final[list[str]] = getattr(litellm, "user_url_allowed_hosts", []) or []
+    configured: Final[list[str]] = [*(getattr(litellm, "user_url_allowed_hosts", []) or []), *extra_allowed_hosts]
     if not configured:
         return False
     normalized_host: Final = _normalize_host(hostname)
@@ -343,7 +345,18 @@ def _is_host_allowlisted(hostname: str, effective_port: int) -> bool:
     return bool(candidates & allowlist)
 
 
-def validate_url(url: str) -> tuple[str, str]:
+def url_host_is_listed(url: str, entries: Collection[str]) -> bool:
+    """Whether ``url``'s host and effective port match one of ``entries`` (``hostname`` or ``hostname:port``)."""
+    parsed: Final = urlparse(url)
+    if not parsed.hostname:
+        return False
+    port: Final = parsed.port if parsed.port is not None else _default_port_for_scheme(parsed.scheme)
+    normalized_host: Final = _normalize_host(parsed.hostname)
+    host_repr: Final = f"[{normalized_host}]" if ":" in normalized_host else normalized_host
+    return bool({host_repr, f"{host_repr}:{port}"} & {_normalize_host(entry) for entry in entries if entry})
+
+
+def validate_url(url: str, extra_allowed_hosts: Collection[str] = ()) -> tuple[str, str]:
     """
     Validate a user-supplied URL and rewrite it to connect to a validated IP.
 
@@ -357,6 +370,8 @@ def validate_url(url: str) -> tuple[str, str]:
 
     Args:
         url: The user-supplied URL to validate.
+        extra_allowed_hosts: Hosts the caller trusts on top of ``user_url_allowed_hosts``: they skip the
+            blocked-networks check but are still resolved and pinned like any other host.
 
     Returns:
         Tuple of (rewritten_url, host_header).
@@ -381,7 +396,7 @@ def validate_url(url: str) -> tuple[str, str]:
     effective_port: Final = port if port is not None else default_port
     host_header: Final = _format_host_header(hostname, effective_port, default_port)
 
-    is_allowlisted: Final = _is_host_allowlisted(hostname, effective_port)
+    is_allowlisted: Final = _is_host_allowlisted(hostname, effective_port, extra_allowed_hosts)
 
     # Resolve hostname and validate ALL addresses
     try:
@@ -562,4 +577,3 @@ async def async_safe_get(client: _AsyncUrlFetcher, url: str, **kwargs: Unpack[_A
         # relative Location headers keep the original hostname.
         url = _extract_redirect_url(response, url)
     raise SSRFError("Too many redirects")
-
