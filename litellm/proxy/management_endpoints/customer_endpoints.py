@@ -19,7 +19,9 @@ from pydantic import BaseModel
 
 import litellm
 from litellm._logging import verbose_proxy_logger
+from litellm.litellm_core_utils.core_helpers import truncate_error_str
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
+from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 from litellm.proxy._types import *
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.management_endpoints.common_daily_activity import get_daily_activity
@@ -39,7 +41,6 @@ from litellm.types.proxy.management_endpoints.customer_endpoints import (
     DeleteCustomersResponse,
     UnblockUsersResponse,
 )
-from litellm.litellm_core_utils.core_helpers import truncate_error_str
 
 router = APIRouter()
 
@@ -351,9 +352,13 @@ async def new_end_user(
         _new_budget = new_budget_request(data)
         if _new_budget is not None:
             try:
+                budget_fields = _new_budget.model_dump(exclude_unset=True)
+                model_max_budget = budget_fields.get("model_max_budget")
+                if model_max_budget is not None:
+                    budget_fields["model_max_budget"] = safe_dumps(model_max_budget)
                 budget_record = await BudgetRepository(prisma_client).table.create(
                     data={
-                        **_new_budget.model_dump(exclude_unset=True),
+                        **budget_fields,
                         "created_by": user_api_key_dict.user_id or litellm_proxy_admin_name,  # type: ignore
                         "updated_by": user_api_key_dict.user_id or litellm_proxy_admin_name,
                     }

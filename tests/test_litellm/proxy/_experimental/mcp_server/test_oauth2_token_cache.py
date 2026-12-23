@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from litellm.litellm_core_utils.url_utils import SSRFError
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy._experimental.mcp_server.oauth2_token_cache import (
     MCPOAuth2TokenCache,
     resolve_mcp_auth,
@@ -32,6 +34,8 @@ def _server(**overrides) -> MCPServer:
         oauth2_flow="client_credentials",
     )
     defaults.update(overrides)
+    token_url = defaults["token_url"]
+    defaults.setdefault("preapproved_oauth_endpoints", frozenset({token_url} if token_url else ()))
     return MCPServer(**defaults)
 
 
@@ -51,7 +55,7 @@ async def test_resolve_mcp_auth_fetches_oauth2_token():
     """resolve_mcp_auth fetches a token via client_credentials when the server has OAuth2 config."""
     server = _server()
     mock_client = AsyncMock()
-    mock_client.post.return_value = _token_response("m2m-token-1")
+    mock_client.client.post.return_value = _token_response("m2m-token-1")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
@@ -60,8 +64,8 @@ async def test_resolve_mcp_auth_fetches_oauth2_token():
         result = await resolve_mcp_auth(server)
 
     assert result == "m2m-token-1"
-    mock_client.post.assert_called_once()
-    post_data = mock_client.post.call_args[1]["data"]
+    mock_client.client.post.assert_called_once()
+    post_data = mock_client.client.post.call_args[1]["data"]
     assert post_data["grant_type"] == "client_credentials"
     assert post_data["client_id"] == "cid"
     assert post_data["client_secret"] == "csec"
@@ -73,7 +77,7 @@ async def test_token_cached_across_calls():
     cache = MCPOAuth2TokenCache()
     server = _server()
     mock_client = AsyncMock()
-    mock_client.post.return_value = _token_response("cached-tok")
+    mock_client.client.post.return_value = _token_response("cached-tok")
 
     with (
         patch(
@@ -89,7 +93,7 @@ async def test_token_cached_across_calls():
         t2 = await resolve_mcp_auth(server)
 
     assert t1 == t2 == "cached-tok"
-    assert mock_client.post.call_count == 1
+    assert mock_client.client.post.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -143,7 +147,7 @@ async def test_http_error_raises_value_error():
         response=mock_response,
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = mock_response
+    mock_client.client.post.return_value = mock_response
 
     with (
         patch(
@@ -163,7 +167,7 @@ async def test_non_dict_response_raises_value_error():
     resp.json.return_value = ["not", "a", "dict"]
     resp.raise_for_status = MagicMock()
     mock_client = AsyncMock()
-    mock_client.post.return_value = resp
+    mock_client.client.post.return_value = resp
 
     with (
         patch(
@@ -183,7 +187,7 @@ async def test_client_credentials_uses_client_secret_basic_when_configured():
 
     server = _server(server_id="srv-basic", token_endpoint_auth_method="client_secret_basic")
     mock_client = AsyncMock()
-    mock_client.post.return_value = _token_response("m2m-basic")
+    mock_client.client.post.return_value = _token_response("m2m-basic")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
@@ -192,8 +196,94 @@ async def test_client_credentials_uses_client_secret_basic_when_configured():
         result = await resolve_mcp_auth(server)
 
     assert result == "m2m-basic"
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     assert kwargs["headers"]["Authorization"] == "Basic " + base64.b64encode(b"cid:csec").decode()
     assert "client_secret" not in kwargs["data"]
     assert "client_id" not in kwargs["data"]
     assert kwargs["data"]["grant_type"] == "client_credentials"
+
+
+def _handler_with_transport(seen: list[httpx.Request], route) -> AsyncHTTPHandler:
+    def _record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return route(request)
+
+    handler = AsyncHTTPHandler()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(_record), follow_redirects=True)
+    return handler
+
+
+def _redirect_to_metadata(request: httpx.Request) -> httpx.Response:
+    if request.url.host == "169.254.169.254":
+        return httpx.Response(200, json={"access_token": "imds-creds", "expires_in": 3600})
+    return httpx.Response(307, headers={"Location": "http://169.254.169.254/latest/meta-data/iam/"})
+
+
+def _token_ok(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"access_token": "m2m-ok", "expires_in": 3600})
+
+
+@pytest.mark.asyncio
+async def test_client_credentials_does_not_follow_token_endpoint_redirect_to_metadata():
+    seen: list[httpx.Request] = []
+    handler = _handler_with_transport(seen, _redirect_to_metadata)
+
+    with (
+        patch(
+            "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
+            return_value=handler,
+        ),
+        pytest.raises(ValueError, match="failed with status 307"),
+    ):
+        await MCPOAuth2TokenCache().async_get_token(_server(server_id="srv-redirect"))
+
+    assert [request.url.host for request in seen] == ["auth.example.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("discovered_token_url", "expected_hosts"),
+    [
+        ("http://10.0.0.5/token", []),
+        ("http://169.254.169.254/latest/meta-data/", []),
+        ("https://93.184.216.34/token", ["93.184.216.34"]),
+    ],
+)
+async def test_client_credentials_revalidates_discovered_token_url_at_request_time(
+    discovered_token_url, expected_hosts
+):
+    seen: list[httpx.Request] = []
+    handler = _handler_with_transport(seen, _token_ok)
+    server = _server(
+        server_id="srv-discovered",
+        token_url=discovered_token_url,
+        preapproved_oauth_endpoints=frozenset(),
+    )
+
+    with patch(
+        "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
+        return_value=handler,
+    ):
+        if expected_hosts:
+            assert await MCPOAuth2TokenCache().async_get_token(server) == "m2m-ok"
+        else:
+            with pytest.raises(SSRFError):
+                await MCPOAuth2TokenCache().async_get_token(server)
+
+    assert [request.url.host for request in seen] == expected_hosts
+
+
+@pytest.mark.asyncio
+async def test_client_credentials_uses_admin_configured_private_token_url_as_written():
+    seen: list[httpx.Request] = []
+    handler = _handler_with_transport(seen, _token_ok)
+    server = _server(server_id="srv-admin-private", token_url="http://10.0.0.5:8443/realms/x/token")
+
+    with patch(
+        "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
+        return_value=handler,
+    ):
+        token = await MCPOAuth2TokenCache().async_get_token(server)
+
+    assert token == "m2m-ok"
+    assert [str(request.url) for request in seen] == ["http://10.0.0.5:8443/realms/x/token"]

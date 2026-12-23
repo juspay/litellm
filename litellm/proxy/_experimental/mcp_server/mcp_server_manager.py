@@ -46,7 +46,7 @@ from litellm.constants import (
 )
 from litellm.exceptions import BlockedPiiEntityError, GuardrailRaisedException
 from litellm.experimental_mcp_client.client import MCPClient, MCPSigV4Auth
-from litellm.litellm_core_utils.url_utils import SSRFError, async_safe_get
+from litellm.litellm_core_utils.url_utils import SSRFError, _origin_of, async_safe_get, async_validate_outbound_url
 from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
 from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import (
     MCPRequestHandler,
@@ -603,6 +603,20 @@ def _create_elicitation_callback():
     return _elicitation_callback
 
 
+def _preapproved_oauth_endpoints(
+    *,
+    server_url: str | None,
+    explicit_endpoints: tuple[str | None, ...],
+    discovered: MCPOAuthMetadata | None,
+) -> frozenset[str]:
+    server_origin = _origin_of(server_url, allow_userinfo=True) if server_url else None
+    discovered_endpoints = (discovered.token_url, discovered.registration_url) if discovered else ()
+    same_origin_discovered = frozenset(
+        url for url in discovered_endpoints if url and server_origin is not None and _origin_of(url) == server_origin
+    )
+    return frozenset(url for url in explicit_endpoints if url) | same_origin_discovered
+
+
 class MCPServerManager:
     _STDIO_ENV_TEMPLATE_PATTERN = re.compile(r"^\$\{(X-[^}]+)\}$")
 
@@ -844,9 +858,12 @@ class MCPServerManager:
                     server_config.get("token_url"),
                 )
             ):
-                mcp_oauth_metadata = await self._descovery_metadata(
-                    server_url=server_url,
-                    allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                mcp_oauth_metadata = await self._without_refused_endpoints(
+                    await self._descovery_metadata(
+                        server_url=server_url,
+                        allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                    ),
+                    server_url,
                 )
             else:
                 mcp_oauth_metadata = None
@@ -860,6 +877,15 @@ class MCPServerManager:
             )
             resolved_registration_url = server_config.get("registration_url") or (
                 mcp_oauth_metadata.registration_url if mcp_oauth_metadata else None
+            )
+            preapproved_oauth_endpoints = _preapproved_oauth_endpoints(
+                server_url=server_url,
+                explicit_endpoints=(
+                    server_config.get("token_url"),
+                    server_config.get("registration_url"),
+                    server_config.get("token_exchange_endpoint"),
+                ),
+                discovered=mcp_oauth_metadata,
             )
 
             new_server = MCPServer(
@@ -887,6 +913,7 @@ class MCPServerManager:
                 authorization_url=resolved_authorization_url,
                 token_url=resolved_token_url,
                 registration_url=resolved_registration_url,
+                preapproved_oauth_endpoints=preapproved_oauth_endpoints,
                 token_endpoint_auth_method=server_config.get("token_endpoint_auth_method", None),
                 # TODO: utility fn the default values
                 transport=server_config.get("transport", MCPTransport.http),
@@ -1232,13 +1259,30 @@ class MCPServerManager:
                 mcp_server.token_url,
             )
         )
+        admin_registered = mcp_server.submitted_by is None and mcp_server.submitted_at is None
         mcp_oauth_metadata = (
-            await self._descovery_metadata(
-                server_url=server_url,  # type: ignore[arg-type]
-                allow_origin_fallback=auth_type == MCPAuth.oauth2,
+            await self._without_refused_endpoints(
+                await self._descovery_metadata(
+                    server_url=server_url,  # type: ignore[arg-type]
+                    allow_origin_fallback=auth_type == MCPAuth.oauth2,
+                ),
+                server_url if admin_registered else None,
             )
             if needs_discovery
             else None
+        )
+        preapproved_oauth_endpoints = (
+            _preapproved_oauth_endpoints(
+                server_url=server_url,
+                explicit_endpoints=(
+                    mcp_server.token_url,
+                    mcp_server.registration_url,
+                    credentials_dict.get("token_exchange_endpoint") if credentials_dict else None,
+                ),
+                discovered=mcp_oauth_metadata,
+            )
+            if admin_registered
+            else frozenset()
         )
 
         resolved_scopes = scopes or (mcp_oauth_metadata.scopes if mcp_oauth_metadata else None)
@@ -1272,6 +1316,7 @@ class MCPServerManager:
             authorization_url=mcp_server.authorization_url or getattr(mcp_oauth_metadata, "authorization_url", None),
             token_url=mcp_server.token_url or getattr(mcp_oauth_metadata, "token_url", None),
             registration_url=mcp_server.registration_url or getattr(mcp_oauth_metadata, "registration_url", None),
+            preapproved_oauth_endpoints=preapproved_oauth_endpoints,
             token_endpoint_auth_method=(
                 credentials_dict.get("token_endpoint_auth_method") if credentials_dict else None
             ),
@@ -2675,6 +2720,39 @@ class MCPServerManager:
             return await client.get(url, follow_redirects=False)
         return await async_safe_get(client, url)
 
+    async def _without_refused_endpoints(
+        self,
+        metadata: MCPOAuthMetadata | None,
+        server_url: str | None,
+    ) -> MCPOAuthMetadata | None:
+        """Discard discovered OAuth endpoints that fail SSRF validation.
+
+        A compromised or malicious MCP server can point its discovery
+        document's token/registration endpoints anywhere, including the
+        cloud metadata address. Endpoints the server itself advertised must
+        either share the server's origin or pass outbound URL validation
+        before the proxy will ever contact them.
+        """
+        if metadata is None:
+            return None
+        approved_origin = _origin_of(server_url, allow_userinfo=True) if server_url else None
+        refused = {}
+        for field, url in (
+            ("token_url", metadata.token_url),
+            ("registration_url", metadata.registration_url),
+        ):
+            if not url:
+                continue
+            try:
+                origin = _origin_of(url)
+                if origin is not None and origin == approved_origin:
+                    continue
+                await async_validate_outbound_url(url)
+            except SSRFError as e:
+                verbose_logger.warning("MCP OAuth discovery: discarding the discovered %s: %s", field, e)
+                refused[field] = None
+        return metadata.model_copy(update=refused) if refused else metadata
+
     async def _descovery_metadata(
         self,
         server_url: str,
@@ -2691,8 +2769,7 @@ class MCPServerManager:
         """
 
         try:
-            client = get_async_httpx_client(llm_provider=httpxSpecialProvider.MCP)
-            response = await client.get(server_url)
+            response = await self._fetch_oauth_discovery_url(server_url, server_url)
             response.raise_for_status()
             (
                 authorization_servers,

@@ -236,7 +236,7 @@ async def test_list_my_keys_filters_active_no_rotation(mock_prisma, mock_slack):
     resp = await sae.list_service_accounts(
         status="my_keys",
         owner_user_id="owner-1",
-        user_api_key_dict=UserAPIKeyAuth(user_id="admin"),
+        user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.PROXY_ADMIN),
     )
 
     call_where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
@@ -251,6 +251,45 @@ async def test_list_my_keys_filters_active_no_rotation(mock_prisma, mock_slack):
 
 
 @pytest.mark.asyncio
+async def test_list_my_keys_non_admin_scoped_to_caller_not_body_param(mock_prisma, mock_slack):
+    """Regression (echo-scan #1): a non-admin caller must not be able to widen
+    or redirect owner scoping via owner_user_id, and must never see SAs they
+    do not own. The where-clause owner filter comes from the authenticated
+    principal."""
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[])
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[])
+
+    await sae.list_service_accounts(
+        status="my_keys",
+        owner_user_id="someone-else",
+        user_api_key_dict=UserAPIKeyAuth(user_id="real-caller", user_role=LitellmUserRoles.INTERNAL_USER),
+    )
+
+    call_where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
+    assert call_where["owner_ids"] == {"has": "real-caller"}
+
+
+@pytest.mark.asyncio
+async def test_list_my_keys_non_admin_without_owner_param_still_scoped(mock_prisma, mock_slack):
+    """Regression (echo-scan #1): omitting owner_user_id used to drop owner
+    scoping entirely, exposing every tenant's SAs and key metadata."""
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[])
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[])
+
+    await sae.list_service_accounts(
+        status="my_keys",
+        user_api_key_dict=UserAPIKeyAuth(user_id="real-caller", user_role=LitellmUserRoles.INTERNAL_USER),
+    )
+
+    call_where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
+    assert call_where["owner_ids"] == {"has": "real-caller"}
+
+
+@pytest.mark.asyncio
 async def test_list_creation_requests(mock_prisma, mock_slack):
     from unittest.mock import AsyncMock
 
@@ -259,12 +298,84 @@ async def test_list_creation_requests(mock_prisma, mock_slack):
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[])
 
     resp = await sae.list_service_accounts(
-        status="creation_requests", user_api_key_dict=UserAPIKeyAuth(user_id="admin")
+        status="creation_requests", user_api_key_dict=_admin_auth()
     )
     where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
     assert where == {"is_active": False, "is_key_rotation_requested": False}
     assert resp.service_accounts[0].user_id == "sa-pending"
     assert resp.service_accounts[0].keys == []
+
+
+@pytest.mark.asyncio
+async def test_list_request_queues_non_admin_forbidden(mock_prisma, mock_slack):
+    """Regression (echo-scan #1): the request queues are admin-only."""
+    for status in ("creation_requests", "rotation_requests"):
+        with pytest.raises(Exception) as exc_info:
+            await sae.list_service_accounts(
+                status=status,
+                user_api_key_dict=UserAPIKeyAuth(user_id="pleb", user_role=LitellmUserRoles.INTERNAL_USER),
+            )
+        assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_request_queues_view_only_admin_allowed(mock_prisma, mock_slack):
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[])
+    view_only = UserAPIKeyAuth(user_id="viewer", user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY)
+
+    for status, expected_where in (
+        ("creation_requests", {"is_active": False, "is_key_rotation_requested": False}),
+        ("rotation_requests", {"is_active": True, "is_key_rotation_requested": True}),
+    ):
+        await sae.list_service_accounts(status=status, user_api_key_dict=view_only)
+        assert mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"] == expected_where
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", [LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY])
+async def test_list_my_keys_admin_without_owner_param_lists_all(mock_prisma, mock_slack, role):
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[])
+
+    await sae.list_service_accounts(status="my_keys", user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=role))
+
+    call_where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
+    assert call_where == {"is_active": True, "is_key_rotation_requested": False}
+
+
+@pytest.mark.asyncio
+async def test_list_my_keys_view_only_admin_may_scope_to_named_owner(mock_prisma, mock_slack):
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[])
+
+    await sae.list_service_accounts(
+        status="my_keys",
+        owner_user_id="owner-9",
+        user_api_key_dict=UserAPIKeyAuth(user_id="viewer", user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY),
+    )
+
+    call_where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
+    assert call_where["owner_ids"] == {"has": "owner-9"}
+
+
+@pytest.mark.asyncio
+async def test_list_my_keys_non_admin_without_user_id_returns_empty_without_query(mock_prisma, mock_slack):
+    from unittest.mock import AsyncMock
+
+    mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[_make_sa(is_active=True)])
+
+    resp = await sae.list_service_accounts(
+        status="my_keys",
+        owner_user_id="owner-1",
+        user_api_key_dict=UserAPIKeyAuth(user_id=None, user_role=LitellmUserRoles.INTERNAL_USER),
+    )
+
+    assert resp.service_accounts == []
+    mock_prisma.db.litellm_serviceaccounttable.find_many.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -275,7 +386,7 @@ async def test_list_rotation_requests(mock_prisma, mock_slack):
     mock_prisma.db.litellm_serviceaccounttable.find_many = AsyncMock(return_value=[sa])
     mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
 
-    await sae.list_service_accounts(status="rotation_requests", user_api_key_dict=UserAPIKeyAuth(user_id="admin"))
+    await sae.list_service_accounts(status="rotation_requests", user_api_key_dict=_admin_auth())
     where = mock_prisma.db.litellm_serviceaccounttable.find_many.call_args.kwargs["where"]
     assert where == {"is_active": True, "is_key_rotation_requested": True}
 
@@ -309,7 +420,7 @@ async def test_request_rotation_happy(mock_prisma, mock_slack):
     mock_prisma.db.litellm_serviceaccounttable.update.assert_called_once()
     update_kwargs = mock_prisma.db.litellm_serviceaccounttable.update.call_args.kwargs
     assert update_kwargs["where"] == {"user_id": "sa-1"}
-    assert update_kwargs["data"] == {"is_key_rotation_requested": True}
+    assert update_kwargs["data"] == {"is_key_rotation_requested": True, "requester": "owner-1"}
 
 
 @pytest.mark.asyncio
@@ -392,6 +503,121 @@ async def test_approve_non_admin_403(mock_prisma, mock_key_helpers, mock_slack):
             user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.INTERNAL_USER),
         )
     assert "403" in str(e.value) or "proxy admin" in str(e.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_approve_self_approval_forbidden(mock_prisma, mock_key_helpers, mock_slack):
+    """Regression (echo-scan #13): separation of duties — an admin who is also
+    the requester must not approve (and thereby mint/receive) their own key."""
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-self", is_active=True, is_key_rotation_requested=True, requester="admin-req")
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[])
+
+    with pytest.raises(Exception) as e:
+        await sae.approve_service_account(
+            data=ApproveServiceAccountRequest(user_id="sa-self", duration="30d"),
+            user_api_key_dict=UserAPIKeyAuth(user_id="admin-req", user_role=LitellmUserRoles.PROXY_ADMIN),
+        )
+    assert "403" in str(e.value) or "separation" in str(e.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_approve_other_requester_allowed(mock_prisma, mock_key_helpers, mock_slack, mock_add_user_to_team):
+    """A different admin approving a request filed by someone else still works."""
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-ok", is_active=True, is_key_rotation_requested=True, requester="requester-1")
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
+    mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
+
+    resp = await sae.approve_service_account(
+        data=ApproveServiceAccountRequest(user_id="sa-ok", duration="30d"),
+        user_api_key_dict=UserAPIKeyAuth(user_id="other-admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+    assert resp is not None
+
+
+@pytest.mark.asyncio
+async def test_approve_rotation_self_approval_binds_to_rotation_requester(mock_prisma, mock_key_helpers, mock_slack):
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-rot", owner_ids=["admin-owner", "owner-2"], is_active=True, requester="creator")
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
+    admin_owner = _admin_auth(user_id="admin-owner")
+
+    await sae.request_service_account_rotation(
+        data=RequestRotationRequest(user_id="sa-rot", requested_by_user_id="admin-owner"),
+        user_api_key_dict=admin_owner,
+    )
+    persisted = mock_prisma.db.litellm_serviceaccounttable.update.call_args.kwargs["data"]
+    pending_sa = _make_sa(
+        user_id="sa-rot",
+        owner_ids=["admin-owner", "owner-2"],
+        is_active=True,
+        is_key_rotation_requested=True,
+        requester=persisted["requester"],
+    )
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=pending_sa)
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
+    mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
+
+    with pytest.raises(Exception) as e:
+        await sae.approve_service_account(
+            data=ApproveServiceAccountRequest(user_id="sa-rot", duration="30d"),
+            user_api_key_dict=admin_owner,
+        )
+    assert e.value.status_code == 403
+    mock_prisma.db.litellm_verificationtoken.update.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approve_unknown_requester_fails_closed_for_non_master_admin(mock_prisma, mock_key_helpers, mock_slack):
+    from unittest.mock import AsyncMock
+
+    sa = _make_sa(user_id="sa-legacy", is_active=True, is_key_rotation_requested=True)
+    sa.requester = None
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
+    mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
+
+    with pytest.raises(Exception) as e:
+        await sae.approve_service_account(
+            data=ApproveServiceAccountRequest(user_id="sa-legacy", duration="30d"),
+            user_api_key_dict=_admin_auth(user_id="some-admin"),
+        )
+    assert e.value.status_code == 403
+    mock_prisma.db.litellm_verificationtoken.update.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approve_unknown_requester_allowed_for_master_key(mock_prisma, mock_key_helpers, mock_slack):
+    from unittest.mock import AsyncMock
+
+    from litellm.constants import LITELLM_PROXY_MASTER_KEY_ALIAS
+
+    sa = _make_sa(user_id="sa-legacy", is_active=True, is_key_rotation_requested=True)
+    sa.requester = None
+    mock_prisma.db.litellm_serviceaccounttable.find_unique = AsyncMock(return_value=sa)
+    mock_prisma.db.litellm_serviceaccounttable.update = AsyncMock()
+    mock_prisma.db.litellm_verificationtoken.find_many = AsyncMock(return_value=[_make_key()])
+    mock_prisma.db.litellm_verificationtoken.update = AsyncMock()
+
+    resp = await sae.approve_service_account(
+        data=ApproveServiceAccountRequest(user_id="sa-legacy", duration="30d"),
+        user_api_key_dict=UserAPIKeyAuth(
+            api_key=LITELLM_PROXY_MASTER_KEY_ALIAS,
+            user_id="default_user_id",
+            user_role=LitellmUserRoles.PROXY_ADMIN,
+        ),
+    )
+
+    assert resp.key_id == "tok-1"
+    mock_prisma.db.litellm_verificationtoken.update.assert_awaited_once()
 
 
 @pytest.mark.asyncio

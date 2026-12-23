@@ -1,5 +1,5 @@
 {
-  "@typescript-eslint/no-explicit-any": 2003,
+  "@typescript-eslint/no-explicit-any": 1995,
   "complexity": 133,
   "max-depth": 60,
   "no-console": 18

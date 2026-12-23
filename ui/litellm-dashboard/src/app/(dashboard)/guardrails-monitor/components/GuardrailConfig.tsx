@@ -1,10 +1,4 @@
-import {
-  CheckCircleOutlined,
-  CodeOutlined,
-  PlayCircleOutlined,
-  RollbackOutlined,
-  SaveOutlined,
-} from "@ant-design/icons";
+import { CheckCircleOutlined, PlayCircleOutlined, RollbackOutlined, SaveOutlined } from "@ant-design/icons";
 import { Button, Input, Select, Switch } from "antd";
 import React, { useState } from "react";
 
@@ -29,8 +23,6 @@ const versions = [
 export function GuardrailConfig({ guardrailName, guardrailType, provider }: GuardrailConfigProps) {
   const [action, setAction] = useState("block");
   const [enabled, setEnabled] = useState(true);
-  const [customCode, setCustomCode] = useState("");
-  const [useCustomCode, setUseCustomCode] = useState(false);
   const [rerunStatus, setRerunStatus] = useState<"idle" | "running" | "success" | "error">("idle");
   const [version, setVersion] = useState("v3");
   const [showVersionHistory, setShowVersionHistory] = useState(false);
@@ -125,7 +117,6 @@ export function GuardrailConfig({ guardrailName, guardrailType, provider }: Guar
                 { value: "bedrock", label: "AWS Bedrock Guardrails" },
                 { value: "google", label: "Google Cloud AI Safety" },
                 { value: "litellm", label: "LiteLLM Built-in" },
-                { value: "custom", label: "Custom Code" },
               ]}
             />
           </div>
@@ -155,35 +146,6 @@ export function GuardrailConfig({ guardrailName, guardrailType, provider }: Guar
             <span className="text-sm text-gray-700">Guardrail enabled in production</span>
           </div>
         </div>
-      </div>
-
-      {/* Custom Code Override */}
-      <div className="bg-white border border-gray-200 rounded-lg p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-              <CodeOutlined className="text-gray-500" />
-              Custom Code Override
-            </h3>
-            <p className="text-xs text-gray-500 mt-0.5">Replace the built-in guardrail with custom evaluation code</p>
-          </div>
-          <Switch checked={useCustomCode} onChange={setUseCustomCode} />
-        </div>
-
-        {useCustomCode && (
-          <Input.TextArea
-            value={customCode}
-            onChange={(e) => setCustomCode(e.target.value)}
-            placeholder={`async def evaluate(input_text: str, context: dict) -> dict:
-    # Return {"score": 0.0-1.0, "passed": bool, "reason": str}
-    # Example:
-    if "banned_word" in input_text.lower():
-        return {"score": 0.1, "passed": False, "reason": "Banned word detected"}
-    return {"score": 0.9, "passed": True, "reason": "No violations"}`}
-            rows={10}
-            className="font-mono text-sm"
-          />
-        )}
       </div>
 
       {/* Re-run on Failing Logs */}

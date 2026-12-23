@@ -13,6 +13,7 @@ from litellm.proxy._experimental.mcp_server.auth.token_endpoint_auth import (
     build_token_endpoint_client_auth,
     normalize_token_endpoint_auth_method,
 )
+from litellm.proxy._experimental.mcp_server.oauth_utils import post_to_oauth_endpoint
 from litellm.proxy._types import (
     LiteLLM_MCPServerTable,
     LiteLLM_ObjectPermissionTable,
@@ -1042,12 +1043,13 @@ async def refresh_user_oauth_token(
             **client_auth.body,
         }
         async_client = get_async_httpx_client(llm_provider=httpxSpecialProvider.Oauth2Check)
-        response = await async_client.post(
+        response = await post_to_oauth_endpoint(
+            async_client,
             token_url,
-            headers={"Accept": "application/json", **client_auth.headers},
+            preapproved=token_url in getattr(server, "preapproved_oauth_endpoints", frozenset()),
             data=token_data,
+            headers={"Accept": "application/json", **client_auth.headers},
         )
-        response.raise_for_status()
         body: Dict[str, Any] = response.json()
     except Exception as exc:
         verbose_proxy_logger.warning(

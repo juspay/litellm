@@ -1,8 +1,8 @@
+import json
 #### Search Endpoints #####
 
-import orjson
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy._types import *
@@ -15,25 +15,25 @@ router = APIRouter()
 @router.post(
     "/v1/search/{search_tool_name}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 @router.post(
     "/search/{search_tool_name}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 @router.post(
     "/v1/search",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 @router.post(
     "/search",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 async def search(
@@ -126,7 +126,7 @@ async def search(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body)
+    data = json.loads(body)
 
     # If search_tool_name is provided in URL path, use it (takes precedence over body)
     if search_tool_name is not None:
@@ -238,13 +238,13 @@ async def search(
 @router.get(
     "/v1/search/tools",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 @router.get(
     "/search/tools",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["search"],
 )
 async def list_search_tools(

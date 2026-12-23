@@ -41,3 +41,32 @@ def test_initialize_presidio_guardrail():
         == SupportedGuardrailIntegrations.PRESIDIO.value
     )
     assert result["litellm_params"].mode == "pre_call"
+
+
+def test_config_custom_code_guardrail_fails_at_initialization():
+    from litellm.proxy.guardrails.guardrail_registry import (
+        IN_MEMORY_GUARDRAIL_HANDLER,
+        guardrail_class_registry,
+        guardrail_initializer_registry,
+    )
+    from litellm.proxy.guardrails.init_guardrails import init_guardrails_v2
+
+    assert "custom_code" not in guardrail_initializer_registry
+    assert "custom_code" not in guardrail_class_registry
+    in_memory_before = dict(IN_MEMORY_GUARDRAIL_HANDLER.IN_MEMORY_GUARDRAILS)
+
+    with pytest.raises(ValueError, match="custom_code guardrails are not supported in this build"):
+        init_guardrails_v2(
+            all_guardrails=[
+                {
+                    "guardrail_name": "legacy-custom-code",
+                    "litellm_params": {
+                        "guardrail": "custom_code",
+                        "mode": "pre_call",
+                        "custom_code": "def apply_guardrail(inputs, request_data, input_type):\n    return allow()",
+                    },
+                }
+            ]
+        )
+
+    assert IN_MEMORY_GUARDRAIL_HANDLER.IN_MEMORY_GUARDRAILS == in_memory_before

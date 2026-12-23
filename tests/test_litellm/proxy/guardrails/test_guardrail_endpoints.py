@@ -2082,3 +2082,98 @@ async def test_list_submissions_summary_counts_unaffected_by_filters(mocker):
     assert result.summary.total == 2  # unfiltered
     assert result.summary.pending_review == 1
     assert result.summary.active == 1
+
+
+def test_get_category_yaml_rejects_traversal_names():
+    """Regression (echo-scan #3): category_name must be a flat
+    [A-Za-z0-9_-]+ stem — no traversal, no extension, no separators."""
+    from litellm.proxy.guardrails.guardrail_endpoints import get_category_yaml
+
+    for bad in ("../../etc/passwd", "foo/bar", "foo.yaml", ".hidden", "a b", "a/b/c"):
+        try:
+            import asyncio
+
+            asyncio.get_event_loop().run_until_complete(get_category_yaml(bad))
+        except Exception as e:
+            # 400 from the HTTPException path is what we want
+            assert getattr(e, "status_code", 400) == 400
+        else:
+            pytest.fail(f"category_name {bad!r} was accepted")
+
+
+_CUSTOM_CODE_LITELLM_PARAMS = {
+    "guardrail": "custom_code",
+    "mode": "pre_call",
+    "custom_code": "def apply_guardrail(inputs, request_data, input_type):\n    return allow()",
+}
+
+
+def _custom_code_guardrail_calls():
+    return {
+        "create": lambda: create_guardrail(
+            CreateGuardrailRequest(guardrail={"guardrail_name": "cc", "litellm_params": _CUSTOM_CODE_LITELLM_PARAMS}),
+            user_api_key_dict=MOCK_ADMIN_USER,
+        ),
+        "update": lambda: update_guardrail(
+            "existing-id",
+            UpdateGuardrailRequest(guardrail={"guardrail_name": "cc", "litellm_params": _CUSTOM_CODE_LITELLM_PARAMS}),
+            user_api_key_dict=MOCK_ADMIN_USER,
+        ),
+        "patch": lambda: patch_guardrail(
+            "existing-id",
+            PatchGuardrailRequest(litellm_params=BaseLitellmParams(**_CUSTOM_CODE_LITELLM_PARAMS)),
+            user_api_key_dict=MOCK_ADMIN_USER,
+        ),
+        "register": lambda: register_guardrail(
+            RegisterGuardrailRequest(
+                guardrail_name="cc",
+                litellm_params=dict(_CUSTOM_CODE_LITELLM_PARAMS, api_base="https://x.example.com"),
+            ),
+            UserAPIKeyAuth(user_id="u1", user_email="a@b.com", team_id="team-1"),
+        ),
+    }
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "patch", "register"])
+@pytest.mark.asyncio
+async def test_custom_code_guardrail_is_rejected_with_400(operation, mocker):
+    mock_prisma = mocker.Mock()
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", mock_prisma)
+    mock_registry = mocker.Mock()
+    mocker.patch("litellm.proxy.guardrails.guardrail_endpoints.GUARDRAIL_REGISTRY", mock_registry)
+    mock_handler = mocker.Mock()
+    mocker.patch("litellm.proxy.guardrails.guardrail_registry.IN_MEMORY_GUARDRAIL_HANDLER", mock_handler)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _custom_code_guardrail_calls()[operation]()
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == (
+        "custom_code guardrails are not supported in this build: executing user-supplied code was removed"
+    )
+    assert mock_registry.mock_calls == []
+    assert mock_handler.mock_calls == []
+    assert mock_prisma.mock_calls == []
+
+
+def test_test_custom_code_endpoint_is_removed():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+    from litellm.proxy.guardrails.guardrail_endpoints import router
+
+    assert all(getattr(route, "path", None) != "/guardrails/test_custom_code" for route in router.routes)
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[user_api_key_auth] = lambda: MOCK_ADMIN_USER
+    response = TestClient(app).post(
+        "/guardrails/test_custom_code",
+        json={
+            "custom_code": "def apply_guardrail(inputs, request_data, input_type):\n    return allow()",
+            "test_input": {"texts": ["hi"]},
+        },
+    )
+
+    assert response.status_code in (404, 405)

@@ -1,9 +1,9 @@
 {
   "reportAny": {
-    "limit": 37484
+    "limit": 37444
   },
   "reportArgumentType": {
-    "limit": 2721
+    "limit": 2714
   },
   "reportAssignmentType": {
     "limit": 330
@@ -12,19 +12,19 @@
     "limit": 519
   },
   "reportCallIssue": {
-    "limit": 131
+    "limit": 130
   },
   "reportConstantRedefinition": {
     "limit": 59
   },
   "reportDeprecated": {
-    "limit": 326
+    "limit": 150
   },
   "reportDuplicateImport": {
     "limit": 39
   },
   "reportExplicitAny": {
-    "limit": 10397
+    "limit": 10344
   },
   "reportFunctionMemberAccess": {
     "limit": 11
@@ -57,13 +57,13 @@
     "limit": 5900
   },
   "reportMissingTypeArgument": {
-    "limit": 15918
+    "limit": 15912
   },
   "reportMissingTypeStubs": {
     "limit": 41
   },
   "reportOperatorIssue": {
-    "limit": 9
+    "limit": 8
   },
   "reportOptionalCall": {
     "limit": 7
@@ -72,7 +72,7 @@
     "limit": 6
   },
   "reportOptionalMemberAccess": {
-    "limit": 1086
+    "limit": 1074
   },
   "reportOptionalOperand": {
     "limit": 6
@@ -81,7 +81,7 @@
     "limit": 17
   },
   "reportPossiblyUnboundVariable": {
-    "limit": 78
+    "limit": 77
   },
   "reportPrivateUsage": {
     "limit": 2438
@@ -99,19 +99,19 @@
     "limit": 0
   },
   "reportUnknownArgumentType": {
-    "limit": 45905
+    "limit": 45898
   },
   "reportUnknownLambdaType": {
     "limit": 113
   },
   "reportUnknownMemberType": {
-    "limit": 40553
+    "limit": 40443
   },
   "reportUnknownParameterType": {
-    "limit": 20418
+    "limit": 20416
   },
   "reportUnknownVariableType": {
-    "limit": 32168
+    "limit": 32129
   },
   "reportUnnecessaryCast": {
     "limit": 177
@@ -123,10 +123,10 @@
     "limit": 7
   },
   "reportUnnecessaryIsInstance": {
-    "limit": 1212
+    "limit": 1206
   },
   "reportUntypedBaseClass": {
-    "limit": 165
+    "limit": 164
   },
   "reportUntypedFunctionDecorator": {
     "limit": 33

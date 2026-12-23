@@ -144,6 +144,25 @@ def test_token_exchange_falls_back_to_token_url_when_no_exchange_endpoint():
     assert spec.config.token_exchange_endpoint == "https://idp.example.com/token"
 
 
+@pytest.mark.parametrize(
+    ("preapproved", "expected"),
+    [(frozenset({"https://idp.example.com/token"}), True), (frozenset({"https://other.example.com/t"}), False)],
+)
+def test_token_exchange_endpoint_preapproval_comes_from_the_server(preapproved, expected):
+    spec = to_server_spec(
+        _server(
+            auth_type=MCPAuth.oauth2_token_exchange,
+            token_url="https://idp.example.com/token",
+            client_id="cid",
+            client_secret="csec",
+            preapproved_oauth_endpoints=preapproved,
+        )
+    )
+    assert spec is not None
+    assert isinstance(spec.config, TokenExchangeConfig)
+    assert spec.config.token_exchange_endpoint_preapproved is expected
+
+
 def test_token_exchange_with_creds_but_no_endpoint_is_owned_for_fail_closed():
     # An OBO server with client credentials but no endpoint is still owned by v2 (spec, not None) so
     # it fails closed at the exchanger (412) rather than silently deferring to v1 and connecting

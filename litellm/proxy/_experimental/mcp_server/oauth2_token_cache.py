@@ -30,6 +30,7 @@ from litellm.proxy._experimental.mcp_server.auth import token_exchange
 from litellm.proxy._experimental.mcp_server.auth.token_endpoint_auth import (
     build_token_endpoint_client_auth,
 )
+from litellm.proxy._experimental.mcp_server.oauth_utils import post_to_oauth_endpoint
 from litellm.types.llms.custom_http import httpxSpecialProvider
 
 if TYPE_CHECKING:
@@ -123,10 +124,14 @@ class MCPOAuth2TokenCache(InMemoryCache):
             server.server_id,
         )
 
-        post_kwargs = {"data": data, **({"headers": client_auth.headers} if client_auth.headers else {})}
         try:
-            response = await client.post(server.token_url, **post_kwargs)
-            response.raise_for_status()
+            response = await post_to_oauth_endpoint(
+                client,
+                server.token_url,
+                preapproved=server.token_url in server.preapproved_oauth_endpoints,
+                data=data,
+                headers=client_auth.headers,
+            )
         except httpx.HTTPStatusError as exc:
             raise ValueError(
                 f"OAuth2 token request for MCP server '{server.server_id}' "

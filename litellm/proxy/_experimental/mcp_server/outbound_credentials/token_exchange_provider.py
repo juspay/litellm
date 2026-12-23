@@ -52,10 +52,13 @@ def _oauth_error_code(response: httpx.Response) -> str | None:
 
 
 async def _post_exchange_endpoint(
-    url: str, form: dict[str, str], client_auth_headers: dict[str, str]
+    url: str, form: dict[str, str], client_auth_headers: dict[str, str], *, preapproved: bool
 ) -> dict[str, object] | None:
     from litellm.llms.custom_httpx.http_handler import (  # noqa: PLC0415
         get_async_httpx_client,  # pyright: ignore
+    )
+    from litellm.proxy._experimental.mcp_server.oauth_utils import (  # noqa: PLC0415
+        post_to_oauth_endpoint,
     )
     from litellm.types.llms.custom_http import httpxSpecialProvider  # noqa: PLC0415
 
@@ -66,8 +69,7 @@ async def _post_exchange_endpoint(
     headers = {"Accept": "application/json", **client_auth_headers}
     try:
         client = get_async_httpx_client(llm_provider=httpxSpecialProvider.MCP)  # pyright: ignore
-        response = await client.post(url, headers=headers, data=form)  # pyright: ignore
-        response.raise_for_status()  # pyright: ignore
+        response = await post_to_oauth_endpoint(client, url, preapproved=preapproved, data=form, headers=headers)
         parsed: object = response.json()  # pyright: ignore
     except httpx.HTTPStatusError as status_err:
         status_code = status_err.response.status_code

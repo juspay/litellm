@@ -5314,95 +5314,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/guardrails/test_custom_code": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Test Custom Code Guardrail
-         * @description Test custom code guardrail logic without creating a guardrail.
-         *
-         *     This endpoint allows admins to experiment with custom code guardrails by:
-         *     1. Compiling the provided code in a sandbox
-         *     2. Executing the apply_guardrail function with test input
-         *     3. Returning the result (allow/block/modify)
-         *
-         *     👉 [Custom Code Guardrail docs](https://docs.litellm.ai/docs/proxy/guardrails/custom_code_guardrail)
-         *
-         *     Example Request:
-         *     ```bash
-         *     curl -X POST "http://localhost:4000/guardrails/test_custom_code" \
-         *         -H "Authorization: Bearer <your_api_key>" \
-         *         -H "Content-Type: application/json" \
-         *         -d '{
-         *             "custom_code": "def apply_guardrail(inputs, request_data, input_type):\n    for text in inputs[\"texts\"]:\n        if regex_match(text, r\"\\d{3}-\\d{2}-\\d{4}\"):\n            return block(\"SSN detected\")\n    return allow()",
-         *             "test_input": {
-         *                 "texts": ["My SSN is 123-45-6789"]
-         *             },
-         *             "input_type": "request"
-         *         }'
-         *     ```
-         *
-         *     Example Success Response (blocked):
-         *     ```json
-         *     {
-         *         "success": true,
-         *         "result": {
-         *             "action": "block",
-         *             "reason": "SSN detected"
-         *         },
-         *         "error": null,
-         *         "error_type": null
-         *     }
-         *     ```
-         *
-         *     Example Success Response (allowed):
-         *     ```json
-         *     {
-         *         "success": true,
-         *         "result": {
-         *             "action": "allow"
-         *         },
-         *         "error": null,
-         *         "error_type": null
-         *     }
-         *     ```
-         *
-         *     Example Success Response (modified):
-         *     ```json
-         *     {
-         *         "success": true,
-         *         "result": {
-         *             "action": "modify",
-         *             "texts": ["My SSN is [REDACTED]"]
-         *         },
-         *         "error": null,
-         *         "error_type": null
-         *     }
-         *     ```
-         *
-         *     Example Error Response (compilation error):
-         *     ```json
-         *     {
-         *         "success": false,
-         *         "result": null,
-         *         "error": "Syntax error in custom code: invalid syntax (<guardrail>, line 1)",
-         *         "error_type": "compilation"
-         *     }
-         *     ```
-         */
-        post: operations["test_custom_code_guardrail_guardrails_test_custom_code_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/guardrails/ui/add_guardrail_settings": {
         parameters: {
             query?: never;
@@ -12484,6 +12395,10 @@ export interface paths {
          *     _activate_service_account_and_block_previous_keys (which flips
          *     is_active→True, is_key_rotation_requested→False, and blocks the SA's prior
          *     keys). The new key value is returned once.
+         *
+         *     Approving mints or extends service-account key material, so the handler
+         *     itself requires the full proxy-admin role rather than relying on route
+         *     allowlists or the external grid proxy to keep non-admins out.
          */
         post: operations["approve_service_account_service_account_approve_post"];
         delete?: never;
@@ -12538,6 +12453,10 @@ export interface paths {
          *           row (a rejected creation leaves an orphan user with no key).
          *         - rotation-pending: clear is_key_rotation_requested only — keep the SA
          *           active and its existing key intact.
+         *
+         *     Rejecting can delete the underlying LiteLLM user row, so the handler
+         *     itself requires the full proxy-admin role rather than relying on route
+         *     allowlists or the external grid proxy to keep non-admins out.
          */
         post: operations["reject_service_account_service_account_reject_post"];
         delete?: never;
@@ -12559,9 +12478,14 @@ export interface paths {
          * Request Service Account Rotation
          * @description Owner-side: file a key-rotation request for a service account.
          *
-         *     Flips is_key_rotation_requested False→True. The caller (requested_by_user_id)
+         *     Flips is_key_rotation_requested False→True. The authenticated caller
          *     must be in the SA's owner_ids. Only an active SA with no pending rotation
          *     can request one.
+         *
+         *     Authorization is enforced against the authenticated principal, never the
+         *     request body: a full proxy admin (the grid proxy delegation path) may file
+         *     on behalf of a named owner, but the named owner must still be in
+         *     owner_ids. Any other caller must themselves be an owner.
          */
         post: operations["request_service_account_rotation_service_account_request_rotation_post"];
         delete?: never;
@@ -21335,11 +21259,6 @@ export interface components {
              */
             credentials?: string | null;
             /**
-             * Custom Code
-             * @description Python-like code containing the apply_guardrail function for custom guardrail logic
-             */
-            custom_code?: string | null;
-            /**
              * Default On
              * @description Whether the guardrail is enabled by default
              */
@@ -21509,11 +21428,6 @@ export interface components {
              * @description Path to Google Cloud credentials JSON file or JSON string
              */
             credentials?: string | null;
-            /**
-             * Custom Code
-             * @description Python-like code containing the apply_guardrail function for custom guardrail logic
-             */
-            custom_code?: string | null;
             /**
              * Default On
              * @description Whether the guardrail is enabled by default
@@ -27277,11 +27191,6 @@ export interface components {
              */
             credentials?: string | null;
             /**
-             * Custom Code
-             * @description Python-like code containing the apply_guardrail function for custom guardrail logic
-             */
-            custom_code?: string | null;
-            /**
              * Default Action
              * @description Fallback decision when no rule matches
              * @default deny
@@ -32152,43 +32061,6 @@ export interface components {
             models: string[];
             /** Team Id */
             team_id: string;
-        };
-        /**
-         * TestCustomCodeGuardrailRequest
-         * @description Request model for testing custom code guardrails.
-         */
-        TestCustomCodeGuardrailRequest: {
-            /** Custom Code */
-            custom_code: string;
-            /**
-             * Input Type
-             * @default request
-             */
-            input_type: string;
-            /** Request Data */
-            request_data?: {
-                [key: string]: unknown;
-            } | null;
-            /** Test Input */
-            test_input: {
-                [key: string]: unknown;
-            };
-        };
-        /**
-         * TestCustomCodeGuardrailResponse
-         * @description Response model for testing custom code guardrails.
-         */
-        TestCustomCodeGuardrailResponse: {
-            /** Error */
-            error?: string | null;
-            /** Error Type */
-            error_type?: string | null;
-            /** Result */
-            result?: {
-                [key: string]: unknown;
-            } | null;
-            /** Success */
-            success: boolean;
         };
         /**
          * TestPoliciesAndGuardrailsRequest
@@ -41828,39 +41700,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    test_custom_code_guardrail_guardrails_test_custom_code_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TestCustomCodeGuardrailRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TestCustomCodeGuardrailResponse"];
                 };
             };
             /** @description Validation Error */

@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm._uuid import uuid
+from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 from litellm.proxy._types import *
 from litellm.proxy.auth.auth_checks import get_team_object, get_user_object
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -535,7 +536,7 @@ async def new_user(
             # A service account request must carry the requester's GPG public
             # key (the grid proxy validates + forwards it; defend-in-depth here)
             # so the issued key can be encrypted at approve time. The requester
-            # defaults to the calling user when not explicitly provided.
+            # is the calling user unless a proxy admin files on someone's behalf.
             from litellm.proxy.management_endpoints.service_account_endpoints import (
                 _validate_openpgp_public_key,
             )
@@ -543,7 +544,10 @@ async def new_user(
             service_account_fields["public_key"] = _validate_openpgp_public_key(
                 service_account_fields.get("public_key")
             )
-            if not service_account_fields.get("requester") and isinstance(user_api_key_dict, UserAPIKeyAuth):
+            if isinstance(user_api_key_dict, UserAPIKeyAuth) and (
+                user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN
+                or not service_account_fields.get("requester")
+            ):
                 service_account_fields["requester"] = user_api_key_dict.user_id
 
             create_data: dict = {"user_id": user_id, "owner_ids": owner_ids}
@@ -1606,6 +1610,66 @@ async def bulk_update_processed_users(
         raise HTTPException(status_code=500, detail={"error": str(e)})
 
 
+_BULK_ALL_USERS_SCALAR_COLUMNS = frozenset(
+    {
+        "user_alias",
+        "team_id",
+        "user_role",
+        "max_budget",
+        "soft_budget",
+        "spend",
+        "max_parallel_requests",
+        "tpm_limit",
+        "rpm_limit",
+        "budget_duration",
+        "budget_reset_at",
+    }
+)
+_BULK_ALL_USERS_STRING_ARRAY_COLUMNS = frozenset({"models", "allowed_cache_controls", "policies"})
+_BULK_ALL_USERS_JSON_COLUMNS = frozenset({"model_max_budget", "metadata"})
+_BULK_ALL_USERS_ALLOWED_COLUMNS = (
+    _BULK_ALL_USERS_SCALAR_COLUMNS | _BULK_ALL_USERS_STRING_ARRAY_COLUMNS | _BULK_ALL_USERS_JSON_COLUMNS
+)
+
+
+def _is_string_list(value: object) -> bool:
+    if not isinstance(value, list):
+        return False
+    return all(isinstance(item, str) for item in value)
+
+
+def _prepare_bulk_all_users_update_data(
+    non_default_values: dict,
+) -> dict:
+    unsupported_fields = sorted(field for field in non_default_values if field not in _BULK_ALL_USERS_ALLOWED_COLUMNS)
+    if unsupported_fields:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"Fields {', '.join(unsupported_fields)} are not supported with all_users=True. "
+                    "Use per-user updates via the 'users' list instead."
+                )
+            },
+        )
+
+    invalid_string_array_fields = sorted(
+        field
+        for field in _BULK_ALL_USERS_STRING_ARRAY_COLUMNS
+        if field in non_default_values and not _is_string_list(non_default_values[field])
+    )
+    if invalid_string_array_fields:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": f"Field '{invalid_string_array_fields[0]}' must be a list of strings."},
+        )
+
+    return {
+        field: (safe_dumps(value) if field in _BULK_ALL_USERS_JSON_COLUMNS and value is not None else value)
+        for field, value in non_default_values.items()
+    }
+
+
 @router.post(
     "/user/bulk_update",
     tags=["Internal User management"],
@@ -1728,6 +1792,8 @@ async def bulk_user_update(
         non_default_values.pop("user_id", None)
         non_default_values.pop("user_email", None)
 
+        bulk_update_data = _prepare_bulk_all_users_update_data(non_default_values)
+
         successful_updates = 0
         failed_updates = 0
         results: List[UserUpdateResult] = []
@@ -1736,7 +1802,7 @@ async def bulk_user_update(
             # Perform bulk database update
             await UserRepository(prisma_client).table.update_many(
                 where={},
-                data=non_default_values,  # Update all users
+                data=bulk_update_data,  # Update all users
             )
 
             # Create individual success results

@@ -2,7 +2,7 @@ import asyncio
 import traceback
 import uuid
 from datetime import datetime
-from typing import Any, List, Optional, Union, cast
+from typing import Any, Optional, Union, cast
 
 import litellm
 from litellm._logging import verbose_proxy_logger
@@ -19,6 +19,7 @@ from litellm.proxy.auth.auth_checks import (
     is_free_model,
     log_db_metrics,
 )
+from litellm.proxy.auth.auth_utils import is_authentication_failure
 from litellm.proxy.auth.route_checks import RouteChecks
 from litellm.proxy.litellm_pre_call_utils import LiteLLMProxyRequestSetup
 from litellm.proxy.spend_tracking.failure_payload_enricher import (
@@ -39,6 +40,10 @@ from litellm.types.utils import (
     StandardLoggingPayloadErrorInformation,
 )
 from litellm.utils import get_end_user_id_for_cost_tracking
+
+
+def _str_value(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 class _ProxyDBLogger(CustomLogger):
@@ -79,7 +84,7 @@ class _ProxyDBLogger(CustomLogger):
         Failures here are non-blocking — never let spend-log bookkeeping break
         the request's error path.
         """
-        if _ProxyDBLogger._should_track_errors_in_db() is False:
+        if _ProxyDBLogger._should_track_errors_in_db() is False or is_authentication_failure(kwargs.get("exception")):
             return
 
         base_call_id = kwargs.get("litellm_call_id")
@@ -114,15 +119,9 @@ class _ProxyDBLogger(CustomLogger):
             ):
                 return
 
-            sl_object: Optional[StandardLoggingPayload] = kwargs.get(
-                "standard_logging_object", None
-            )
-            error_information = (
-                sl_object.get("error_information") if sl_object is not None else None
-            )
-            error_information = _sanitize_error_information_for_spend_logs(
-                error_information
-            )
+            sl_object: StandardLoggingPayload | None = kwargs.get("standard_logging_object", None)
+            error_information = sl_object.get("error_information") if sl_object is not None else None
+            error_information = _sanitize_error_information_for_spend_logs(error_information)
 
             # Timing can arrive as None on the failure path (and
             # ``completion_start_time`` is frequently present-but-None in
@@ -147,9 +146,7 @@ class _ProxyDBLogger(CustomLogger):
             if litellm_params.get("litellm_metadata"):
                 failure_litellm_metadata = {**litellm_params["litellm_metadata"]}
                 failure_litellm_metadata["status"] = "failure"
-                if error_information and not failure_litellm_metadata.get(
-                    "error_information"
-                ):
+                if error_information and not failure_litellm_metadata.get("error_information"):
                     failure_litellm_metadata["error_information"] = error_information
                 failure_litellm_params["litellm_metadata"] = failure_litellm_metadata
 
@@ -157,8 +154,7 @@ class _ProxyDBLogger(CustomLogger):
                 **kwargs,
                 "litellm_call_id": attempt_request_id,
                 "litellm_params": failure_litellm_params,
-                "completion_start_time": kwargs.get("completion_start_time")
-                or end_time,
+                "completion_start_time": kwargs.get("completion_start_time") or end_time,
             }
 
             payload = get_logging_payload(
@@ -181,9 +177,7 @@ class _ProxyDBLogger(CustomLogger):
                 prisma_client=prisma_client,
             )
         except Exception:
-            verbose_proxy_logger.exception(
-                "async_log_failure_event: failed to write per-attempt failure spend log"
-            )
+            verbose_proxy_logger.exception("async_log_failure_event: failed to write per-attempt failure spend log")
 
     async def async_post_call_failure_hook(
         self,
@@ -206,7 +200,7 @@ class _ProxyDBLogger(CustomLogger):
                 )
 
         request_route = user_api_key_dict.request_route
-        if _ProxyDBLogger._should_track_errors_in_db() is False:
+        if _ProxyDBLogger._should_track_errors_in_db() is False or is_authentication_failure(original_exception):
             return
         elif request_route is not None and not (
             RouteChecks.is_llm_api_route(route=request_route) or RouteChecks.is_info_route(route=request_route)
@@ -247,7 +241,7 @@ class _ProxyDBLogger(CustomLogger):
         # Strip echoed request input + apply DB-size cap before storing in
         # the spend-log metadata column (LIT-2992). Result is never None
         # here because the input above is constructed non-None.
-        _error_information = cast(
+        _error_information = cast(  # cast-ok: built non-None from typed fields just above
             StandardLoggingPayloadErrorInformation,
             _sanitize_error_information_for_spend_logs(_error_information),
         )
@@ -312,9 +306,9 @@ class _ProxyDBLogger(CustomLogger):
         # before stripping ``litellm_logging_obj`` (this is the production
         # path). Fall back to resolving from the logging obj for direct
         # callers (tests), then to ``datetime.now()`` as last resort.
-        actual_start_time = request_data.get(
-            "_litellm_failure_start_time"
-        ) or resolve_failure_start_time(_litellm_logging_obj)
+        actual_start_time = request_data.get("_litellm_failure_start_time") or resolve_failure_start_time(
+            _litellm_logging_obj
+        )
 
         # A stream that broke mid-flight still billed the provider for the
         # chunks already delivered. ``post_call_failure_hook`` lifts that
@@ -367,10 +361,10 @@ class _ProxyDBLogger(CustomLogger):
                 metadata = await _ProxyDBLogger._enrich_failure_metadata_with_key_info(metadata=metadata)
                 _write_spend_metadata_to_kwargs(kwargs=kwargs, metadata=metadata)
             budget_reservation = _get_budget_reservation_from_metadata(metadata=metadata)
-            user_id = cast(Optional[str], metadata.get("user_api_key_user_id", None))
-            team_id = cast(Optional[str], metadata.get("user_api_key_team_id", None))
-            org_id = cast(Optional[str], metadata.get("user_api_key_org_id", None))
-            key_alias = cast(Optional[str], metadata.get("user_api_key_alias", None))
+            user_id = _str_value(metadata.get("user_api_key_user_id"))
+            team_id = _str_value(metadata.get("user_api_key_team_id"))
+            org_id = _str_value(metadata.get("user_api_key_org_id"))
+            key_alias = _str_value(metadata.get("user_api_key_alias"))
             end_user_max_budget = metadata.get("user_api_end_user_max_budget", None)
             sl_object: Optional[StandardLoggingPayload] = kwargs.get("standard_logging_object", None)
             response_cost = (
@@ -414,9 +408,7 @@ class _ProxyDBLogger(CustomLogger):
                         request_tags=tags,
                     )
 
-                    is_free_model_request = _is_free_model_cost_tracking_request(
-                        kwargs=kwargs
-                    )
+                    is_free_model_request = _is_free_model_cost_tracking_request(kwargs=kwargs)
 
                     # update cache (fire-and-forget for backward compat:
                     # cached object fields, soft budget alerts, etc.)
@@ -425,9 +417,7 @@ class _ProxyDBLogger(CustomLogger):
                             token=user_api_key,
                             user_id=user_id,
                             end_user_id=end_user_id,
-                            response_cost=0.0
-                            if is_free_model_request
-                            else response_cost,
+                            response_cost=0.0 if is_free_model_request else response_cost,
                             team_id=team_id,
                             parent_otel_span=parent_otel_span,
                             tags=tags,
@@ -619,9 +609,9 @@ def _get_budget_reservation_from_metadata(metadata: dict) -> Optional[dict]:
 
 
 def _get_request_tags_for_cost_tracking(
-    sl_object: Optional[StandardLoggingPayload],
+    sl_object: StandardLoggingPayload | None,
     metadata: dict,
-) -> Optional[List[str]]:
+) -> list[str] | None:
     if sl_object is not None:
         request_tags = sl_object.get("request_tags", None)
         if isinstance(request_tags, list):
@@ -635,7 +625,7 @@ def _get_request_tags_for_cost_tracking(
 
 
 def _is_free_model_cost_tracking_request(kwargs: dict) -> bool:
-    models_to_check: List[Any] = []
+    models_to_check: list[Any] = []
 
     request_model = kwargs.get("model")
     if request_model is not None:
@@ -654,9 +644,7 @@ def _is_free_model_cost_tracking_request(kwargs: dict) -> bool:
         if litellm_model_group is not None:
             models_to_check.append(litellm_model_group)
 
-    sl_object: Optional[StandardLoggingPayload] = kwargs.get(
-        "standard_logging_object", None
-    )
+    sl_object: StandardLoggingPayload | None = kwargs.get("standard_logging_object", None)
     if sl_object is not None:
         standard_model = sl_object.get("model")
         if standard_model is not None:
@@ -682,7 +670,7 @@ async def _update_database_and_spend_counters(
     end_time: Any,
     response_cost: float,
     budget_reservation: Optional[dict],
-    request_tags: Optional[List[str]] = None,
+    request_tags: list[str] | None = None,
 ) -> None:
     try:
         await proxy_logging_obj.db_spend_update_writer.update_database(

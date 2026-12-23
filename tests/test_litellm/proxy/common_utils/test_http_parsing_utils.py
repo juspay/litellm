@@ -3,7 +3,6 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -17,6 +16,7 @@ import litellm
 from litellm.proxy._types import ProxyException
 from litellm.proxy.common_utils.http_parsing_utils import (
     _is_form_content_type,
+    _is_unparsed_form_label,
     _read_request_body,
     _safe_get_request_headers,
     _safe_get_request_parsed_body,
@@ -39,7 +39,7 @@ async def test_request_body_caching():
     mock_request = MagicMock()
     test_data = {"key": "value"}
     # Use AsyncMock for the body method
-    mock_request.body = AsyncMock(return_value=orjson.dumps(test_data))
+    mock_request.body = AsyncMock(return_value=json.dumps(test_data).encode())
     mock_request.headers = {"content-type": "application/json"}
     mock_request.scope = {}
 
@@ -335,7 +335,7 @@ async def test_circular_reference_handling():
         "messages": [{"role": "user", "content": "Hello"}],
     }
 
-    mock_request.body = AsyncMock(return_value=orjson.dumps(initial_body))
+    mock_request.body = AsyncMock(return_value=json.dumps(initial_body).encode())
     mock_request.headers = {"content-type": "application/json"}
     mock_request.scope = {}
 
@@ -393,7 +393,9 @@ async def test_json_parsing_error_handling():
 
     assert exc_info.value.code == "400"
     assert "Invalid JSON payload" in exc_info.value.message
-    assert "trailing comma" in exc_info.value.message
+    with pytest.raises(json.JSONDecodeError) as stdlib_error:
+        json.loads(invalid_json_with_trailing_comma)
+    assert exc_info.value.message == f"Invalid JSON payload: {stdlib_error.value}"
 
     # Test case 2: Unquoted property name error
     mock_request2 = MagicMock()
@@ -445,56 +447,6 @@ async def test_json_parsing_error_handling():
     assert result["input"] == "Run available tools"
     assert len(result["tools"]) == 1
     assert result["tools"][0]["type"] == "mcp"
-
-
-def _make_json_request(body: bytes) -> MagicMock:
-    mock_request = MagicMock()
-    mock_request.body = AsyncMock(return_value=body)
-    mock_request.headers = {"content-type": "application/json"}
-    mock_request.scope = {}
-    return mock_request
-
-
-@pytest.mark.asyncio
-async def test_surrogate_repair_skipped_above_size_limit(monkeypatch):
-    """
-    The surrogate-repair fallback runs two full-body re.sub passes that block the
-    event loop on multi-MB malformed bodies. Above MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB
-    the repair must be skipped and the existing 400 raised immediately, while bodies
-    at or below the limit still get repaired.
-
-    `\\ud83d` is a lone high-surrogate escape: orjson rejects it, the json fallback
-    accepts it, so a body containing it is only salvaged when the repair path runs.
-    """
-    import litellm.proxy.common_utils.http_parsing_utils as http_parsing_utils
-
-    # Cap the repair at ~100 bytes so the test stays fast and independent of the default.
-    monkeypatch.setattr(
-        http_parsing_utils, "MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB", 100 / (1024 * 1024)
-    )
-
-    small_body = b'{"model":"gpt-4o","x":"\\ud83d"}'
-    assert len(small_body) <= 100
-    repaired = await _read_request_body(_make_json_request(small_body))
-    assert repaired["model"] == "gpt-4o"
-
-    padding = "a" * 200
-    large_body = (
-        b'{"model":"gpt-4o","pad":"' + padding.encode() + b'","x":"\\ud83d"}'
-    )
-    assert len(large_body) > 100
-    with pytest.raises(ProxyException) as exc_info:
-        await _read_request_body(_make_json_request(large_body))
-    assert exc_info.value.code == "400"
-    assert "Invalid JSON payload" in exc_info.value.message
-
-    # Disabling the cap (0) restores repair for the same large body, proving the cap
-    # — not the malformed content — is what short-circuits the repair.
-    monkeypatch.setattr(
-        http_parsing_utils, "MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB", 0
-    )
-    repaired_large = await _read_request_body(_make_json_request(large_body))
-    assert repaired_large["model"] == "gpt-4o"
 
 
 @pytest.mark.asyncio
@@ -779,7 +731,7 @@ async def test_request_body_with_html_script_tags():
         }
 
         mock_request = MagicMock()
-        mock_request.body = AsyncMock(return_value=orjson.dumps(test_payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(test_payload).encode())
         mock_request.headers = {"content-type": "application/json"}
         mock_request.scope = {}
 
@@ -957,7 +909,7 @@ class TestReadRequestBodyNonCanonicalContentType:
         payload = {"user_config": {"model_list": []}, "model": "x"}
 
         mock_request = MagicMock()
-        mock_request.body = AsyncMock(return_value=orjson.dumps(payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(payload).encode())
         mock_request.form = AsyncMock(return_value={})
         mock_request.headers = {"content-type": content_type}
         mock_request.scope = {}
@@ -1013,7 +965,7 @@ class TestGetRequestBody:
         payload = {"k": "v"}
         mock_request = MagicMock()
         mock_request.method = "POST"
-        mock_request.body = AsyncMock(return_value=orjson.dumps(payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(payload).encode())
         mock_request.headers = {"content-type": "application/json; charset=utf-8"}
         mock_request.scope = {}
 
@@ -1046,3 +998,179 @@ class TestGetRequestBody:
         mock_request = MagicMock()
         mock_request.method = "GET"
         assert await get_request_body(mock_request) == {}
+
+
+_SMUGGLED_FIELDS = {"model": "model-a", "api_base": "http://other-host"}
+_UNRECOGNIZED_FORM_LABELS = (
+    "multipart/form-data\x0c; boundary=x",
+    "multipart/form-data\xa0",
+    "Application/X-WWW-Form-Urlencoded\xa0; charset=utf-8",
+)
+
+
+def _starlette_request(body: bytes, content_type: str) -> Request:
+    chunks = iter((body,))
+
+    async def receive():
+        return {"type": "http.request", "body": next(chunks, b""), "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/rerank",
+        "headers": [(b"content-type", content_type.encode("latin-1"))],
+        "query_string": b"",
+    }
+    return Request(scope, receive)
+
+
+def _multipart_body(fields: dict, boundary: str) -> bytes:
+    parts = "".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+        for name, value in fields.items()
+    )
+    return f"{parts}--{boundary}--\r\n".encode()
+
+
+class TestUnparsedFormLabel:
+    @pytest.mark.parametrize("content_type", _UNRECOGNIZED_FORM_LABELS)
+    def test_label_starlette_cannot_parse_is_unparsed(self, content_type):
+        assert _is_form_content_type(content_type) is True
+        assert _is_unparsed_form_label(content_type) is True
+
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "multipart/form-data; boundary=x",
+            "Multipart/FORM-DATA; boundary=x",
+            "application/x-www-form-urlencoded",
+            "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
+            "application/json",
+        ],
+    )
+    def test_label_starlette_parses_is_not_unparsed(self, content_type):
+        assert _is_unparsed_form_label(content_type) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", _UNRECOGNIZED_FORM_LABELS)
+    async def test_auth_reads_json_body_that_starlette_form_leaves_unconsumed(self, content_type):
+        request = _starlette_request(json.dumps(_SMUGGLED_FIELDS).encode(), content_type)
+
+        assert dict(await _starlette_request(b"{}", content_type).form()) == {}
+        assert await _read_request_body(request=request) == _SMUGGLED_FIELDS
+
+    @pytest.mark.asyncio
+    async def test_auth_parses_mixed_case_canonical_label_as_form(self):
+        request = _starlette_request(_multipart_body(_SMUGGLED_FIELDS, "x"), "Multipart/FORM-DATA; boundary=x")
+
+        assert await _read_request_body(request=request) == _SMUGGLED_FIELDS
+
+    @pytest.mark.asyncio
+    async def test_auth_refuses_json_body_under_mixed_case_canonical_label(self):
+        request = _starlette_request(json.dumps(_SMUGGLED_FIELDS).encode(), "Multipart/FORM-DATA; boundary=x")
+
+        with pytest.raises(ProxyException) as exc_info:
+            await _read_request_body(request=request)
+        assert exc_info.value.code == "400"
+
+
+class TestFormHelpersUnparsedLabel:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", _UNRECOGNIZED_FORM_LABELS)
+    async def test_get_request_body_matches_auth_for_unrecognized_label(self, content_type):
+        body = json.dumps(_SMUGGLED_FIELDS).encode()
+
+        auth_read = await _read_request_body(_starlette_request(body, content_type))
+        handler_read = await get_request_body(_starlette_request(body, content_type))
+
+        assert handler_read == auth_read == _SMUGGLED_FIELDS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content_type", _UNRECOGNIZED_FORM_LABELS)
+    async def test_get_form_data_matches_auth_for_unrecognized_label(self, content_type):
+        body = json.dumps(_SMUGGLED_FIELDS).encode()
+
+        auth_read = await _read_request_body(_starlette_request(body, content_type))
+        handler_read = await get_form_data(_starlette_request(body, content_type))
+
+        assert handler_read == auth_read == _SMUGGLED_FIELDS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reader", [get_request_body, get_form_data])
+    async def test_form_helpers_parse_mixed_case_canonical_label_as_form(self, reader):
+        body = _multipart_body(_SMUGGLED_FIELDS, "x")
+        content_type = "Multipart/FORM-DATA; boundary=x"
+
+        auth_read = await _read_request_body(_starlette_request(body, content_type))
+        handler_read = await reader(_starlette_request(body, content_type))
+
+        assert handler_read == auth_read == _SMUGGLED_FIELDS
+
+
+_SMUGGLED_JSON = json.dumps(_SMUGGLED_FIELDS)
+
+
+class TestReadRequestBodyNonUtf8Json:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"\xff\xfe" + _SMUGGLED_JSON.encode("utf-16-le"), id="utf-16-le-bom"),
+            pytest.param(b"\xfe\xff" + _SMUGGLED_JSON.encode("utf-16-be"), id="utf-16-be-bom"),
+            pytest.param(_SMUGGLED_JSON.encode("utf-32"), id="utf-32-bom"),
+            pytest.param(_SMUGGLED_JSON.encode("utf-16-le"), id="utf-16-le-without-bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SMUGGLED_JSON.encode(), id="utf-8-bom"),
+        ],
+    )
+    async def test_auth_reads_what_starlette_request_json_reads(self, body):
+        request = _starlette_request(body, "application/json")
+
+        assert await _read_request_body(request) == _SMUGGLED_FIELDS
+        assert await request.json() == _SMUGGLED_FIELDS
+        assert _safe_get_request_parsed_body(request) == _SMUGGLED_FIELDS
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(
+                b'{"model":"model-a","api_base":"http://other-host","n":"x\xed\xa0\x80y"}',
+                id="utf-8-encoded-lone-surrogate",
+            ),
+            pytest.param(
+                b'{"model":"model-a","mo\xed\xa0\x80del":"model-b","api_base":"http://other-host"}',
+                id="utf-8-encoded-lone-surrogate-in-key",
+            ),
+            pytest.param(
+                '{"model":"model-a","api_base":"http://other-host","n":"x\\ud800y"}'.encode("utf-16"),
+                id="utf-16-escaped-lone-surrogate",
+            ),
+        ],
+    )
+    async def test_auth_refuses_body_whose_text_is_not_valid_utf8(self, body):
+        assert json.loads(body)["api_base"] == "http://other-host"
+
+        with pytest.raises(ProxyException) as exc_info:
+            await _read_request_body(_starlette_request(body, "application/json"))
+        assert exc_info.value.code == "400"
+
+    @pytest.mark.asyncio
+    async def test_utf8_escaped_lone_surrogate_parses_like_json_loads(self):
+        body = b'{"model":"model-a","pad":"' + b"a" * 2_000_000 + b'","x":"\\ud83d"}'
+
+        assert await _read_request_body(_starlette_request(body, "application/json")) == json.loads(body)
+
+    @pytest.mark.asyncio
+    async def test_non_json_binary_under_json_label_carries_no_fields(self):
+        request = _starlette_request(b"\x80\x81\x82{", "application/json")
+
+        assert await _read_request_body(request) == {}
+        assert _safe_get_request_parsed_body(request) == {}
+
+    @pytest.mark.asyncio
+    async def test_nan_body_parses_like_json_loads(self):
+        body = b'{"model":"model-a","score":NaN}'
+
+        parsed = await _read_request_body(_starlette_request(body, "application/json"))
+
+        assert parsed["model"] == "model-a" and parsed["score"] != parsed["score"]

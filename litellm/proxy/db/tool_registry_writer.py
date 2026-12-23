@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
+from pydantic import TypeAdapter, ValidationError
+
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy._types import ToolDiscoveryQueueItem
 from litellm.proxy.db.exception_handler import call_with_db_reconnect_retry
@@ -22,6 +24,16 @@ from litellm.types.tool_management import (
 
 if TYPE_CHECKING:
     from litellm.proxy.utils import PrismaClient
+
+_TOOL_DISCOVERY_ITEM: TypeAdapter[ToolDiscoveryQueueItem] = TypeAdapter(ToolDiscoveryQueueItem)
+
+
+def _conforming_tool_item(item: object) -> ToolDiscoveryQueueItem | None:
+    try:
+        return _TOOL_DISCOVERY_ITEM.validate_python(item, strict=True)
+    except ValidationError:
+        verbose_proxy_logger.warning("tool_registry_writer: dropped a discovered tool with non-string fields")
+        return None
 
 
 def is_tool_policy_enabled() -> bool:
@@ -95,7 +107,11 @@ async def batch_upsert_tools(
     if not items:
         return
     try:
-        data = [item for item in items if item.get("tool_name")]
+        data = tuple(
+            conformed
+            for conformed in map(_conforming_tool_item, items)
+            if conformed is not None and conformed.get("tool_name")
+        )
         if not data:
             return
         now = datetime.now(timezone.utc)

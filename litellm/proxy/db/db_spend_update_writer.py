@@ -25,12 +25,14 @@ from typing import (
     overload,
 )
 
+from pydantic import TypeAdapter, ValidationError
+
 import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm.caching import DualCache, RedisCache
 from litellm.constants import (
-    DB_SPEND_UPDATE_JOB_NAME,
     DB_DAILY_TAG_SPEND_UPDATE_JOB_NAME,
+    DB_SPEND_UPDATE_JOB_NAME,
 )
 from litellm.litellm_core_utils.safe_json_loads import safe_json_loads
 from litellm.proxy._types import (
@@ -51,6 +53,7 @@ from litellm.proxy._types import (
     SpendUpdateQueueItem,
     ToolDiscoveryQueueItem,
 )
+from litellm.proxy.db.column_types import conform_spend_log_columns
 from litellm.proxy.db.db_transaction_queue.daily_spend_update_queue import (
     DailySpendUpdateQueue,
 )
@@ -72,6 +75,20 @@ if TYPE_CHECKING:
 else:
     PrismaClient = Any
     ProxyLogging = Any
+
+_REQUEST_TAG_LIST: TypeAdapter[list[object]] = TypeAdapter(list[object])
+
+
+def _string_request_tags(raw: object) -> tuple[str, ...]:
+    try:
+        tags = _REQUEST_TAG_LIST.validate_json(raw) if isinstance(raw, str) else _REQUEST_TAG_LIST.validate_python(raw)
+    except ValidationError:
+        return ()
+    return tuple(tag for tag in tags if isinstance(tag, str))
+
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _extract_cache_read_tokens(usage_obj: object) -> int:
@@ -155,20 +172,28 @@ class DBSpendUpdateWriter:
                 get_logging_payload,
             )
 
-            payload = get_logging_payload(
+            raw_payload = get_logging_payload(
                 kwargs=kwargs,
                 response_obj=completion_response,
                 start_time=start_time,
                 end_time=end_time,
             )
-            payload["spend"] = response_cost or 0.0
-            if isinstance(payload["startTime"], datetime):
-                payload["startTime"] = payload["startTime"].isoformat()
-            if isinstance(payload["endTime"], datetime):
-                payload["endTime"] = payload["endTime"].isoformat()
+            raw_payload["spend"] = response_cost or 0.0
+            if isinstance(raw_payload["startTime"], datetime):
+                raw_payload["startTime"] = raw_payload["startTime"].isoformat()
+            if isinstance(raw_payload["endTime"], datetime):
+                raw_payload["endTime"] = raw_payload["endTime"].isoformat()
 
             if org_id is not None and org_id != "":
-                payload["organization_id"] = org_id
+                raw_payload["organization_id"] = org_id
+
+            payload = (
+                cast(  # cast-ok: conformance keeps SpendLogsPayload keys, only swaps values for column-typed empties
+                    SpendLogsPayload, conform_spend_log_columns(raw_payload)
+                )
+                if prisma_client is not None
+                else raw_payload
+            )
 
             ## CHECK FOR FREE MODELS - Skip spend counter updates but preserve analytics ##
             # Check both the payload model (actual provider model) and request model (alias).
@@ -286,8 +311,8 @@ class DBSpendUpdateWriter:
             key_alias: Optional[str] = None
             _litellm_params = kwargs.get("litellm_params") or {}
             _metadata = _litellm_params.get("metadata") or {}
-            key_alias = _metadata.get("user_api_key_alias") or None
-            user_agent = _metadata.get("user_agent") or None
+            key_alias = _str_or_none(_metadata.get("user_api_key_alias"))
+            user_agent = _str_or_none(_metadata.get("user_agent"))
 
             def _enqueue(tool_name: str, origin: str = "user_defined") -> None:
                 self.tool_discovery_queue.add_update(
@@ -785,12 +810,10 @@ class DBSpendUpdateWriter:
                 payload.get("request_id"), payload.get("spend")
             )
         )
-        if prisma_client is not None and spend_logs_url is not None:
+        if prisma_client is not None:
+            conformed_payload = dict(conform_spend_log_columns(payload))
             async with prisma_client._spend_log_transactions_lock:
-                prisma_client.spend_log_transactions.append(payload)
-        elif prisma_client is not None:
-            async with prisma_client._spend_log_transactions_lock:
-                prisma_client.spend_log_transactions.append(payload)
+                prisma_client.spend_log_transactions.append(conformed_payload)
         else:
             verbose_proxy_logger.debug("prisma_client is None. Skipping writing spend logs to db.")
 
@@ -2160,14 +2183,7 @@ class DBSpendUpdateWriter:
             verbose_proxy_logger.debug("request_tags is None for request. Skipping incrementing tag spend.")
             return
 
-        request_tags = []
-        if isinstance(payload["request_tags"], str):
-            request_tags = json.loads(payload["request_tags"])
-        elif isinstance(payload["request_tags"], list):
-            request_tags = payload["request_tags"]
-        else:
-            raise ValueError(f"Invalid request_tags: {payload['request_tags']}")
-        for tag in request_tags:
+        for tag in _string_request_tags(payload["request_tags"]):
             endpoint_str = base_daily_transaction.get("endpoint") or ""
             daily_transaction_key = f"{tag}_{base_daily_transaction['date']}_{payload['api_key']}_{payload['model']}_{payload['custom_llm_provider']}_{endpoint_str}"
             daily_transaction = DailyTagSpendTransaction(

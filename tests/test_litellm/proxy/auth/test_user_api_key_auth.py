@@ -3925,7 +3925,7 @@ def _proxy_attrs_for_db_lookup():
     }
 
 
-async def _run_builder_with_key_lookup(get_key_object_mock):
+async def _run_builder_with_key_lookup(get_key_object_mock, request_data=None):
     """Drive the real auth builder with ``get_key_object`` replaced by the
     given mock. Returns the builder result. Patches ``seed_request_identity``
     so the failure path doesn't touch OTEL."""
@@ -3958,11 +3958,23 @@ async def _run_builder_with_key_lookup(get_key_object_mock):
                 anthropic_api_key_header=None,
                 google_ai_studio_api_key_header=None,
                 azure_apim_header=None,
-                request_data={},
+                request_data=request_data or {},
             )
     finally:
         for k, v in originals.items():
             setattr(_proxy_server_mod, k, v)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("request_data", "expected_end_user_id"), [({"user": "bob"}, "bob"), ({}, None)])
+async def test_builder_attributes_each_request_to_its_own_end_user_on_cache_hit(request_data, expected_end_user_id):
+    cached_token = UserAPIKeyAuth(api_key="sk-db-lookup-test", token="hashed-valid", end_user_id="alice")
+    get_key_object = AsyncMock(return_value=cached_token)
+
+    result = await _run_builder_with_key_lookup(get_key_object, request_data=request_data)
+
+    assert result.end_user_id == expected_end_user_id
+    assert cached_token.end_user_id == "alice"
 
 
 @pytest.mark.asyncio
@@ -4745,3 +4757,74 @@ def test_team_obj_from_token_rejects_missing_team_id():
         _team_obj_from_token(key)
     assert int(exc_info.value.code) == 403
     assert exc_info.value.type == ProxyErrorTypes.auth_error
+
+
+_SMUGGLED_API_BASE_JSON = '{"model": "model-a", "api_base": "http://other-host"}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type, body, refusal",
+    [
+        pytest.param(
+            "application/json",
+            _SMUGGLED_API_BASE_JSON.encode("utf-16"),
+            "is not allowed in request body",
+            id="utf-16-json",
+        ),
+        pytest.param(
+            "application/json",
+            _SMUGGLED_API_BASE_JSON.encode("utf-32"),
+            "is not allowed in request body",
+            id="utf-32-json",
+        ),
+        pytest.param(
+            "application/json",
+            b'{"model": "model-a", "api_base": "http://other-host", "n": "x\xed\xa0\x80y"}',
+            "Invalid JSON payload",
+            id="utf-8-encoded-lone-surrogate",
+        ),
+        pytest.param(
+            "multipart/form-data\x0c; boundary=x",
+            _SMUGGLED_API_BASE_JSON.encode(),
+            "is not allowed in request body",
+            id="form-label-python-multipart-does-not-recognize",
+        ),
+    ],
+)
+async def test_user_api_key_auth_refuses_api_base_however_the_body_is_labelled_or_encoded(
+    monkeypatch, content_type, body, refusal
+):
+    from starlette.datastructures import URL
+    from starlette.requests import Request
+
+    monkeypatch.setattr(litellm.proxy.proxy_server, "master_key", "sk-1234")
+    monkeypatch.setattr(litellm.proxy.proxy_server, "general_settings", {})
+    monkeypatch.setattr(litellm.proxy.proxy_server, "user_custom_auth", None)
+    monkeypatch.setattr(litellm.proxy.proxy_server, "llm_router", None)
+    monkeypatch.setattr(
+        litellm.proxy.proxy_server,
+        "proxy_logging_obj",
+        MagicMock(post_call_failure_hook=AsyncMock(return_value=None)),
+    )
+    chunks = iter((body,))
+
+    async def receive():
+        return {"type": "http.request", "body": next(chunks, b""), "more_body": False}
+
+    request = Request(
+        scope={
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/rerank",
+            "headers": [(b"content-type", content_type.encode("latin-1"))],
+            "query_string": b"",
+        },
+        receive=receive,
+    )
+    request._url = URL(url="/v1/rerank")
+
+    assert json.loads(body)["api_base"] == "http://other-host"
+    with pytest.raises(ProxyException) as exc_info:
+        await user_api_key_auth(request=request, api_key="Bearer sk-1234")
+    assert refusal in exc_info.value.message

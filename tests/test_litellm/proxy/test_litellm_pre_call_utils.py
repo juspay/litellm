@@ -5169,3 +5169,148 @@ async def test_add_litellm_data_to_request_unions_metadata_tags_with_header_tags
     tags = updated["litellm_metadata"]["tags"]
     assert "header-tag" in tags
     assert "body-tag" in tags
+
+
+@pytest.mark.asyncio
+async def test_add_litellm_data_to_request_strips_client_supplied_guardrail_information():
+    from litellm.proxy.litellm_pre_call_utils import add_litellm_data_to_request
+
+    request_mock = MagicMock(spec=Request)
+    request_mock.url = MagicMock()
+    request_mock.url.__str__.return_value = "http://localhost/v1/chat/completions"
+    request_mock.method = "POST"
+    request_mock.query_params = {}
+    request_mock.headers = {"Content-Type": "application/json"}
+    request_mock.client = MagicMock()
+    request_mock.client.host = "127.0.0.1"
+    forged = [{"guardrail_id": {"not": {"equals": "x"}}, "guardrail_status": "success"}]
+
+    updated = await add_litellm_data_to_request(
+        data={
+            "model": "gpt-4o-mini",
+            "metadata": {"standard_logging_guardrail_information": forged, "keep": "me"},
+            "litellm_metadata": {"standard_logging_guardrail_information": forged},
+        },
+        request=request_mock,
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={},
+        version="test-version",
+    )
+
+    assert "standard_logging_guardrail_information" not in updated["metadata"]
+    assert "standard_logging_guardrail_information" not in (updated.get("litellm_metadata") or {})
+    assert updated["metadata"]["keep"] == "me"
+
+
+def _spend_log_field_request_mock() -> MagicMock:
+    request_mock = MagicMock(spec=Request)
+    request_mock.url = MagicMock()
+    request_mock.url.path = "/v1/chat/completions"
+    request_mock.url.__str__.return_value = "http://localhost/v1/chat/completions"
+    request_mock.method = "POST"
+    request_mock.query_params = {}
+    request_mock.headers = {"Content-Type": "application/json"}
+    request_mock.client = MagicMock()
+    request_mock.client.host = "127.0.0.1"
+    return request_mock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "param"),
+    [
+        ({"user": {"$computed": "admin"}}, "user"),
+        ({"user": ["alice"]}, "user"),
+        ({"user": True}, "user"),
+        ({"litellm_session_id": 5}, "litellm_session_id"),
+        ({"metadata": {"session_id": 7}}, "metadata.session_id"),
+        ({"safety_identifier": {"id": "x"}}, "safety_identifier"),
+        ({"litellm_session_id": {"a": 1}}, "litellm_session_id"),
+        ({"litellm_trace_id": ["t"]}, "litellm_trace_id"),
+        ({"agent_id": {"a": 1}}, "agent_id"),
+        ({"tags": ["ok", {"$ne": ""}]}, "tags"),
+        ({"tags": {"k": "v"}}, "tags"),
+        ({"tags": "prod"}, "tags"),
+        ({"metadata": ["not", "an", "object"]}, "metadata"),
+        ({"metadata": "not-json"}, "metadata"),
+        ({"metadata": {"tags": {"k": "v"}}}, "metadata.tags"),
+        ({"metadata": json.dumps({"tags": [{"k": "v"}]})}, "metadata.tags"),
+        ({"metadata": {"user_id": {"id": 1}}}, "metadata.user_id"),
+        ({"metadata": {"session_id": ["s"]}}, "metadata.session_id"),
+        ({"metadata": {"trace_id": {"t": 1}}}, "metadata.trace_id"),
+        ({"metadata": {"agent_id": {"a": 1}}}, "metadata.agent_id"),
+        ({"litellm_metadata": 5}, "litellm_metadata"),
+        ({"litellm_metadata": {"tags": [1]}}, "litellm_metadata.tags"),
+        ({"litellm_metadata": {"user": {"u": 1}}}, "litellm_metadata.user"),
+        ({"litellm_metadata": json.dumps({"session_id": {"s": 1}})}, "litellm_metadata.session_id"),
+    ],
+)
+async def test_add_litellm_data_to_request_rejects_non_conforming_spend_log_fields(extra, param):
+    from litellm.proxy._types import ProxyException
+
+    data = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}], **extra}
+
+    with pytest.raises(ProxyException) as exc_info:
+        await add_litellm_data_to_request(
+            data=data,
+            request=_spend_log_field_request_mock(),
+            user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+            proxy_config=MagicMock(),
+            general_settings={},
+        )
+
+    assert exc_info.value.code == "400"
+    assert exc_info.value.type == "invalid_request_error"
+    assert exc_info.value.param == param
+    assert param in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_add_litellm_data_to_request_accepts_integer_end_user_ids():
+    data = {
+        "model": "gpt-4o-mini",
+        "messages": [{"role": "user", "content": "hi"}],
+        "user": 123,
+        "safety_identifier": 9,
+        "metadata": {"user_id": 42},
+        "litellm_metadata": {"user": 7},
+    }
+
+    updated = await add_litellm_data_to_request(
+        data=data,
+        request=_spend_log_field_request_mock(),
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={},
+    )
+
+    assert updated["user"] == 123
+
+
+@pytest.mark.asyncio
+async def test_add_litellm_data_to_request_accepts_conforming_spend_log_fields():
+    data = {
+        "model": "gpt-4o-mini",
+        "messages": [{"role": "user", "content": "hi"}],
+        "user": "alice",
+        "safety_identifier": "sid",
+        "litellm_session_id": "sess-1",
+        "litellm_trace_id": "trace-1",
+        "agent_id": None,
+        "tags": ["a", "b"],
+        "metadata": json.dumps({"tags": ["c"], "session_id": "s", "user_id": "u", "generation_name": {"x": 1}}),
+        "litellm_metadata": {"tags": [], "user": "bob", "trace_id": None},
+    }
+
+    updated = await add_litellm_data_to_request(
+        data=data,
+        request=_spend_log_field_request_mock(),
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={},
+    )
+
+    assert updated["user"] == "alice"
+    assert updated["metadata"]["generation_name"] == {"x": 1}
+    assert set(updated["metadata"]["tags"]) == {"a", "b", "c"}

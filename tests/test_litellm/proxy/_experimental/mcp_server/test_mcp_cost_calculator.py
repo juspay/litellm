@@ -3,7 +3,6 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
