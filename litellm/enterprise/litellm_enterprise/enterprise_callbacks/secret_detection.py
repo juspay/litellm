@@ -12,14 +12,12 @@ sys.path.insert(
     0, os.path.abspath("../..")
 )  # Adds the parent directory to the system path
 import configparser
-import contextlib
 import hashlib
 import itertools
 import json
 import re
-import tempfile
 from collections import OrderedDict
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, Optional
@@ -489,29 +487,18 @@ _SCAN_SUFFIX: Final = ".py"
 _CLEAN_SCAN_CACHE_SIZE: Final = 65536
 
 
-@contextlib.contextmanager
-def _temp_file(text: str) -> Generator[str, None, None]:
-    temp_file: Final = tempfile.NamedTemporaryFile(suffix=_SCAN_SUFFIX, delete=False)
-    try:
-        temp_file.write(text.encode("utf-8"))
-        temp_file.close()
-        yield temp_file.name
-    finally:
-        temp_file.close()
-        os.remove(temp_file.name)
-
-
 def _scan_lines(lines: Sequence[str]) -> frozenset[tuple[str, str]]:
-    from detect_secrets import SecretsCollection
-
-    secrets: Final = SecretsCollection()
-    with _temp_file("\n".join(lines)) as path:
-        secrets.scan_file(path)
+    """Scan the lines in memory with detect-secrets' line plugins (fork #280): the request text, secrets included,
+    never touches disk. The scan filename keeps the .py suffix the file-based scan used, so plugins behave the same."""
+    from detect_secrets.core.scan import (
+        _process_line_based_plugins,  # pyright: ignore[reportPrivateUsage]  # detect-secrets' in-memory scan
+    )
 
     return frozenset(
         (found_secret.secret_value, found_secret.type)
-        for file in secrets.files
-        for found_secret in secrets[file]
+        for found_secret in _process_line_based_plugins(
+            lines=list(enumerate(lines, start=1)), filename=f"litellm-message-scan{_SCAN_SUFFIX}"
+        )
         if found_secret.secret_value is not None
     )
 

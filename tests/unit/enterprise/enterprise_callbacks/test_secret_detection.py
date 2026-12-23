@@ -1510,3 +1510,19 @@ async def test_basic_secret_detection_embeddings_list():
         ],
         "model": "gpt-3.5-turbo",
     }
+
+
+def test_a_message_is_scanned_without_writing_it_to_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request text holds the very secrets being looked for; it is scanned in memory (fork #280)."""
+
+    def no_temp_files(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the secret scan wrote the message to a temporary file")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", no_temp_files)
+    monkeypatch.setattr(tempfile, "mkstemp", no_temp_files)
+
+    found: Final = _ENTERPRISE_SecretDetection(
+        guardrail_name="hide-secrets", event_hook="pre_call", default_on=True
+    ).scan_message_for_secrets("aws key AKIAIOSFODNN7EXAMPLE in the prompt")
+
+    assert [secret["value"] for secret in found] == ["AKIAIOSFODNN7EXAMPLE"]
