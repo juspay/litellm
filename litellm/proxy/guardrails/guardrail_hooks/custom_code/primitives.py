@@ -18,6 +18,7 @@ from typing_extensions import ReadOnly, TypedDict
 
 import litellm
 from litellm._logging import verbose_proxy_logger
+from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping
 from litellm.litellm_core_utils.url_utils import SSRFError, async_safe_get, validate_url
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, get_async_httpx_client
 from litellm.types.llms.custom_http import httpxSpecialProvider
@@ -112,6 +113,66 @@ def modify(
 # =============================================================================
 
 
+# Size caps (fork #280): a pathological pattern or a multi-megabyte document can otherwise pin a worker for the whole
+# guardrail deadline; the caps bound the work before it starts instead of relying on the deadline to interrupt it.
+_MAX_REGEX_TEXT_CHARS: Final = 1_000_000
+_MAX_REGEX_PATTERN_CHARS: Final = 1_000
+_MAX_JSON_CHARS: Final = 1_000_000
+# jsonschema's $ref resolution can recurse without bound, so a schema is walked iteratively first and refused when it
+# nests deeper or serializes larger than these.
+_MAX_JSON_SCHEMA_CHARS: Final = 1_000_000
+_MAX_JSON_SCHEMA_DEPTH: Final = 50
+
+
+def _regex_inputs_within_limits(text: str, pattern: str) -> bool:
+    if len(text) > _MAX_REGEX_TEXT_CHARS:
+        verbose_proxy_logger.warning(
+            "Custom code regex primitive refused text of %s chars (limit %s)", len(text), _MAX_REGEX_TEXT_CHARS
+        )
+        return False
+    if len(pattern) > _MAX_REGEX_PATTERN_CHARS:
+        verbose_proxy_logger.warning(
+            "Custom code regex primitive refused pattern of %s chars (limit %s)", len(pattern), _MAX_REGEX_PATTERN_CHARS
+        )
+        return False
+    return True
+
+
+def _schema_children(node: object) -> tuple[object, ...]:
+    mapping: Final = as_str_mapping(node)
+    if mapping is not None:
+        return tuple(mapping.values())
+    listed: Final = as_object_list(node)
+    return tuple(listed) if listed is not None else ()
+
+
+def _json_schema_within_limits(schema: object) -> bool:
+    """True if the schema is a JSON object within the size and depth caps; the walk is iterative, so a deep or
+    self-referential schema cannot drive unbounded recursion here or in jsonschema afterwards."""
+    if not isinstance(schema, Mapping):
+        verbose_proxy_logger.warning("Custom code json_schema_valid refused non-object schema: %r", type(schema))
+        return False
+    try:
+        size: Final = len(json.dumps(schema))
+    except (TypeError, ValueError):
+        return False
+    if size > _MAX_JSON_SCHEMA_CHARS:
+        verbose_proxy_logger.warning(
+            "Custom code json_schema_valid refused schema of %s chars (limit %s)", size, _MAX_JSON_SCHEMA_CHARS
+        )
+        return False
+    pending: Final[list[tuple[object, int]]] = [(schema, 0)]  # mutable-ok: the iterative walk's work stack
+    while pending:
+        node, depth = pending.pop()
+        if depth > _MAX_JSON_SCHEMA_DEPTH:
+            verbose_proxy_logger.warning(
+                "Custom code json_schema_valid refused schema nested deeper than %s", _MAX_JSON_SCHEMA_DEPTH
+            )
+            return False
+        pending.extend((child, depth + 1) for child in _schema_children(node))
+    return True
+
+
 def regex_match(text: str, pattern: str, flags: int = 0) -> bool:
     """
     Check if a regex pattern matches anywhere in the text.
@@ -125,6 +186,8 @@ def regex_match(text: str, pattern: str, flags: int = 0) -> bool:
         True if pattern matches, False otherwise
     """
     try:
+        if not _regex_inputs_within_limits(text, pattern):
+            return False
         return bool(re.search(pattern, text, flags))
     except re.error as e:
         verbose_proxy_logger.warning("Starlark regex_match error: %s", e)
@@ -144,6 +207,8 @@ def regex_match_all(text: str, pattern: str, flags: int = 0) -> bool:
         True if pattern matches entire text, False otherwise
     """
     try:
+        if not _regex_inputs_within_limits(text, pattern):
+            return False
         return bool(re.fullmatch(pattern, text, flags))
     except re.error as e:
         verbose_proxy_logger.warning("Starlark regex_match_all error: %s", e)
@@ -164,6 +229,8 @@ def regex_replace(text: str, pattern: str, replacement: str, flags: int = 0) -> 
         The text with replacements applied
     """
     try:
+        if not _regex_inputs_within_limits(text, pattern):
+            return text
         return re.sub(pattern, replacement, text, flags=flags)
     except re.error as e:
         verbose_proxy_logger.warning("Starlark regex_replace error: %s", e)
@@ -183,6 +250,8 @@ def regex_find_all(text: str, pattern: str, flags: int = 0) -> list[str]:
         List of all matches
     """
     try:
+        if not _regex_inputs_within_limits(text, pattern):
+            return []
         return re.findall(pattern, text, flags)
     except re.error as e:
         verbose_proxy_logger.warning("Starlark regex_find_all error: %s", e)
@@ -213,6 +282,11 @@ def json_parse(text: str) -> object:
         Parsed Python object, or None if parsing fails
     """
     try:
+        if len(text) > _MAX_JSON_CHARS:
+            verbose_proxy_logger.warning(
+                "Custom code json_parse refused input of %s chars (limit %s)", len(text), _MAX_JSON_CHARS
+            )
+            return None
         return _DECODED_JSON.validate_python(json.loads(text))
     except (json.JSONDecodeError, TypeError) as e:
         verbose_proxy_logger.debug("Starlark json_parse error: %s", e)
@@ -247,6 +321,8 @@ def json_schema_valid(obj: JsonValue, schema: JsonSchemaNode) -> bool:
     Returns:
         True if valid, False otherwise
     """
+    if not _json_schema_within_limits(schema):
+        return False
     try:
         # Try to import jsonschema, fall back to basic validation if not available
         try:
