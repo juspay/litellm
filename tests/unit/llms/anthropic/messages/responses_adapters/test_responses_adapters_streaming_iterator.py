@@ -1696,3 +1696,15 @@ def test_an_empty_reasoning_delta_after_text_opens_nothing() -> None:
         ("content_block_start", 0, {"type": "text", "text": ""}),
         ("content_block_delta", 0, {"type": "text_delta", "text": "Hi"}),
     ]
+
+
+def test_messages_stream_bridged_to_the_responses_api_carries_the_provider_headers_to_the_proxy():
+    from litellm.litellm_core_utils.add_retry_fallback_headers import get_hidden_params_dict
+
+    provider_headers: Final = {"llm_provider-x-firerouter-served-model": "served-model-1"}
+    responses_stream: Final = SimpleNamespace(
+        _hidden_params={"additional_headers": provider_headers, "model_id": "responses-deployment"}
+    )
+    wrapper: Final = AnthropicResponsesStreamWrapper(responses_stream=responses_stream, model="m")
+
+    assert get_hidden_params_dict(wrapper.async_anthropic_sse_wrapper()) == {"additional_headers": provider_headers}

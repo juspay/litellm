@@ -219,22 +219,16 @@ def httpx_transport(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def oauth_endpoints_on_example_domains_resolve_publicly(monkeypatch: pytest.MonkeyPatch) -> None:
     """OAuth endpoints on reserved example domains do not resolve; they stand for public IdPs. IP literals and
     localhost still go through the real SSRF check of the MCP OAuth upstream posts."""
-    import ipaddress
-    from urllib.parse import urlparse
+    import socket
 
-    from litellm.litellm_core_utils import url_utils
-    from litellm.proxy.mcp_server import discoverable_endpoints
+    real_getaddrinfo = socket.getaddrinfo
 
-    def resolve(url: str) -> tuple[str, str]:
-        host = urlparse(url).hostname or ""
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            if host != "localhost":
-                return url, host
-        return url_utils.validate_url(url)
+    def getaddrinfo(host: object, port: object, *args: object, **kwargs: object) -> object:
+        if isinstance(host, str) and (host == "example.com" or host.endswith((".example.com", ".example.org"))):
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 443))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
 
-    monkeypatch.setattr(discoverable_endpoints, "validate_url", resolve)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
 
 
 @pytest.fixture(autouse=True)

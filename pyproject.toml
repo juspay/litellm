@@ -1,6 +1,6 @@
 [project]
 name = "litellm"
-version = "1.113.5"
+version = "1.113.7"
 description = "Library to easily interface with LLM API providers"
 readme = "README.md"
 requires-python = ">=3.10, <3.16"
@@ -103,7 +103,7 @@ proxy = [
     "httpx2>=2.10.0,<3",
     "pydantic>=2.12.0,<3",
     "litellm-proxy-extras==0.4.123.post2",
-    "litellm-enterprise==0.1.92",
+    "litellm-enterprise==0.1.92.post1",
     "RestrictedPython>=8.5,<9.0",
     "rich>=13.9.4,<14.0",
     "InquirerPy>=0.3.4,<1.0",
@@ -371,6 +371,7 @@ include = [
     "litellm/proxy/common_utils/codex_bedrock_mantle_models_0.166.0.json",
     "litellm/proxy/common_utils/codex_bedrock_runtime_models_0.166.0.json",
     { path = "model_prices_and_context_window.json", format = "sdist" },
+    "litellm/proxy/schema.prisma",
 ]
 exclude = [
     "litellm/scripts",
@@ -456,7 +457,7 @@ litellm-enterprise = { workspace = true }
 members = ["litellm/enterprise", "litellm/proxy-extras", "litellm/packaging/litellm-proxy"]
 
 [tool.commitizen]
-version = "1.113.5"
+version = "1.113.7"
 version_files = [
     "pyproject.toml:^version",
     "litellm/packaging/litellm-proxy/pyproject.toml:^version",

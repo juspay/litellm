@@ -1550,6 +1550,36 @@ def test_is_allowed_to_make_key_request():
     )
 
 
+@pytest.mark.parametrize("optimize", [0, 1, 2])
+def test_is_allowed_to_make_key_request_rejects_another_users_id(optimize: int) -> None:
+    import inspect
+
+    from fastapi import HTTPException
+
+    from litellm.proxy._types import LitellmUserRoles
+    from litellm.proxy.management_endpoints import key_management_endpoints
+
+    namespace: Final = dict(vars(key_management_endpoints))
+    exec(  # noqa: S102  # compiles the module's own function at this optimize level, as -O and -OO do
+        compile(
+            inspect.getsource(key_management_endpoints._is_allowed_to_make_key_request),
+            "<optimized>",
+            "exec",
+            optimize=optimize,
+        ),
+        namespace,
+    )
+
+    with pytest.raises(HTTPException, match="User can only create keys for themselves") as refused:
+        namespace["_is_allowed_to_make_key_request"](
+            user_api_key_dict=UserAPIKeyAuth(user_id="member", user_role=LitellmUserRoles.INTERNAL_USER),
+            user_id="admin",
+            team_id=None,
+        )
+
+    assert refused.value.status_code == 403
+
+
 def test_get_model_group_info():
     from litellm import Router
     from litellm.proxy.proxy_server import get_model_group_info
