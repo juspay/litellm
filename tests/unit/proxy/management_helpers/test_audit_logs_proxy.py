@@ -122,6 +122,29 @@ def test_get_audit_log_changed_by_prefers_authenticated_user():
     )
 
 
+@pytest.mark.parametrize(
+    ("user_email", "user_id", "expected"),
+    [
+        ("dev@example.com", "authenticated-user", "dev@example.com"),
+        (None, "authenticated-user", "authenticated-user"),
+        (None, None, "proxy-admin"),
+    ],
+)
+def test_get_audit_log_changed_by_records_the_email_before_the_user_id(
+    user_email: str | None, user_id: str | None, expected: str
+) -> None:
+    user_api_key_dict = UserAPIKeyAuth(api_key="test-key", user_id=user_id, user_email=user_email)
+
+    assert (
+        get_audit_log_changed_by(
+            litellm_changed_by="spoofed-user",
+            user_api_key_dict=user_api_key_dict,
+            litellm_proxy_admin_name="proxy-admin",
+        )
+        == expected
+    )
+
+
 def test_get_audit_log_changed_by_honors_header_with_admin_opt_in():
     user_api_key_dict = UserAPIKeyAuth(
         api_key="test-key",
@@ -602,7 +625,7 @@ async def test_drain_timeout_warning_names_each_dropped_audit_row():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("store_audit_logs", "premium_user", "expected_write_count"),
-    [(True, True, 1), (False, True, 0), (True, False, 0)],
+    [(True, True, 1), (False, True, 0), (True, False, 1)],
     ids=["row_written", "logging_disabled", "not_premium"],
 )
 async def test_drain_does_not_wait_for_code_that_runs_after_an_inline_audit_write(

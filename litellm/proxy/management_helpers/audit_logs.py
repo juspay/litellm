@@ -99,7 +99,7 @@ def get_audit_log_changed_by(
 ) -> str | None:
     if litellm_changed_by and _allows_litellm_changed_by_header(user_api_key_dict):
         return litellm_changed_by
-    return user_api_key_dict.user_id or litellm_proxy_admin_name
+    return user_api_key_dict.user_email or user_api_key_dict.user_id or litellm_proxy_admin_name
 
 
 def _resolve_audit_log_callback(name: str) -> "CustomLogger | S3Logger | None":
@@ -507,10 +507,7 @@ async def create_audit_log_for_update(request_data: LiteLLM_AuditLogs):
     if not is_audit_logging_enabled():
         return
 
-    from litellm.proxy.proxy_server import premium_user, prisma_client
-
-    if premium_user is not True:
-        return
+    from litellm.proxy.proxy_server import prisma_client
 
     verbose_proxy_logger.debug("creating audit log for %s", request_data)
     encoded: Final = _json_encoded(request_data)
@@ -535,10 +532,7 @@ async def create_audit_logs_for_updates(rows: Sequence[LiteLLM_AuditLogs]) -> No
     if not rows or not is_audit_logging_enabled():
         return
 
-    from litellm.proxy.proxy_server import premium_user, prisma_client
-
-    if premium_user is not True:
-        return
+    from litellm.proxy.proxy_server import prisma_client
 
     encoded: Final = tuple(_json_encoded(row) for row in rows)
     for row in encoded:
