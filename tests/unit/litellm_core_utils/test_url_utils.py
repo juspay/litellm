@@ -2,6 +2,7 @@ import asyncio
 import socket
 import threading
 from collections.abc import Callable
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlsplit
 
 import httpx
@@ -361,9 +362,25 @@ class TestValidationMasterSwitch:
 
                 return R()
 
-        url_utils.safe_get(FakeClient(), "http://127.0.0.1/internal")
+        url_utils.safe_get(FakeClient(), "http://127.0.0.1/internal", follow_redirects=True)
         assert calls and calls[0][0] == "http://127.0.0.1/internal"
-        assert calls[0][1].get("follow_redirects") is True
+        # A bypassed fetch follows no redirect, whatever the caller asked, so it cannot be bounced elsewhere (fork #280).
+        assert calls[0][1].get("follow_redirects") is False
+
+    @pytest.mark.asyncio
+    async def test_disabled_async_fetch_follows_no_redirect_and_the_bypass_is_logged_once(self, monkeypatch):  # test-quality-ok: the request handed to the HTTP client and the log line are the observables
+        monkeypatch.setattr(litellm, "user_url_validation", False)
+        url_utils._warn_validation_bypass_once.cache_clear()
+        client = MagicMock()
+        client.get = AsyncMock(return_value=MagicMock(is_redirect=False))
+
+        with patch("litellm._logging.verbose_logger.warning") as warning:
+            await url_utils.async_safe_get(client, "http://127.0.0.1/a")
+            await url_utils.async_safe_get(client, "http://127.0.0.1/b")
+
+        assert [call.kwargs["follow_redirects"] for call in client.get.await_args_list] == [False, False]
+        assert warning.call_count == 1
+        assert "WITHOUT SSRF destination checks" in warning.call_args.args[0]
 
     def test_enabled_still_blocks(self, monkeypatch):
         monkeypatch.setattr(litellm, "user_url_validation", True)

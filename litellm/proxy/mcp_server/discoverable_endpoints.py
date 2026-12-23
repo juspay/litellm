@@ -31,6 +31,7 @@ from typing_extensions import Buffer
 from litellm._logging import verbose_logger
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.litellm_core_utils.core_helpers import SupportsGet, require_get, unpackable_mapping
+from litellm.litellm_core_utils.url_utils import SSRFError, validate_url
 from litellm.llms.custom_httpx.http_handler import (
     get_async_httpx_client,
     httpxSpecialProvider,
@@ -1502,10 +1503,11 @@ async def exchange_token_with_server(
             refresh_ownership=refresh_ownership,
         )
 
-    async_client: Final = get_async_httpx_client(llm_provider=httpxSpecialProvider.Oauth2Check)
     try:
-        response: Final = await async_client.post(
+        response: Final = await _post_to_upstream_oauth_endpoint(
             token_url,
+            resolved_server.url,
+            httpxSpecialProvider.Oauth2Check,
             headers={"Accept": "application/json", **token_request.headers},
             data=token_data,
         )
@@ -2115,10 +2117,47 @@ def client_supplied_application_type(value: object) -> Literal["native", "web"] 
         raise HTTPException(status_code=400, detail="application_type must be native or web") from exc
 
 
+async def _post_to_upstream_oauth_endpoint(
+    url: str,
+    server_url: str | None,
+    provider: httpxSpecialProvider,
+    *,
+    headers: Mapping[str, str],
+    data: Mapping[str, object] | None = None,
+    json: object = None,
+) -> httpx.Response:
+    """POST to an upstream OAuth endpoint the MCP server's metadata named (fork #280).
+
+    An endpoint on the MCP server's own origin is administrator-configured, so it is posted to directly and may be
+    internal, as metadata fetches on that origin already are; any other origin came from upstream-supplied metadata
+    has its destination validated against the SSRF blocklist first (HTTP connects to the validated IP). No redirect
+    is followed either way: a redirect would not inherit the destination check."""
+    from litellm.proxy.mcp_server.mcp_server_manager import (
+        MCPServerManager,  # noqa: PLC0415  # the manager imports this module
+    )
+
+    handler: Final = get_async_httpx_client(llm_provider=provider)
+    if server_url and MCPServerManager._is_same_authority_metadata_url(url, server_url):  # pyright: ignore[reportPrivateUsage]  # the manager's own same-origin policy
+        return await handler.post(url, headers=dict(headers), data=data, json=json, follow_redirects=False)
+    try:
+        validated_url, original_host = await asyncio.to_thread(validate_url, url)
+    except SSRFError as refused:
+        verbose_logger.warning("MCP OAuth endpoint %s refused by the SSRF guard: %s", url, refused)
+        raise HTTPException(
+            status_code=400,
+            detail="The MCP server's OAuth endpoint is not an allowed destination. If it is a legitimate internal "
+            "service, add its host to `user_url_allowed_hosts` in general_settings.",
+        ) from None
+    # An HTTP URL is rewritten to the validated IP and keeps its hostname in the Host header; HTTPS is unchanged.
+    hop_headers: Final = dict(headers) if validated_url == url else {**headers, "Host": original_host}
+    return await handler.post(validated_url, headers=hop_headers, data=data, json=json, follow_redirects=False)
+
+
 async def _post_dcr_registration(
     registration_url: str,
     register_data: Mapping[str, object],
     server_id: str,
+    server_url: str | None,
 ) -> httpx.Response:
     """POST an RFC 7591 registration to the upstream and return its response, relaying a classified
     upstream rejection instead of a generic 500 and failing loud on an absent response."""
@@ -2126,10 +2165,11 @@ async def _post_dcr_registration(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    async_client: Final = get_async_httpx_client(llm_provider=httpxSpecialProvider.Oauth2Register)
     try:
-        response: Final = await async_client.post(
+        response: Final = await _post_to_upstream_oauth_endpoint(
             registration_url,
+            server_url,
+            httpxSpecialProvider.Oauth2Register,
             headers=headers,
             json=register_data,
         )
@@ -2193,6 +2233,7 @@ async def mint_ephemeral_dcr_client(request: Request, mcp_server: MCPServer) -> 
             registration_url=registration_url,
             register_data=register_data,
             server_id=mcp_server.server_id,
+            server_url=mcp_server.url,
         )
         try:
             registration: Final = _DcrClientRegistration.model_validate_json(response.text)
@@ -2381,6 +2422,7 @@ async def register_client_with_server(
         registration_url=registration_url,
         register_data=register_data,
         server_id=resolved_server.server_id,
+        server_url=resolved_server.url,
     )
 
     token_response: Final = _DECODED_JSON.validate_python(response.json())
@@ -3015,9 +3057,12 @@ async def fetch_upstream_oauth_protected_resource(
         network_errors: Final[list[Exception]] = []
         for candidate in candidates:
             try:
+                # Same origin as the MCP server by construction; no redirect is followed, since its target would
+                # not inherit that guarantee (fork #280).
                 response = await async_client.get(
                     candidate,
                     headers={"Accept": "application/json"},
+                    follow_redirects=False,
                 )
             except Exception as exc:
                 if is_network_error(exc):

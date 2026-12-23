@@ -14237,7 +14237,7 @@ async def test_metadata_fetched_before_invalidation_does_not_repopulate_the_cach
     started: Final = asyncio.Event()
     release: Final = asyncio.Event()
 
-    async def slow_get(url: str, headers: dict[str, str]) -> MagicMock:
+    async def slow_get(url: str, headers: dict[str, str], follow_redirects: bool = True) -> MagicMock:
         started.set()
         await release.wait()
         return MagicMock(status_code=200, json=MagicMock(return_value={"authorization_servers": ["old-idp"]}))
@@ -14282,7 +14282,7 @@ async def test_fetch_waiting_on_a_lock_handoff_stays_tracked_through_invalidatio
     started: Final = asyncio.Event()
     release: Final = asyncio.Event()
 
-    async def slow_get(url: str, headers: dict[str, str]) -> MagicMock:
+    async def slow_get(url: str, headers: dict[str, str], follow_redirects: bool = True) -> MagicMock:
         started.set()
         await release.wait()
         return MagicMock(status_code=200, json=MagicMock(return_value={"authorization_servers": ["pre-save-idp"]}))
@@ -16043,3 +16043,82 @@ def test_root_metadata_owned_by_a_resolved_oauth2_server_never_lists_the_gateway
     assert JWT_BEARER_GRANT_TYPE not in document["grant_types_supported"]
     assert document["grant_types_supported"] == ["authorization_code", "refresh_token"]
     assert document["token_endpoint_auth_methods_supported"] == ["client_secret_post"]
+
+
+@pytest.fixture(autouse=True)
+def _oauth_endpoints_on_example_domains_resolve_publicly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The OAuth endpoints these tests name sit on reserved example domains, which do not resolve; they stand for
+    public IdPs. IP literals and localhost still go through the real SSRF check."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    from litellm.litellm_core_utils import url_utils
+    from litellm.proxy.mcp_server import discoverable_endpoints
+
+    def resolve(url: str) -> tuple[str, str]:
+        host = urlparse(url).hostname or ""
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if host != "localhost":
+                return url, host
+        return url_utils.validate_url(url)
+
+    monkeypatch.setattr(discoverable_endpoints, "validate_url", resolve)
+
+
+def _oauth_endpoint_client() -> MagicMock:
+    client = MagicMock()
+    client.post = AsyncMock(return_value=MagicMock(status_code=200))
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint",
+    ["http://169.254.169.254/latest/meta-data/token", "http://127.0.0.1:9000/token", "http://localhost/register"],
+)
+async def test_an_oauth_endpoint_metadata_points_at_an_internal_host_is_refused(endpoint: str) -> None:
+    """Token and registration URLs come from upstream-supplied metadata; on another origin than the MCP server they
+    are SSRF-checked before the proxy posts to them (fork #280)."""
+    from litellm.types.llms.custom_http import httpxSpecialProvider
+    from litellm.proxy.mcp_server import discoverable_endpoints
+
+    client = _oauth_endpoint_client()
+    with (
+        patch.object(discoverable_endpoints, "get_async_httpx_client", new=lambda llm_provider: client),
+        pytest.raises(HTTPException) as refused,
+    ):
+        await discoverable_endpoints._post_to_upstream_oauth_endpoint(
+            endpoint, "https://mcp.example.com/mcp", httpxSpecialProvider.Oauth2Check, headers={}, data={"a": "b"}
+        )
+
+    assert refused.value.status_code == 400
+    assert "user_url_allowed_hosts" in str(refused.value.detail)
+    client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "server_url"),
+    [
+        pytest.param("http://10.0.0.5:8080/token", "http://10.0.0.5:8080/mcp", id="same-origin-internal"),
+        pytest.param("https://idp.example.com/token", "https://mcp.example.com/mcp", id="cross-origin-public"),
+    ],
+)
+async def test_an_allowed_oauth_endpoint_is_posted_to_without_following_redirects(  # test-quality-ok: the request handed to the HTTP client is the observable here
+    endpoint: str, server_url: str
+) -> None:
+    """The MCP server's own origin is administrator-configured and may be internal; either way a redirect is not
+    followed, since its target would not inherit the destination check."""
+    from litellm.types.llms.custom_http import httpxSpecialProvider
+    from litellm.proxy.mcp_server import discoverable_endpoints
+
+    client = _oauth_endpoint_client()
+    with patch.object(discoverable_endpoints, "get_async_httpx_client", new=lambda llm_provider: client):
+        await discoverable_endpoints._post_to_upstream_oauth_endpoint(
+            endpoint, server_url, httpxSpecialProvider.Oauth2Check, headers={"Accept": "application/json"}, json={}
+        )
+
+    assert client.post.await_args.args[0] == endpoint
+    assert client.post.await_args.kwargs["follow_redirects"] is False

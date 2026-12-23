@@ -11,8 +11,9 @@ rebinding. Redirects are followed manually with validation at each hop.
 Admins can opt out via two ``litellm`` globals (wired from proxy config):
 
 - ``litellm.user_url_validation`` (bool, default True): master switch.
-  When False, ``safe_get``/``async_safe_get`` perform a plain fetch with
-  no DNS check, no block list, and no rewrite.
+  When False, ``safe_get``/``async_safe_get`` perform a
+  plain fetch with no DNS check, no block list, and no rewrite, and follow no
+  redirects; the bypass is logged once per process (fork #280, C10.7).
 - ``litellm.user_url_allowed_hosts`` (List[str], default []): per-host
   allowlist. Entries are ``hostname`` or ``hostname:port`` (IPv6 hosts as
   ``[addr]`` / ``[addr]:port``). Matching hosts skip the blocked-networks
@@ -20,6 +21,7 @@ Admins can opt out via two ``litellm`` globals (wired from proxy config):
 """
 
 import asyncio
+import functools
 import socket
 from ipaddress import IPv6Address, ip_address, ip_network
 from typing import Final, Protocol
@@ -479,6 +481,19 @@ def _extract_redirect_url(response: httpx.Response, request_url: str) -> str:
     return str(httpx.URL(request_url).join(location))
 
 
+@functools.cache
+def _warn_validation_bypass_once() -> None:
+    """``litellm.user_url_validation = False`` turns every safe-fetch helper into an unrestricted fetch. That is an
+    operator decision, but never a silent one: the first bypass in a process logs it (fork #280, C10.7)."""
+    from litellm._logging import verbose_logger  # noqa: PLC0415  # _logging imports litellm
+
+    verbose_logger.warning(
+        "litellm.user_url_validation is False: safe_get/async_safe_get are fetching user-supplied "
+        "URLs WITHOUT SSRF destination checks. Any request-influenced URL can reach internal services and cloud "
+        "metadata endpoints. Re-enable validation unless this was an explicit operator decision."
+    )
+
+
 def safe_get(client: _UrlFetcher, url: str, **kwargs: Unpack[_FetchOptions]) -> httpx.Response:
     """
     Fetch a user-supplied URL with SSRF protection on every redirect hop.
@@ -487,8 +502,9 @@ def safe_get(client: _UrlFetcher, url: str, **kwargs: Unpack[_FetchOptions]) -> 
     request. No DNS rebinding (resolve-and-rewrite). No redirect bypass
     (each hop validated). No breaking change for legitimate CDN redirects.
 
-    When ``litellm.user_url_validation`` is False, validation is bypassed
-    and this function delegates to ``client.get(url, follow_redirects=True)``.
+    When ``litellm.user_url_validation`` is False, validation is bypassed: the
+    bypass is logged once per process and the fetch follows no redirects, so a
+    bypassed fetch cannot be bounced to another destination (fork #280).
 
     Args:
         client: An httpx.Client (sync).
@@ -499,10 +515,8 @@ def safe_get(client: _UrlFetcher, url: str, **kwargs: Unpack[_FetchOptions]) -> 
         The final httpx.Response.
     """
     if not getattr(litellm, "user_url_validation", True):
-        unvalidated_options: Final[_FetchOptions] = {
-            **kwargs,
-            "follow_redirects": kwargs.get("follow_redirects", True),
-        }
+        _warn_validation_bypass_once()
+        unvalidated_options: Final[_FetchOptions] = {**kwargs, "follow_redirects": False}
         unvalidated: Final[_ResponseView] = {"response": client.get(url, **unvalidated_options)}
         return unvalidated["response"]
     fetcher_view: Final[_FetcherView] = {"fetcher": client}
@@ -527,10 +541,8 @@ def safe_get(client: _UrlFetcher, url: str, **kwargs: Unpack[_FetchOptions]) -> 
 async def async_safe_get(client: _AsyncUrlFetcher, url: str, **kwargs: Unpack[_AsyncFetchOptions]) -> httpx.Response:
     """Async version of safe_get."""
     if not getattr(litellm, "user_url_validation", True):
-        unvalidated_options: Final[_AsyncFetchOptions] = {
-            **kwargs,
-            "follow_redirects": kwargs.get("follow_redirects", True),
-        }
+        _warn_validation_bypass_once()
+        unvalidated_options: Final[_AsyncFetchOptions] = {**kwargs, "follow_redirects": False}
         unvalidated: Final[_ResponseView] = {"response": await client.get(url, **unvalidated_options)}
         return unvalidated["response"]
     fetcher_view: Final[_AsyncFetcherView] = {"fetcher": client}
@@ -550,3 +562,4 @@ async def async_safe_get(client: _AsyncUrlFetcher, url: str, **kwargs: Unpack[_A
         # relative Location headers keep the original hostname.
         url = _extract_redirect_url(response, url)
     raise SSRFError("Too many redirects")
+

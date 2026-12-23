@@ -2639,3 +2639,24 @@ def test_explicit_content_wins_without_mutating_form_fields():
     assert prepared[0] is fields
     assert prepared[1] == "\ufffd"
     assert _prepare_request_data_and_content(data="ignored\ud800", content=b"chosen") == (None, b"chosen")
+
+
+@pytest.mark.asyncio
+async def test_async_post_can_refuse_to_follow_a_redirect() -> None:
+    """A caller posting to a validated destination turns redirects off per request (fork #280)."""
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+    requested: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(307, headers={"location": "http://169.254.169.254/latest"})
+
+    handler = AsyncHTTPHandler()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=True)
+
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        await handler.post("https://idp.example.com/token", data={"a": "b"}, follow_redirects=False)
+
+    assert refused.value.response.status_code == 307
+    assert requested == ["https://idp.example.com/token"]
