@@ -135,6 +135,7 @@ proxy-runtime = [
     "pypdf>=7.2.0,<8.0; python_version < '3.14'",
     "llm-sandbox>=0.3.39,<1.0",
     "detect-secrets>=1.5.0,<2.0",
+    "pillow>=13.0.0,<14.0",
 ]
 
 [project.scripts]
@@ -286,6 +287,10 @@ override-dependencies = [
     # subgroup-attack fixes need 50.x.
     "cryptography>=50.0.0,<51.0",
     "pillow>=13.0.0",
+    # sphinx <9.2 caps docutils <0.23 on Python <3.13; GHSA-c3cf-rq9c-2hg9 and
+    # GHSA-v94f-35v7-v735 need 0.23.1. numpydoc's docscrape (the only part litellm
+    # uses) does not import docutils or sphinx.
+    "docutils>=0.23.1",
 ]
 default-groups = ["dev"]
 required-version = ">=0.10.9"
