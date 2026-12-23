@@ -668,7 +668,7 @@ async def _execute_allowlisted_http_request(
             destination_url,
             headers={**outbound_headers, "Host": host_header},
             json=json_body,
-            data=data_body,
+            content=data_body,  # a str body goes as raw content, as the handler sends it
             timeout=timeout,
         )
         response = await client.client.send(request, follow_redirects=False)
