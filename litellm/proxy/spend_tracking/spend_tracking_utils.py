@@ -3,9 +3,8 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 from datetime import datetime as dt
-from datetime import timezone
 from typing import Any, List, Literal, Optional, cast
 
 from pydantic import BaseModel
@@ -15,18 +14,17 @@ from litellm._logging import verbose_proxy_logger
 from litellm.constants import (
     LITELLM_TRUNCATED_PAYLOAD_FIELD,
     LITELLM_TRUNCATION_DB_SAFEGUARD_NOTE,
+    REDACTED_BY_LITELM_STRING,
 )
 from litellm.constants import (
     MAX_STRING_LENGTH_PROMPT_IN_DB as DEFAULT_MAX_STRING_LENGTH_PROMPT_IN_DB,
 )
-from litellm.constants import REDACTED_BY_LITELM_STRING
 from litellm.litellm_core_utils.core_helpers import (
     get_litellm_metadata_from_kwargs,
     reconstruct_model_name,
 )
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps, strip_null_bytes
 from litellm.proxy._types import SpendLogsMetadata, SpendLogsPayload
-from litellm.proxy.db.column_types import conform_spend_log_columns
 from litellm.proxy.spend_tracking.cache_tokens import extract_cache_token_counts
 from litellm.proxy.spend_tracking.spend_log_error_logger import spend_log_error
 from litellm.proxy.utils import PrismaClient, hash_token
@@ -445,7 +443,7 @@ def get_logging_payload(kwargs, response_obj, start_time, end_time) -> SpendLogs
         # Explicitly clear large intermediate objects to reduce memory pressure
         del response_obj_dict, usage, clean_metadata, additional_usage_values
 
-        return cast(SpendLogsPayload, dict(conform_spend_log_columns(payload)))
+        return payload
     except Exception as e:
         spend_log_error("Error creating spendlogs object - %s", str(e), exc=e)
         raise e

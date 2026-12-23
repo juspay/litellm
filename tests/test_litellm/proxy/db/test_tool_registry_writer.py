@@ -365,3 +365,29 @@ async def test_sync_tool_policy_from_db_retries_on_transport_error_second_read()
         reconnect_kwargs["reason"]
         == "sync_tool_policy_from_db_perms_lookup_failure"
     )
+
+
+@pytest.mark.asyncio
+async def test_batch_upsert_tools_never_sends_non_string_fields_to_prisma():
+    prisma = _make_prisma()
+    injected = {"not": {"equals": "x"}}
+    items = [
+        {"tool_name": injected, "origin": "user_defined"},
+        {"tool_name": "tool_a", "user_agent": injected},
+        {"tool_name": "tool_b", "key_alias": injected},
+        {"tool_name": "tool_c", "origin": injected},
+        {"tool_name": "tool_d", "team_id": injected},
+        {"tool_name": "legit_tool", "origin": "mcp_server", "user_agent": "curl/8.7.1", "key_alias": "my-key"},
+    ]
+    await batch_upsert_tools(prisma, items)  # type: ignore[arg-type]
+
+    prisma.db.litellm_tooltable.upsert.assert_awaited_once()
+    call_kw = prisma.db.litellm_tooltable.upsert.call_args.kwargs
+    assert call_kw["where"] == {"tool_name": "legit_tool"}
+    create = call_kw["data"]["create"]
+    assert (create["tool_name"], create["origin"], create["user_agent"], create["key_alias"]) == (
+        "legit_tool",
+        "mcp_server",
+        "curl/8.7.1",
+        "my-key",
+    )

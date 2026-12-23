@@ -2,7 +2,6 @@
 CRUD ENDPOINTS FOR GUARDRAILS
 """
 
-import concurrent.futures
 import inspect
 import json
 import os
@@ -22,14 +21,11 @@ from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.path_utils import safe_join
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import (
-    _EXECUTION_TIMEOUT_SECONDS,
+from litellm.proxy.guardrails.guardrail_registry import (
+    CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE,
+    UNSUPPORTED_CUSTOM_CODE_GUARDRAIL,
+    GuardrailRegistry,
 )
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.sandbox import (
-    build_sandbox_globals,
-    compile_sandboxed,
-)
-from litellm.proxy.guardrails.guardrail_registry import GuardrailRegistry
 from litellm.proxy.guardrails.usage_endpoints import router as guardrails_usage_router
 from litellm.proxy.management_endpoints.common_utils import _user_has_admin_view
 from litellm.repositories.table_repositories import GuardrailsRepository
@@ -58,6 +54,11 @@ from litellm.types.guardrails import (
 
 router = APIRouter()
 GUARDRAIL_REGISTRY = GuardrailRegistry()
+
+
+def _reject_unsupported_guardrail_type(guardrail_type: object) -> None:
+    if guardrail_type == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL:
+        raise HTTPException(status_code=400, detail=CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE)
 
 
 def _get_guardrails_list_response(
@@ -348,6 +349,8 @@ async def create_guardrail(
             detail="Admin access required to manage guardrails",
         )
 
+    _reject_unsupported_guardrail_type(request.guardrail["litellm_params"].guardrail)
+
     if prisma_client is None:
         raise HTTPException(status_code=500, detail="Prisma client not initialized")
 
@@ -452,6 +455,8 @@ async def update_guardrail(
             status_code=403,
             detail="Admin access required to manage guardrails",
         )
+
+    _reject_unsupported_guardrail_type(request.guardrail["litellm_params"].guardrail)
 
     if prisma_client is None:
         raise HTTPException(status_code=500, detail="Prisma client not initialized")
@@ -658,6 +663,7 @@ async def register_guardrail(
             )
 
     params = request.get_litellm_params_dict()
+    _reject_unsupported_guardrail_type(params.get("guardrail"))
     if params.get("guardrail") != GENERIC_GUARDRAIL_API:
         raise HTTPException(
             status_code=400,
@@ -1116,6 +1122,9 @@ async def patch_guardrail(
             status_code=403,
             detail="Admin access required to manage guardrails",
         )
+
+    if request.litellm_params is not None:
+        _reject_unsupported_guardrail_type((request.litellm_params.model_extra or {}).get("guardrail"))
 
     if prisma_client is None:
         raise HTTPException(status_code=500, detail="Prisma client not initialized")
@@ -1881,226 +1890,6 @@ async def get_provider_specific_params():
             provider_params[guardrail_name] = fields
 
     return provider_params
-
-
-class TestCustomCodeGuardrailRequest(BaseModel):
-    """Request model for testing custom code guardrails."""
-
-    custom_code: str
-    """The Python-like code containing the apply_guardrail function."""
-
-    test_input: Dict[str, Any]
-    """The test input to pass to the guardrail. Should contain 'texts', optionally 'images', 'tools', etc."""
-
-    input_type: str = "request"
-    """Whether this is a 'request' or 'response' input type."""
-
-    request_data: Optional[Dict[str, Any]] = None
-    """Optional mock request_data (model, user_id, team_id, metadata, etc.)."""
-
-
-class TestCustomCodeGuardrailResponse(BaseModel):
-    """Response model for testing custom code guardrails."""
-
-    success: bool
-    """Whether the test executed successfully (no errors)."""
-
-    result: Optional[Dict[str, Any]] = None
-    """The guardrail result: action (allow/block/modify), reason, modified_texts, etc."""
-
-    error: Optional[str] = None
-    """Error message if execution failed."""
-
-    error_type: Optional[str] = None
-    """Type of error: 'compilation' or 'execution'."""
-
-
-@router.post(
-    "/guardrails/test_custom_code",
-    tags=["Guardrails"],
-    response_model=TestCustomCodeGuardrailResponse,
-)
-async def test_custom_code_guardrail(
-    request: TestCustomCodeGuardrailRequest,
-    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
-):
-    """
-    Test custom code guardrail logic without creating a guardrail.
-
-    This endpoint allows admins to experiment with custom code guardrails by:
-    1. Compiling the provided code in a sandbox
-    2. Executing the apply_guardrail function with test input
-    3. Returning the result (allow/block/modify)
-
-    👉 [Custom Code Guardrail docs](https://docs.litellm.ai/docs/proxy/guardrails/custom_code_guardrail)
-
-    Example Request:
-    ```bash
-    curl -X POST "http://localhost:4000/guardrails/test_custom_code" \\
-        -H "Authorization: Bearer <your_api_key>" \\
-        -H "Content-Type: application/json" \\
-        -d '{
-            "custom_code": "def apply_guardrail(inputs, request_data, input_type):\\n    for text in inputs[\\"texts\\"]:\\n        if regex_match(text, r\\"\\\\d{3}-\\\\d{2}-\\\\d{4}\\"):\\n            return block(\\"SSN detected\\")\\n    return allow()",
-            "test_input": {
-                "texts": ["My SSN is 123-45-6789"]
-            },
-            "input_type": "request"
-        }'
-    ```
-
-    Example Success Response (blocked):
-    ```json
-    {
-        "success": true,
-        "result": {
-            "action": "block",
-            "reason": "SSN detected"
-        },
-        "error": null,
-        "error_type": null
-    }
-    ```
-
-    Example Success Response (allowed):
-    ```json
-    {
-        "success": true,
-        "result": {
-            "action": "allow"
-        },
-        "error": null,
-        "error_type": null
-    }
-    ```
-
-    Example Success Response (modified):
-    ```json
-    {
-        "success": true,
-        "result": {
-            "action": "modify",
-            "texts": ["My SSN is [REDACTED]"]
-        },
-        "error": null,
-        "error_type": null
-    }
-    ```
-
-    Example Error Response (compilation error):
-    ```json
-    {
-        "success": false,
-        "result": null,
-        "error": "Syntax error in custom code: invalid syntax (<guardrail>, line 1)",
-        "error_type": "compilation"
-    }
-    ```
-    """
-
-    if user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
-        raise HTTPException(
-            status_code=403,
-            detail="Admin access required to test custom code guardrails",
-        )
-
-    EXECUTION_TIMEOUT_SECONDS = _EXECUTION_TIMEOUT_SECONDS
-
-    try:
-        exec_globals = build_sandbox_globals()
-
-        try:
-            compiled = compile_sandboxed(request.custom_code)
-            exec(compiled, exec_globals)  # noqa: S102
-        except SyntaxError as e:
-            return TestCustomCodeGuardrailResponse(
-                success=False,
-                error=f"Syntax error in custom code: {e}",
-                error_type="compilation",
-            )
-        except Exception as e:
-            return TestCustomCodeGuardrailResponse(
-                success=False,
-                error=f"Failed to compile custom code: {e}",
-                error_type="compilation",
-            )
-
-        # Step 2: Verify apply_guardrail function exists
-        if "apply_guardrail" not in exec_globals:
-            return TestCustomCodeGuardrailResponse(
-                success=False,
-                error="Custom code must define an 'apply_guardrail' function. "
-                "Expected signature: apply_guardrail(inputs, request_data, input_type)",
-                error_type="compilation",
-            )
-
-        apply_fn = exec_globals["apply_guardrail"]
-        if not callable(apply_fn):
-            return TestCustomCodeGuardrailResponse(
-                success=False,
-                error="'apply_guardrail' must be a callable function",
-                error_type="compilation",
-            )
-
-        # Step 3: Prepare test inputs
-        test_inputs = request.test_input
-        if "texts" not in test_inputs:
-            test_inputs["texts"] = []
-
-        # Prepare mock request_data
-        mock_request_data = request.request_data or {}
-        safe_request_data = {
-            "model": mock_request_data.get("model", "test-model"),
-            "user_id": mock_request_data.get("user_id"),
-            "team_id": mock_request_data.get("team_id"),
-            "end_user_id": mock_request_data.get("end_user_id"),
-            "metadata": mock_request_data.get("metadata", {}),
-        }
-
-        # Step 4: Execute the function with timeout protection
-
-        def execute_guardrail():
-            return apply_fn(test_inputs, safe_request_data, request.input_type)
-
-        try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(execute_guardrail)
-                try:
-                    result = future.result(timeout=EXECUTION_TIMEOUT_SECONDS)
-                except concurrent.futures.TimeoutError:
-                    return TestCustomCodeGuardrailResponse(
-                        success=False,
-                        error=f"Execution timeout: code took longer than {EXECUTION_TIMEOUT_SECONDS} seconds",
-                        error_type="execution",
-                    )
-        except Exception as e:
-            return TestCustomCodeGuardrailResponse(
-                success=False,
-                error=f"Execution error: {e}",
-                error_type="execution",
-            )
-
-        # Step 5: Validate and return result
-        if not isinstance(result, dict):
-            return TestCustomCodeGuardrailResponse(
-                success=True,
-                result={
-                    "action": "allow",
-                    "warning": f"Expected dict result, got {type(result).__name__}. Treating as allow.",
-                },
-            )
-
-        return TestCustomCodeGuardrailResponse(
-            success=True,
-            result=result,
-        )
-
-    except Exception as e:
-        verbose_proxy_logger.exception(f"Error testing custom code guardrail: {e}")
-        return TestCustomCodeGuardrailResponse(
-            success=False,
-            error=f"Unexpected error: {e}",
-            error_type="execution",
-        )
 
 
 def _resolve_guardrail_input_type(active_guardrail: CustomGuardrail, input_type: str) -> Literal["request", "response"]:

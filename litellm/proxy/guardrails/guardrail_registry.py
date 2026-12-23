@@ -43,6 +43,11 @@ from .guardrail_initializers import (
     initialize_tool_permission,
 )
 
+UNSUPPORTED_CUSTOM_CODE_GUARDRAIL = "custom_code"
+CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE = (
+    "custom_code guardrails are not supported in this build: executing user-supplied code was removed"
+)
+
 guardrail_initializer_registry = {
     SupportedGuardrailIntegrations.BEDROCK.value: initialize_bedrock,
     SupportedGuardrailIntegrations.LAKERA.value: initialize_lakera,
@@ -437,6 +442,9 @@ class InMemoryGuardrailHandler:
         if guardrail_type is None:
             raise ValueError("guardrail_type is required")
 
+        if guardrail_type == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL:
+            raise ValueError(CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE)
+
         initializer = guardrail_initializer_registry.get(guardrail_type)
 
         if initializer:
@@ -715,6 +723,15 @@ class InMemoryGuardrailHandler:
             verbose_proxy_logger.error("Cannot sync guardrail without guardrail_id")
             return None
 
+        if _is_custom_code_guardrail(guardrail):
+            verbose_proxy_logger.error(
+                "Skipping guardrail %s (ID: %s): %s",
+                guardrail.get("guardrail_name", "Unknown"),
+                guardrail_id,
+                CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE,
+            )
+            return None
+
         if self._has_guardrail_params_changed(guardrail_id, guardrail):
             guardrail_name = guardrail.get("guardrail_name", "Unknown")
             verbose_proxy_logger.info(
@@ -731,6 +748,13 @@ class InMemoryGuardrailHandler:
         # (e.g. a config entry whose UUID later collided with a DB row).
         self._sources[guardrail_id] = "db"
         return self.IN_MEMORY_GUARDRAILS.get(guardrail_id)
+
+
+def _is_custom_code_guardrail(guardrail: Guardrail) -> bool:
+    litellm_params: object = guardrail.get("litellm_params")
+    if isinstance(litellm_params, dict):
+        return litellm_params.get("guardrail") == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL
+    return getattr(litellm_params, "guardrail", None) == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL
 
 
 ########################################################

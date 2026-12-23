@@ -92,9 +92,14 @@ async def _persist_credential(
     )
 
 
-async def _post_token_endpoint(url: str, form: dict[str, str], headers: dict[str, str]) -> dict[str, object] | None:
+async def _post_token_endpoint(
+    url: str, form: dict[str, str], headers: dict[str, str], *, preapproved: bool
+) -> dict[str, object] | None:
     from litellm.llms.custom_httpx.http_handler import (  # noqa: PLC0415
         get_async_httpx_client,  # pyright: ignore
+    )
+    from litellm.proxy._experimental.mcp_server.oauth_utils import (  # noqa: PLC0415
+        post_to_oauth_endpoint,
     )
     from litellm.types.llms.custom_http import httpxSpecialProvider  # noqa: PLC0415
 
@@ -105,8 +110,9 @@ async def _post_token_endpoint(url: str, form: dict[str, str], headers: dict[str
     # A failed refresh is a miss, not a 500 (matches v1), so any error becomes None.
     try:
         client = get_async_httpx_client(llm_provider=provider)  # pyright: ignore
-        response = await client.post(url, headers=request_headers, data=form)  # pyright: ignore
-        response.raise_for_status()  # pyright: ignore
+        response = await post_to_oauth_endpoint(
+            client, url, preapproved=preapproved, data=form, headers=request_headers
+        )
         body: dict[str, object] = response.json()  # pyright: ignore
     except Exception as exc:  # noqa: BLE001
         verbose_logger.warning("MCP OAuth refresh request failed: %s", exc)

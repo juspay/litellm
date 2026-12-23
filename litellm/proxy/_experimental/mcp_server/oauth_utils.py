@@ -2,13 +2,17 @@
 (BYOK + discoverable / pass-through OAuth proxy)."""
 
 import os
+from collections.abc import Mapping
 from ipaddress import ip_address
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, Final, List, NoReturn, Optional
 from urllib.parse import ParseResult, urlparse, urlunparse
 
+import httpx
 from fastapi import HTTPException, Request
 
 from litellm._logging import verbose_logger
+from litellm.litellm_core_utils.url_utils import async_safe_post
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy.auth.ip_address_utils import IPAddressUtils
 
 # RFC 6749 §5.1 / OAuth 2.1 draft-15 §4.1.3: token-endpoint responses
@@ -41,6 +45,23 @@ _DEFAULT_NATIVE_REDIRECT_URIS: List[str] = [
 ]
 
 _warned_invalid_proxy_base_url: Optional[str] = None
+
+
+async def post_to_oauth_endpoint(
+    client: AsyncHTTPHandler,
+    url: str,
+    *,
+    preapproved: bool,
+    data: Mapping[str, str],
+    headers: Mapping[str, str],
+) -> httpx.Response:
+    response: Final = (
+        await client.client.post(url, data=dict(data), headers=dict(headers), follow_redirects=False)
+        if preapproved
+        else await async_safe_post(client.client, url, data=dict(data), headers=dict(headers))
+    )
+    response.raise_for_status()
+    return response
 
 
 def _oauth_invalid_request(

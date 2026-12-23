@@ -15,8 +15,8 @@ Endpoints implemented here:
 
 import base64
 import hashlib
-import secrets
 import html as _html_module
+import secrets
 import time
 import uuid
 from typing import Any, Dict, Optional, cast
@@ -120,6 +120,8 @@ async def _delete_byok_auth_code(auth_code: str) -> None:
     cache = _byok_code_cache()
     if cache is not None:
         await cache.async_delete_cache(key=f"byok_auth_code:{auth_code}")
+
+
 # Hard cap to prevent memory exhaustion from incomplete OAuth flows.
 _AUTH_CODES_MAX_SIZE = 1000
 
@@ -255,9 +257,7 @@ def _build_authorize_html(
     if help_url:
         parsed_help_url = urlparse(help_url)
         if parsed_help_url.scheme in ("https", "http"):
-            help_link_html = (
-                f'<a class="help-link" href="{e(help_url)}" target="_blank" rel="noopener noreferrer">Where do I find my API key? &#8599;</a>'
-            )
+            help_link_html = f'<a class="help-link" href="{e(help_url)}" target="_blank" rel="noopener noreferrer">Where do I find my API key? &#8599;</a>'
 
     return f"""<!DOCTYPE html>
 <html lang="en">

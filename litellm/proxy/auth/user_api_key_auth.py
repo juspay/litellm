@@ -7,6 +7,7 @@ Returns a UserAPIKeyAuth object if the API key is valid
 
 """
 
+import json
 import asyncio
 import fnmatch
 import os
@@ -16,7 +17,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Protocol, Tuple, Union, cast
 
 import fastapi
-import orjson
 from fastapi import HTTPException, Request, WebSocket, status
 from fastapi.security.api_key import APIKeyHeader
 
@@ -62,8 +62,10 @@ from litellm.proxy.auth.auth_utils import (
     get_request_route,
     get_request_route_template,
     iter_request_fallback_targets,
+    mark_authentication_failure,
     normalize_request_route,
     pre_db_read_auth_checks,
+    refusals_fail_authentication,
     route_in_additonal_public_routes,
 )
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler
@@ -254,7 +256,7 @@ async def _check_key_model_budget_with_fallback(
         request_data["model"] = fallback_model
         _safe_set_request_parsed_body(request=request, parsed_body=request_data)
         request._json = request_data  # type: ignore[attr-defined]
-        request._body = orjson.dumps(request_data)  # type: ignore[attr-defined]
+        request._body = json.dumps(request_data).encode()  # type: ignore[attr-defined]
         path_params = request.scope.get("path_params")
         if isinstance(path_params, dict) and "model" in path_params:
             path_params["model"] = fallback_model
@@ -486,6 +488,24 @@ async def user_api_key_auth_websocket(websocket: WebSocket):
         verbose_proxy_logger.exception(e)
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         raise HTTPException(status_code=403, detail=str(e))
+
+
+def _with_request_end_user(
+    valid_token: UserAPIKeyAuth,
+    end_user_params: dict,
+    end_user_object: Optional[LiteLLM_EndUserTable],
+) -> UserAPIKeyAuth:
+    return valid_token.model_copy(
+        update={
+            "end_user_id": end_user_params.get("end_user_id"),
+            "end_user_tpm_limit": end_user_params.get("end_user_tpm_limit"),
+            "end_user_rpm_limit": end_user_params.get("end_user_rpm_limit"),
+            "end_user_max_budget": end_user_params.get("end_user_max_budget"),
+            "end_user_model_max_budget": end_user_params.get("end_user_model_max_budget"),
+            "allowed_model_region": end_user_params.get("allowed_model_region"),
+            "end_user_object_permission": end_user_object.object_permission if end_user_object else None,
+        }
+    )
 
 
 def update_valid_token_with_end_user_params(valid_token: UserAPIKeyAuth, end_user_params: dict) -> UserAPIKeyAuth:
@@ -1130,31 +1150,31 @@ async def _user_api_key_auth_builder(
                     request=request, api_key=api_key, user_custom_auth=user_custom_auth
                 )
             if response is not None and isinstance(response, UserAPIKeyAuth):
-                validated = UserAPIKeyAuth.model_validate(response)
+                valid_token = UserAPIKeyAuth.model_validate(response)
                 if getattr(litellm, "enable_post_custom_auth_checks", False):
-                    validated = await _run_post_custom_auth_checks(
-                        valid_token=validated,
+                    valid_token = await _run_post_custom_auth_checks(
+                        valid_token=valid_token,
                         request=request,
                         request_data=request_data,
                         route=route,
                         parent_otel_span=parent_otel_span,
                     )
-                return validated
+                return valid_token
             elif response is not None and isinstance(response, str):
                 api_key = response
                 custom_auth_api_key = True
         elif user_custom_auth is not None:
             response = await user_custom_auth(request=request, api_key=api_key)  # type: ignore
-            validated = UserAPIKeyAuth.model_validate(response)
+            valid_token = UserAPIKeyAuth.model_validate(response)
             if getattr(litellm, "enable_post_custom_auth_checks", False):
-                validated = await _run_post_custom_auth_checks(
-                    valid_token=validated,
+                valid_token = await _run_post_custom_auth_checks(
+                    valid_token=valid_token,
                     request=request,
                     request_data=request_data,
                     route=route,
                     parent_otel_span=parent_otel_span,
                 )
-            return validated
+            return valid_token
 
         ### LITELLM-DEFINED AUTH FUNCTION ###
         #### IF JWT ####
@@ -1570,18 +1590,15 @@ async def _user_api_key_auth_builder(
                         user_api_key_cache=user_api_key_cache,
                         proxy_logging_obj=proxy_logging_obj,
                     )
-                    raise ProxyException(
-                        message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
-                        type=ProxyErrorTypes.expired_key,
-                        code=status.HTTP_401_UNAUTHORIZED,
-                        param=abbreviate_api_key(api_key=api_key),
-                    )
-            valid_token = update_valid_token_with_end_user_params(
-                valid_token=valid_token, end_user_params=end_user_params
-            )
+                    with refusals_fail_authentication():
+                        raise ProxyException(
+                            message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
+                            type=ProxyErrorTypes.expired_key,
+                            code=status.HTTP_401_UNAUTHORIZED,
+                            param=abbreviate_api_key(api_key=api_key),
+                        )
+            valid_token = _with_request_end_user(valid_token, end_user_params, _end_user_object)
             valid_token.parent_otel_span = parent_otel_span
-            if _end_user_object is not None:
-                valid_token.end_user_object_permission = _end_user_object.object_permission
 
             return valid_token
 
@@ -1658,7 +1675,8 @@ async def _user_api_key_auth_builder(
         ## IF it's not a master key
         ## Route should not be in master_key_only_routes
         if route in LiteLLMRoutes.master_key_only_routes.value:  # type: ignore
-            raise Exception(f"Tried to access route={route}, which is only for MASTER KEY")
+            with refusals_fail_authentication():
+                raise Exception(f"Tried to access route={route}, which is only for MASTER KEY")
 
         ## Check DB
 
@@ -1729,16 +1747,13 @@ async def _user_api_key_auth_builder(
                         abbreviated_api_key, api_key
                     )
                 raise e
-            # update end-user params on valid token
-            # These can change per request - it's important to update them here
-            valid_token.end_user_id = end_user_params.get("end_user_id")
-            valid_token.end_user_tpm_limit = end_user_params.get("end_user_tpm_limit")
-            valid_token.end_user_rpm_limit = end_user_params.get("end_user_rpm_limit")
-            valid_token.allowed_model_region = end_user_params.get("allowed_model_region")
             # update key budget with temp budget increase
             valid_token = _update_key_budget_with_temp_budget_increase(
                 valid_token
             )  # updating it here, allows all downstream reporting / checks to use the updated budget
+
+        if valid_token is not None:
+            valid_token = _with_request_end_user(valid_token, end_user_params, _end_user_object)
 
         user_obj: Optional[LiteLLM_UserTable] = None
         valid_token_dict: dict = {}
@@ -1758,7 +1773,8 @@ async def _user_api_key_auth_builder(
 
             ## base case ## key is disabled
             if valid_token.blocked is True:
-                raise Exception("Key is blocked. Update via `/key/unblock` if you're an admin.")
+                with refusals_fail_authentication():
+                    raise Exception("Key is blocked. Update via `/key/unblock` if you're an admin.")
             await _enforce_key_and_fallback_model_access(
                 valid_token=valid_token,
                 request_data=request_data,
@@ -1793,9 +1809,10 @@ async def _user_api_key_auth_builder(
                     and isinstance(user_obj.metadata, dict)
                     and user_obj.metadata.get("scim_active") is False
                 ):
-                    raise Exception(
-                        f"User={valid_token.user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
-                    )
+                    with refusals_fail_authentication():
+                        raise Exception(
+                            f"User={valid_token.user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
+                        )
 
             # Check 2a. Check if model has zero cost - if so, skip all budget checks
             model = _get_model_from_request_context(
@@ -1881,12 +1898,13 @@ async def _user_api_key_auth_builder(
                 )
                 if expiry_time < current_time:
                     # Token exists but is expired.
-                    raise ProxyException(
-                        message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
-                        type=ProxyErrorTypes.expired_key,
-                        code=status.HTTP_401_UNAUTHORIZED,
-                        param=abbreviate_api_key(api_key=api_key),
-                    )
+                    with refusals_fail_authentication():
+                        raise ProxyException(
+                            message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
+                            type=ProxyErrorTypes.expired_key,
+                            code=status.HTTP_401_UNAUTHORIZED,
+                            param=abbreviate_api_key(api_key=api_key),
+                        )
 
             if not skip_budget_checks:
                 with tracer.trace("litellm.proxy.auth.budget_checks"):
@@ -2097,6 +2115,8 @@ async def _user_api_key_auth_builder(
                 start_time=start_time,
             )
     except Exception as e:
+        if valid_token is None:
+            mark_authentication_failure(e)
         return await UserAPIKeyAuthExceptionHandler._handle_authentication_error(
             e=e,
             request=request,
@@ -2964,12 +2984,13 @@ async def _run_post_custom_auth_checks(
         if expiry_time.tzinfo is None or expiry_time.tzinfo.utcoffset(expiry_time) is None:
             expiry_time = expiry_time.replace(tzinfo=timezone.utc)
         if expiry_time < current_time:
-            raise ProxyException(
-                message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
-                type=ProxyErrorTypes.expired_key,
-                code=status.HTTP_401_UNAUTHORIZED,
-                param=(abbreviate_api_key(api_key=valid_token.token) if valid_token.token else ""),
-            )
+            with refusals_fail_authentication():
+                raise ProxyException(
+                    message=f"Authentication Error - Expired Key. Key Expiry time {expiry_time} and current time {current_time}",
+                    type=ProxyErrorTypes.expired_key,
+                    code=status.HTTP_401_UNAUTHORIZED,
+                    param=(abbreviate_api_key(api_key=valid_token.token) if valid_token.token else ""),
+                )
 
     if general_settings.get("custom_auth_run_common_checks", False):
         await _enforce_key_and_fallback_model_access(

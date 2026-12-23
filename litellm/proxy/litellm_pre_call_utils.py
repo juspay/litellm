@@ -4,9 +4,11 @@ import json
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from fastapi import HTTPException, Request
+from pydantic import StrictInt, StrictStr, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import Headers
 
@@ -28,6 +30,7 @@ from litellm.proxy._types import (
     CommonProxyErrors,
     LitellmDataForBackendLLMCall,
     LitellmUserRoles,
+    ProxyException,
     SpecialHeaders,
     TeamCallbackMetadata,
     UserAPIKeyAuth,
@@ -186,6 +189,7 @@ _UNTRUSTED_METADATA_CONTROL_FIELDS = (
     "applied_policies",
     "policy_sources",
     "standard_logging_object",
+    "standard_logging_guardrail_information",
     "proxy_server_request",
     "secret_fields",
     "_guardrail_pipelines",
@@ -257,6 +261,72 @@ def _reject_url_valued_destinations(data: Dict[str, Any]) -> None:
                     ),
                 },
             )
+
+
+_OPTIONAL_STRING: TypeAdapter[Optional[str]] = TypeAdapter(Optional[StrictStr])
+_OPTIONAL_END_USER_ID: TypeAdapter[str | int | None] = TypeAdapter(StrictStr | StrictInt | None)
+_END_USER_ID_FIELDS = frozenset({"user", "safety_identifier", "user_id"})
+_OPTIONAL_STRING_LIST: TypeAdapter[Optional[List[str]]] = TypeAdapter(Optional[List[StrictStr]])
+_OPTIONAL_OBJECT: TypeAdapter[Optional[Dict[str, object]]] = TypeAdapter(Optional[Dict[str, object]])
+_SPEND_LOG_ROOT_STRING_FIELDS = ("user", "safety_identifier", "litellm_session_id", "litellm_trace_id", "agent_id")
+_SPEND_LOG_METADATA_STRING_FIELDS = ("user", "user_id", "session_id", "trace_id", "agent_id")
+_SPEND_LOG_METADATA_FIELDS = ("metadata", "litellm_metadata")
+
+
+def _is_optional_string(value: object, field: str) -> bool:
+    adapter = _OPTIONAL_END_USER_ID if field in _END_USER_ID_FIELDS else _OPTIONAL_STRING
+    try:
+        adapter.validate_python(value)
+    except PydanticValidationError:
+        return False
+    return True
+
+
+def _is_optional_string_list(value: object) -> bool:
+    try:
+        _OPTIONAL_STRING_LIST.validate_python(value)
+    except PydanticValidationError:
+        return False
+    return True
+
+
+def _invalid_spend_log_metadata_fields(key: str, value: object) -> tuple[str, ...]:
+    try:
+        metadata = _OPTIONAL_OBJECT.validate_python(value) or {}
+    except PydanticValidationError:
+        return (key,)
+    strings = tuple(
+        f"{key}.{field}"
+        for field in _SPEND_LOG_METADATA_STRING_FIELDS
+        if not _is_optional_string(metadata.get(field), field)
+    )
+    tags = () if _is_optional_string_list(metadata.get("tags")) else (f"{key}.tags",)
+    return (*strings, *tags)
+
+
+def _invalid_spend_log_request_fields(data: Mapping[str, object]) -> tuple[str, ...]:
+    strings = tuple(field for field in _SPEND_LOG_ROOT_STRING_FIELDS if not _is_optional_string(data.get(field), field))
+    tags = () if _is_optional_string_list(data.get("tags")) else ("tags",)
+    metadata = tuple(
+        param for key in _SPEND_LOG_METADATA_FIELDS for param in _invalid_spend_log_metadata_fields(key, data.get(key))
+    )
+    return (*strings, *tags, *metadata)
+
+
+def _reject_invalid_spend_log_request_fields(data: Mapping[str, object]) -> None:
+    invalid = _invalid_spend_log_request_fields(data)
+    if not invalid:
+        return
+    raise ProxyException(
+        message=(
+            f"Invalid type for {', '.join(invalid)}. user, safety_identifier and metadata user/user_id must be strings "
+            "or integers; litellm_session_id, litellm_trace_id, agent_id and metadata session_id, trace_id and agent_id "
+            "must be strings; tags must be a list of strings; metadata and litellm_metadata must be objects"
+        ),
+        type="invalid_request_error",
+        param=invalid[0],
+        code=400,
+    )
 
 
 def _strip_untrusted_request_header_controls(
@@ -1490,11 +1560,9 @@ async def add_litellm_data_to_request(
     # Parse metadata if it's a string (e.g., from multipart/form-data)
     if "metadata" in data and data["metadata"] is not None:
         if isinstance(data["metadata"], str):
-            data["metadata"] = safe_json_loads(data["metadata"])
-            if not isinstance(data["metadata"], dict):
-                verbose_proxy_logger.warning(
-                    f"Failed to parse 'metadata' as JSON dict. Received value: {data['metadata']}"
-                )
+            parsed_metadata = safe_json_loads(data["metadata"])
+            if isinstance(parsed_metadata, dict):
+                data["metadata"] = parsed_metadata
         # requester_metadata is snapshotted AFTER the strip below so
         # downstream consumers (e.g. PANW guardrail reading user_ip /
         # profile_id) don't see attacker-injected admin slots preserved in
@@ -1510,6 +1578,8 @@ async def add_litellm_data_to_request(
                 )
             else:
                 data["litellm_metadata"] = parsed_litellm_metadata
+
+    _reject_invalid_spend_log_request_fields(data)
 
     # Strip internal pipeline state and admin-injection slots from user input.
     # Runs AFTER the string-to-dict parse above so JSON-string metadata (sent

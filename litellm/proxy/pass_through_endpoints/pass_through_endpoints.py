@@ -1,4 +1,3 @@
-import ast
 import asyncio
 import copy
 import json
@@ -164,15 +163,7 @@ async def chat_completion_pass_through_endpoint(
 
     data = {}
     try:
-        body = await request.body()
-        body_str = body.decode()
-        try:
-            data = json.loads(body_str)
-        except json.JSONDecodeError:
-            # Legacy compatibility: some clients send Python-literal bodies
-            # (e.g. single-quoted dicts). JSON is the contract; this fallback
-            # accepts what a JSON parser rejects.
-            data = ast.literal_eval(body_str)
+        data = dict(await _read_request_body(request))
 
         data["adapter_id"] = adapter_id
 
@@ -297,6 +288,8 @@ async def chat_completion_pass_through_endpoint(
             user_api_key_dict=user_api_key_dict, original_exception=e, request_data=data
         )
         verbose_proxy_logger.exception("litellm.proxy.proxy_server.completion(): Exception occured - {}".format(str(e)))
+        if isinstance(e, ProxyException):
+            raise
         error_msg = f"{str(e)}"
         raise ProxyException(
             message=getattr(e, "message", error_msg),

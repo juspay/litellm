@@ -107,4 +107,12 @@ describe("GuardrailsPanel", () => {
     fireEvent.click(screen.getByText("Guardrails"));
     expect(screen.getByText("+ Add New Guardrail")).toBeInTheDocument();
   });
+
+  it("should only offer provider guardrails in the add menu", async () => {
+    render(<GuardrailsPanel {...defaultProps} />);
+    fireEvent.click(screen.getByText("Guardrails"));
+    fireEvent.click(screen.getByText("+ Add New Guardrail"));
+    expect(await screen.findByText("Add Provider Guardrail")).toBeInTheDocument();
+    expect(screen.queryByText("Create Custom Code Guardrail")).not.toBeInTheDocument();
+  });
 });

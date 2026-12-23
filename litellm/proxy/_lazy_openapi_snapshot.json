@@ -7810,18 +7810,6 @@
               "description": "Path to Google Cloud credentials JSON file or JSON string",
               "title": "Credentials"
             },
-            "custom_code": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Python-like code containing the apply_guardrail function for custom guardrail logic",
-              "title": "Custom Code"
-            },
             "default_on": {
               "anyOf": [
                 {
@@ -8229,18 +8217,6 @@
               ],
               "description": "Path to Google Cloud credentials JSON file or JSON string",
               "title": "Credentials"
-            },
-            "custom_code": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Python-like code containing the apply_guardrail function for custom guardrail logic",
-              "title": "Custom Code"
             },
             "default_on": {
               "anyOf": [
@@ -9713,18 +9689,6 @@
               "description": "Path to Google Cloud credentials JSON file or JSON string",
               "title": "Credentials"
             },
-            "custom_code": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Python-like code containing the apply_guardrail function for custom guardrail logic",
-              "title": "Custom Code"
-            },
             "default_action": {
               "default": "deny",
               "description": "Fallback decision when no rule matches",
@@ -10964,91 +10928,6 @@
           "title": "RegisterGuardrailResponse",
           "type": "object"
         },
-        "TestCustomCodeGuardrailRequest": {
-          "description": "Request model for testing custom code guardrails.",
-          "properties": {
-            "custom_code": {
-              "title": "Custom Code",
-              "type": "string"
-            },
-            "input_type": {
-              "default": "request",
-              "title": "Input Type",
-              "type": "string"
-            },
-            "request_data": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Request Data"
-            },
-            "test_input": {
-              "additionalProperties": true,
-              "title": "Test Input",
-              "type": "object"
-            }
-          },
-          "required": [
-            "custom_code",
-            "test_input"
-          ],
-          "title": "TestCustomCodeGuardrailRequest",
-          "type": "object"
-        },
-        "TestCustomCodeGuardrailResponse": {
-          "description": "Response model for testing custom code guardrails.",
-          "properties": {
-            "error": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Error"
-            },
-            "error_type": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Error Type"
-            },
-            "result": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Result"
-            },
-            "success": {
-              "title": "Success",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "success"
-          ],
-          "title": "TestCustomCodeGuardrailResponse",
-          "type": "object"
-        },
         "ToolPermissionRule": {
           "description": "A rule defining permission for a specific tool or tool pattern",
           "properties": {
@@ -11927,53 +11806,6 @@
             }
           ],
           "summary": "Reject Guardrail Submission",
-          "tags": [
-            "guardrails"
-          ]
-        }
-      },
-      "/guardrails/test_custom_code": {
-        "post": {
-          "description": "Test custom code guardrail logic without creating a guardrail.\n\nThis endpoint allows admins to experiment with custom code guardrails by:\n1. Compiling the provided code in a sandbox\n2. Executing the apply_guardrail function with test input\n3. Returning the result (allow/block/modify)\n\n\ud83d\udc49 [Custom Code Guardrail docs](https://docs.litellm.ai/docs/proxy/guardrails/custom_code_guardrail)\n\nExample Request:\n```bash\ncurl -X POST \"http://localhost:4000/guardrails/test_custom_code\" \\\n    -H \"Authorization: Bearer <your_api_key>\" \\\n    -H \"Content-Type: application/json\" \\\n    -d '{\n        \"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    for text in inputs[\\\"texts\\\"]:\\n        if regex_match(text, r\\\"\\\\d{3}-\\\\d{2}-\\\\d{4}\\\"):\\n            return block(\\\"SSN detected\\\")\\n    return allow()\",\n        \"test_input\": {\n            \"texts\": [\"My SSN is 123-45-6789\"]\n        },\n        \"input_type\": \"request\"\n    }'\n```\n\nExample Success Response (blocked):\n```json\n{\n    \"success\": true,\n    \"result\": {\n        \"action\": \"block\",\n        \"reason\": \"SSN detected\"\n    },\n    \"error\": null,\n    \"error_type\": null\n}\n```\n\nExample Success Response (allowed):\n```json\n{\n    \"success\": true,\n    \"result\": {\n        \"action\": \"allow\"\n    },\n    \"error\": null,\n    \"error_type\": null\n}\n```\n\nExample Success Response (modified):\n```json\n{\n    \"success\": true,\n    \"result\": {\n        \"action\": \"modify\",\n        \"texts\": [\"My SSN is [REDACTED]\"]\n    },\n    \"error\": null,\n    \"error_type\": null\n}\n```\n\nExample Error Response (compilation error):\n```json\n{\n    \"success\": false,\n    \"result\": null,\n    \"error\": \"Syntax error in custom code: invalid syntax (<guardrail>, line 1)\",\n    \"error_type\": \"compilation\"\n}\n```",
-          "operationId": "test_custom_code_guardrail_guardrails_test_custom_code_post",
-          "requestBody": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestCustomCodeGuardrailRequest"
-                }
-              }
-            },
-            "required": true
-          },
-          "responses": {
-            "200": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/TestCustomCodeGuardrailResponse"
-                  }
-                }
-              },
-              "description": "Successful Response"
-            },
-            "422": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/HTTPValidationError"
-                  }
-                }
-              },
-              "description": "Validation Error"
-            }
-          },
-          "security": [
-            {
-              "APIKeyHeader": []
-            }
-          ],
-          "summary": "Test Custom Code Guardrail",
           "tags": [
             "guardrails"
           ]

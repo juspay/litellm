@@ -41,9 +41,7 @@ from litellm.repositories.user_repository import UserRepository
 def get_new_internal_user_defaults(user_id: str, user_email: Optional[str] = None) -> dict:
     user_info = litellm.default_internal_user_params or {}
 
-    budget_duration = user_info.get(
-        "budget_duration", litellm.internal_user_budget_duration
-    )
+    budget_duration = user_info.get("budget_duration", litellm.internal_user_budget_duration)
 
     returned_dict: SSOUserDefinedValues = {
         "models": user_info.get("models") or [],
@@ -60,9 +58,7 @@ def get_new_internal_user_defaults(user_id: str, user_email: Optional[str] = Non
             non_null_dict[k] = v
 
     if budget_duration is not None:
-        non_null_dict["budget_reset_at"] = get_budget_reset_time(
-            budget_duration=budget_duration
-        )
+        non_null_dict["budget_reset_at"] = get_budget_reset_time(budget_duration=budget_duration)
 
     return non_null_dict
 

@@ -712,6 +712,16 @@ def _probe_sso_jwt_shape(token: str) -> dict:
 _SSO_ID_TOKEN_SIGNATURE_ALGORITHMS = frozenset(JWTHandler.SUPPORTED_JWT_ALGORITHMS)
 
 
+def _is_same_origin(candidate_url: str, expected_url: str) -> bool:
+    from litellm.litellm_core_utils.url_utils import assert_same_origin
+
+    try:
+        assert_same_origin(candidate_url, expected_url)
+    except ValueError:
+        return False
+    return True
+
+
 async def _decode_sso_id_token_verified(
     id_token: str,
     issuer: str | None,
@@ -772,22 +782,23 @@ async def _decode_sso_id_token_verified(
                 param="id_token_verification",
                 code=status.HTTP_401_UNAUTHORIZED,
             )
-        # The discovery document's jwks_uri is attacker-influenceable if the
-        # discovery origin is compromised or misconfigured; validate it
-        # before fetching (mirrors the MCP OAuth discovery treatment).
-        from litellm.litellm_core_utils.url_utils import async_validate_outbound_url, assert_same_origin
+        from litellm.litellm_core_utils.url_utils import async_validate_outbound_url
 
         try:
-            await async_validate_outbound_url(inner_jwks_uri)
-            assert_same_origin(inner_jwks_uri, jwks_url)
+            if not _is_same_origin(inner_jwks_uri, jwks_url):
+                await async_validate_outbound_url(inner_jwks_uri)
         except ValueError as e:
             raise ProxyException(
-                message=f"Discovery document {jwks_url} advertised an unsafe jwks_uri",
+                message=(
+                    f"Discovery document {jwks_url} advertised a jwks_uri ({inner_jwks_uri}) that failed "
+                    f"outbound URL validation: {e}. If this is a legitimate internal IdP, add its host to "
+                    "`user_url_allowed_hosts` in general_settings."
+                ),
                 type=ProxyErrorTypes.auth_error,
                 param="id_token_verification",
                 code=status.HTTP_401_UNAUTHORIZED,
             ) from e
-        inner = await client.get(inner_jwks_uri)
+        inner = await client.get(inner_jwks_uri, follow_redirects=False)
         if inner.status_code != 200:
             raise ProxyException(
                 message=f"JWKS endpoint {inner_jwks_uri} returned status {inner.status_code}",

@@ -42,29 +42,14 @@ describe("GuardrailConfig", () => {
     expect(screen.getByRole("button", { name: /hide history/i })).toBeInTheDocument();
   });
 
-  it("should show custom code textarea when custom code override is toggled on", async () => {
+  it("should not offer a custom code override or custom code provider", async () => {
     const user = userEvent.setup();
     render(<GuardrailConfig {...defaultProps} />);
-    // Walk up from "Custom Code Override" heading to find the enclosing section,
-    // then locate the switch within it
-    const heading = screen.getByText("Custom Code Override");
-    let container = heading.parentElement;
-    let customCodeSwitch: Element | null = null;
-    while (container && !customCodeSwitch) {
-      customCodeSwitch = container.querySelector('[role="switch"]');
-      container = container.parentElement;
-    }
-    if (!customCodeSwitch) {
-      throw new Error("Could not find the Custom Code Override switch via DOM traversal");
-    }
-    await user.click(customCodeSwitch);
-    expect(screen.getByPlaceholderText(/async def evaluate/)).toBeInTheDocument();
-  });
-
-  it("should hide custom code textarea when custom code override is off", () => {
-    render(<GuardrailConfig {...defaultProps} />);
-    // There's an input for categories, but no textarea
+    expect(screen.queryByText("Custom Code Override")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/async def evaluate/)).not.toBeInTheDocument();
+    await user.click(screen.getAllByRole("combobox")[2]);
+    expect(await screen.findByText("LiteLLM Built-in")).toBeInTheDocument();
+    expect(screen.queryByText("Custom Code")).not.toBeInTheDocument();
   });
 
   it("should show the re-run button in idle state", () => {

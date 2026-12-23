@@ -46,10 +46,14 @@ class _RecordingPost:
         self._body = body
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.headers: list[dict[str, str]] = []
+        self.preapproved: list[bool] = []
 
-    async def __call__(self, url: str, form: dict[str, str], headers: dict[str, str]) -> dict[str, object] | None:
+    async def __call__(
+        self, url: str, form: dict[str, str], headers: dict[str, str], *, preapproved: bool
+    ) -> dict[str, object] | None:
         self.calls.append((url, dict(form)))
         self.headers.append(dict(headers))
+        self.preapproved.append(preapproved)
         return self._body
 
 
@@ -76,6 +80,15 @@ async def test_exchange_emits_token_and_sends_rfc8693_form():
     }
     # client_secret_post is the default: creds in the body, no client-auth header
     assert post.headers[0] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preapproved", [True, False])
+async def test_exchange_forwards_endpoint_preapproval_to_the_post(preapproved):
+    config = _CONFIG.model_copy(update={"token_exchange_endpoint_preapproved": preapproved})
+    post = _RecordingPost({"access_token": "exchanged", "expires_in": 3600})
+    await Rfc8693TokenExchanger(post, clock=_Clock()).exchange("jwt", _spec(config), config)
+    assert post.preapproved == [preapproved]
 
 
 @pytest.mark.asyncio
@@ -119,7 +132,7 @@ async def test_exchange_maps_idp_rejection_to_unauthorized():
         SubjectTokenRejected,
     )
 
-    async def _rejecting_post(url, form, headers):
+    async def _rejecting_post(url, form, headers, *, preapproved):
         raise SubjectTokenRejected("IdP rejected the token exchange (HTTP 400)")
 
     result = await Rfc8693TokenExchanger(_rejecting_post, clock=_Clock()).exchange("bad-jwt", _SERVER, _CONFIG)
@@ -136,7 +149,7 @@ async def test_exchange_maps_gateway_fault_to_misconfigured():
         TokenExchangeClientError,
     )
 
-    async def _client_error_post(url, form, headers):
+    async def _client_error_post(url, form, headers, *, preapproved):
         raise TokenExchangeClientError("invalid_client")
 
     result = await Rfc8693TokenExchanger(_client_error_post, clock=_Clock()).exchange("jwt", _SERVER, _CONFIG)
@@ -245,7 +258,7 @@ async def test_concurrent_callers_single_flight_one_exchange():
         def __init__(self) -> None:
             self.calls = 0
 
-        async def __call__(self, url, form, headers):
+        async def __call__(self, url, form, headers, *, preapproved):
             self.calls += 1
             await release.wait()
             return {"access_token": "x", "expires_in": 3600}

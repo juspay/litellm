@@ -1,95 +1,73 @@
-import os
-import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-from types import MappingProxyType
+from functools import cache
+from types import MappingProxyType, NoneType, UnionType
+from typing import Union, get_args, get_origin
 
-_SPEND_LOGS_BLOCK: re.Pattern[str] = re.compile(r"model\s+LiteLLM_SpendLogs\s*\{(.*?)\n\s*\}", re.DOTALL)
-_SCALAR_FIELD: re.Pattern[str] = re.compile(r"^\s*(\w+)\s+(String|Int|Float|DateTime|Boolean)(\?)?(?=\s|$)", re.MULTILINE)
-_MODULE_SCHEMA_PATH: Path = Path(__file__).resolve().parent.parent / "schema.prisma"
-_APP_SCHEMA_PATH: Path = Path("/app/schema.prisma")
+from pydantic import BaseModel
+
+from litellm._logging import verbose_proxy_logger
+
 _EPOCH_UTC: datetime = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_EMPTY_BY_TYPE: Mapping[str, object] = MappingProxyType(
+_EMPTY_BY_TYPE: Mapping[object, object] = MappingProxyType(
     {
-        "String": "",
-        "Int": 0,
-        "Float": 0,
-        "Boolean": False,
-        "DateTime": _EPOCH_UTC,
+        str: "",
+        int: 0,
+        float: 0.0,
+        bool: False,
+        datetime: _EPOCH_UTC,
     }
 )
 _STRING_OR_BYTES: tuple[type, ...] = (str, bytes, bytearray)
 _CONTAINER_TYPES: tuple[type, ...] = (Mapping, Sequence, AbstractSet)
-FALLBACK_SPEND_LOG_COLUMNS: Mapping[str, tuple[str, bool]] = MappingProxyType(
-    {
-        "request_id": ("String", False),
-        "call_type": ("String", False),
-        "api_key": ("String", False),
-        "spend": ("Float", False),
-        "total_tokens": ("Int", False),
-        "prompt_tokens": ("Int", False),
-        "completion_tokens": ("Int", False),
-        "startTime": ("DateTime", False),
-        "endTime": ("DateTime", False),
-        "request_duration_ms": ("Int", True),
-        "completionStartTime": ("DateTime", True),
-        "model": ("String", False),
-        "model_id": ("String", True),
-        "model_group": ("String", True),
-        "custom_llm_provider": ("String", True),
-        "api_base": ("String", True),
-        "user": ("String", True),
-        "cache_hit": ("String", True),
-        "cache_key": ("String", True),
-        "team_id": ("String", True),
-        "organization_id": ("String", True),
-        "end_user": ("String", True),
-        "requester_ip_address": ("String", True),
-        "session_id": ("String", True),
-        "status": ("String", True),
-        "mcp_namespaced_tool_name": ("String", True),
-        "agent_id": ("String", True),
-        "litellm_call_id": ("String", True),
-        "created_at": ("DateTime", False),
-        "updated_at": ("DateTime", False),
-    }
-)
 
 
-def _schema_candidates() -> tuple[Path, ...]:
-    env_path = os.environ.get("PRISMA_SCHEMA_PATH")
-    return (
-        *((Path(env_path),) if env_path else ()),
-        _MODULE_SCHEMA_PATH,
-        _APP_SCHEMA_PATH,
-    )
+@dataclass(frozen=True, slots=True)
+class ScalarColumn:
+    empty: object
+    optional: bool
 
 
-def _spend_log_scalar_columns(schema_path: Path) -> Mapping[str, tuple[str, bool]]:
-    block = _SPEND_LOGS_BLOCK.search(schema_path.read_text(encoding="utf-8"))
-    if block is None:
-        raise RuntimeError(f"model LiteLLM_SpendLogs not found in {schema_path}")
+def _scalar_column(annotation: object) -> ScalarColumn | None:
+    members = get_args(annotation) if get_origin(annotation) in (Union, UnionType) else (annotation,)
+    non_null = tuple(member for member in members if member is not NoneType)
+    if len(non_null) != 1 or non_null[0] not in _EMPTY_BY_TYPE:
+        return None
+    return ScalarColumn(empty=_EMPTY_BY_TYPE[non_null[0]], optional=len(non_null) != len(members))
+
+
+def scalar_columns_from_model(model: type[BaseModel]) -> Mapping[str, ScalarColumn]:
     return MappingProxyType(
-        {field.group(1): (field.group(2), field.group(3) == "?") for field in _SCALAR_FIELD.finditer(block.group(1))}
+        {
+            name: column
+            for name, field in model.model_fields.items()
+            if (column := _scalar_column(field.annotation)) is not None
+        }
     )
+
+
+def _import_spend_log_model() -> type[BaseModel]:
+    try:
+        from prisma.models import LiteLLM_SpendLogs
+    except ImportError as e:
+        raise RuntimeError(
+            "Spend log column types are derived from the generated Prisma client, which could not be imported. "
+            "Run `prisma generate` against litellm/proxy/schema.prisma."
+        ) from e
+    return LiteLLM_SpendLogs
 
 
 def load_spend_log_scalar_columns(
-    candidates: Iterable[Path] | None = None,
-) -> Mapping[str, tuple[str, bool]]:
-    paths = _schema_candidates() if candidates is None else candidates
-    for path in paths:
-        try:
-            if path.is_file():
-                return _spend_log_scalar_columns(path)
-        except OSError:
-            continue
-    return FALLBACK_SPEND_LOG_COLUMNS
+    load_model: Callable[[], type[BaseModel]] = _import_spend_log_model,
+) -> Mapping[str, ScalarColumn]:
+    return scalar_columns_from_model(load_model())
 
 
-_SPEND_LOG_COLUMNS: Mapping[str, tuple[str, bool]] = load_spend_log_scalar_columns()
+@cache
+def spend_log_scalar_columns() -> Mapping[str, ScalarColumn]:
+    return load_spend_log_scalar_columns()
 
 
 def _is_container(value: object) -> bool:
@@ -98,8 +76,18 @@ def _is_container(value: object) -> bool:
 
 def conform_spend_log_columns(row: Mapping[str, object]) -> Mapping[str, object]:
     replacements = {
-        column: None if optional else _EMPTY_BY_TYPE[column_type]
-        for column, (column_type, optional) in _SPEND_LOG_COLUMNS.items()
-        if _is_container(row.get(column))
+        name: None if column.optional else column.empty
+        for name, column in spend_log_scalar_columns().items()
+        if _is_container(row.get(name))
     }
-    return {**row, **replacements} if replacements else row
+    if not replacements:
+        return row
+    conformed = {**row, **replacements}
+    for name in replacements:
+        verbose_proxy_logger.error(
+            "Spend log request_id=%s: column %s held a container value and was replaced with the column's "
+            "empty value; the request should have been rejected at the proxy boundary",
+            conformed.get("request_id"),
+            name,
+        )
+    return conformed

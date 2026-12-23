@@ -1,7 +1,9 @@
 import asyncio
 
+import httpx
 import pytest
 
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy._experimental.mcp_server.outbound_credentials.oauth_token_store import (
     OAuthToken,
     OAuthTokenStore,
@@ -9,6 +11,7 @@ from litellm.proxy._experimental.mcp_server.outbound_credentials.oauth_token_sto
 from litellm.proxy._experimental.mcp_server.outbound_credentials.per_user_oauth_store import (
     LazyPerUserOAuthTokenStore,
     ServerLookup,
+    _post_token_endpoint,
 )
 
 
@@ -158,3 +161,49 @@ async def test_lazy_store_waits_for_in_flight_local_fetch_before_redis_rebuild()
     assert second is not None and second.access_token == "redis"
     assert local_store.calls == [("u", "s")]
     assert redis_store.calls == [("u", "s")]
+
+
+def _recording_handler(seen: list[httpx.Request], route) -> AsyncHTTPHandler:
+    def _record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return route(request)
+
+    handler = AsyncHTTPHandler()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(_record), follow_redirects=True)
+    return handler
+
+
+def _redirect_to_metadata(request: httpx.Request) -> httpx.Response:
+    if request.url.host == "169.254.169.254":
+        return httpx.Response(200, json={"access_token": "imds-creds"})
+    return httpx.Response(307, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "preapproved", "route", "expected_body", "expected_hosts"),
+    [
+        ("https://idp.example.com/token", True, _redirect_to_metadata, None, ["idp.example.com"]),
+        ("http://10.0.0.5/token", False, _redirect_to_metadata, None, []),
+        (
+            "http://10.0.0.5/token",
+            True,
+            lambda request: httpx.Response(200, json={"access_token": "at"}),
+            {"access_token": "at"},
+            ["10.0.0.5"],
+        ),
+    ],
+    ids=["redirect_not_followed", "discovered_private_refused", "admin_private_used_as_written"],
+)
+async def test_post_token_endpoint_enforces_outbound_policy(
+    monkeypatch, url, preapproved, route, expected_body, expected_hosts
+) -> None:
+    from litellm.llms.custom_httpx import http_handler
+
+    seen: list[httpx.Request] = []
+    monkeypatch.setattr(http_handler, "get_async_httpx_client", lambda **kwargs: _recording_handler(seen, route))
+
+    body = await _post_token_endpoint(url, {"grant_type": "refresh_token"}, {}, preapproved=preapproved)
+
+    assert body == expected_body
+    assert [request.url.host for request in seen] == expected_hosts

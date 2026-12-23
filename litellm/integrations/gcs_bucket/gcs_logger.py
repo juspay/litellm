@@ -15,7 +15,7 @@ import anyio
 import anyio.to_process
 
 import litellm
-from litellm._logging import verbose_logger
+from litellm._logging import _redact_string, verbose_logger
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
 from litellm.integrations.gcs_bucket.log_encryption import (
@@ -23,7 +23,6 @@ from litellm.integrations.gcs_bucket.log_encryption import (
     encrypted_object_name,
     try_load_encryption_config_from_env,
 )
-from litellm._logging import _redact_string
 from litellm.integrations.gcs_bucket.redaction import (
     REDACT_ENABLED,
     redact_messages,

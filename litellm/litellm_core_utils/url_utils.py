@@ -21,6 +21,7 @@ Admins can opt out via two ``litellm`` globals (wired from proxy config):
   check but still resolve DNS and still rewrite HTTP to the resolved IP.
 """
 
+import asyncio
 import functools
 import socket
 from ipaddress import ip_address, ip_network
@@ -351,7 +352,7 @@ def validate_url(url: str) -> Tuple[str, str]:
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def validate_outbound_url(url: str) -> Tuple[str, ...]:
+def validate_outbound_url(url: str) -> tuple[str, ...]:
     """Validate a discovered outbound URL (e.g. an OAuth endpoint from an MCP
     discovery document) against SSRF without rewriting or fetching it.
 
@@ -405,18 +406,16 @@ def validate_outbound_url(url: str) -> Tuple[str, ...]:
     return resolved
 
 
-async def async_validate_outbound_url(url: str) -> Tuple[str, ...]:
+async def async_validate_outbound_url(url: str) -> tuple[str, ...]:
     """Async wrapper around ``validate_outbound_url``."""
-    import asyncio
-
     return await asyncio.to_thread(validate_outbound_url, url)
 
 
-def _origin_of(url: str, allow_userinfo: bool = False) -> Optional[Tuple[str, str, int]]:
+def _origin_of(url: str, allow_userinfo: bool = False) -> tuple[str, str, int] | None:
     try:
         parsed = httpx.URL(url)
         host = parsed.host
-    except Exception:
+    except (httpx.InvalidURL, TypeError, ValueError):
         return None
     if parsed.scheme not in _DEFAULT_PORTS or not host or parsed.port == 0:
         return None
@@ -571,7 +570,7 @@ async def async_safe_post(client: Any, url: str, **kwargs: Any) -> Any:
         return await http_client.post(url, follow_redirects=False, **kwargs)
     kwargs.pop("follow_redirects", None)
     caller_headers = kwargs.pop("headers", {})
-    validated_url, original_host = validate_url(url)
+    validated_url, original_host = await asyncio.to_thread(validate_url, url)
     return await http_client.post(
         validated_url,
         headers={**caller_headers, "Host": original_host},
@@ -589,7 +588,7 @@ async def async_safe_get(client: Any, url: str, **kwargs: Any) -> Any:
     kwargs.pop("follow_redirects", None)
     caller_headers = kwargs.pop("headers", {})
     for _ in range(_MAX_REDIRECTS):
-        validated_url, original_host = validate_url(url)
+        validated_url, original_host = await asyncio.to_thread(validate_url, url)
         response = await client.get(
             validated_url,
             headers={**caller_headers, "Host": original_host},

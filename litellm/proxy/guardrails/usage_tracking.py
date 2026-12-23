@@ -8,12 +8,32 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from pydantic import TypeAdapter, ValidationError
+from typing_extensions import TypedDict
+
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy.utils import PrismaClient
 from litellm.repositories.table_repositories import (
     DailyGuardrailMetricsRepository,
     SpendLogGuardrailIndexRepository,
 )
+
+
+class _GuardrailUsageEntry(TypedDict, total=False):
+    guardrail_id: str | None
+    guardrail_name: str | None
+    guardrail_status: str | None
+    policy_id: str | None
+
+
+_GUARDRAIL_USAGE_ENTRY: TypeAdapter[_GuardrailUsageEntry] = TypeAdapter(_GuardrailUsageEntry)
+
+
+def _conforming_guardrail_entry(entry: object) -> _GuardrailUsageEntry | None:
+    try:
+        return _GUARDRAIL_USAGE_ENTRY.validate_python(entry, strict=True)
+    except ValidationError:
+        return None
 
 
 def _guardrail_status_to_action(status: Optional[str]) -> str:
@@ -86,7 +106,7 @@ async def process_spend_logs_guardrail_usage(
                 continue
         date_key = _date_str(start_time)
 
-        for entry in _parse_guardrail_info_from_payload(payload):
+        for entry in filter(None, map(_conforming_guardrail_entry, _parse_guardrail_info_from_payload(payload))):
             guardrail_id = entry.get("guardrail_id") or entry.get("guardrail_name") or ""
             if not guardrail_id:
                 continue

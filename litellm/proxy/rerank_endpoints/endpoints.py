@@ -1,8 +1,7 @@
 #### Rerank Endpoints #####
 
-import orjson
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy._types import *
@@ -17,19 +16,19 @@ import asyncio
 @router.post(
     "/v2/rerank",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["rerank"],
 )
 @router.post(
     "/v1/rerank",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["rerank"],
 )
 @router.post(
     "/rerank",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["rerank"],
 )
 async def rerank(

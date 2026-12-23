@@ -27,6 +27,7 @@ from litellm.llms.custom_httpx.http_handler import get_async_httpx_client
 from litellm.proxy._experimental.mcp_server.auth.token_endpoint_auth import (
     build_token_endpoint_client_auth,
 )
+from litellm.proxy._experimental.mcp_server.oauth_utils import post_to_oauth_endpoint
 from litellm.types.llms.custom_http import httpxSpecialProvider
 
 if TYPE_CHECKING:
@@ -140,10 +141,14 @@ class TokenExchangeHandler:
         )
 
         client = get_async_httpx_client(llm_provider=httpxSpecialProvider.MCP)
-        post_kwargs = {"data": data, **({"headers": client_auth.headers} if client_auth.headers else {})}
         try:
-            response = await client.post(endpoint, **post_kwargs)
-            response.raise_for_status()
+            response = await post_to_oauth_endpoint(
+                client,
+                endpoint,
+                preapproved=endpoint in server.preapproved_oauth_endpoints,
+                data=data,
+                headers=client_auth.headers,
+            )
         except httpx.HTTPStatusError as exc:
             verbose_logger.debug(
                 "Token exchange IDP error for MCP server %s (status %d)",

@@ -536,7 +536,7 @@ async def new_user(
             # A service account request must carry the requester's GPG public
             # key (the grid proxy validates + forwards it; defend-in-depth here)
             # so the issued key can be encrypted at approve time. The requester
-            # defaults to the calling user when not explicitly provided.
+            # is the calling user unless a proxy admin files on someone's behalf.
             from litellm.proxy.management_endpoints.service_account_endpoints import (
                 _validate_openpgp_public_key,
             )
@@ -544,7 +544,10 @@ async def new_user(
             service_account_fields["public_key"] = _validate_openpgp_public_key(
                 service_account_fields.get("public_key")
             )
-            if not service_account_fields.get("requester") and isinstance(user_api_key_dict, UserAPIKeyAuth):
+            if isinstance(user_api_key_dict, UserAPIKeyAuth) and (
+                user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN
+                or not service_account_fields.get("requester")
+            ):
                 service_account_fields["requester"] = user_api_key_dict.user_id
 
             create_data: dict = {"user_id": user_id, "owner_ids": owner_ids}

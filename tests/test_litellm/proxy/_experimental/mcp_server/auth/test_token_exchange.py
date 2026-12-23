@@ -39,6 +39,10 @@ def _obo_server(**overrides) -> MCPServer:
         scopes=["mcp.tools.read", "mcp.tools.execute"],
     )
     defaults.update(overrides)
+    defaults.setdefault(
+        "preapproved_oauth_endpoints",
+        frozenset(url for url in (defaults["token_exchange_endpoint"], defaults.get("token_url")) if url),
+    )
     return MCPServer(**defaults)
 
 
@@ -63,7 +67,7 @@ async def test_exchange_token_success():
     handler = TokenExchangeHandler()
     server = _obo_server()
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response("scoped-token-1")
+    mock_client.client.post.return_value = _exchange_response("scoped-token-1")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -72,9 +76,9 @@ async def test_exchange_token_success():
         result = await handler.exchange_token("user-jwt-xyz", server)
 
     assert result == "scoped-token-1"
-    mock_client.post.assert_called_once()
+    mock_client.client.post.assert_called_once()
 
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     data = kwargs["data"]
     assert data["grant_type"] == TOKEN_EXCHANGE_GRANT_TYPE
     assert data["subject_token"] == "user-jwt-xyz"
@@ -91,7 +95,7 @@ async def test_exchange_token_no_audience():
     handler = TokenExchangeHandler()
     server = _obo_server(audience=None)
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response()
+    mock_client.client.post.return_value = _exchange_response()
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -99,7 +103,7 @@ async def test_exchange_token_no_audience():
     ):
         await handler.exchange_token("user-jwt", server)
 
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     assert "audience" not in kwargs["data"]
 
 
@@ -109,7 +113,7 @@ async def test_exchange_token_no_scopes():
     handler = TokenExchangeHandler()
     server = _obo_server(scopes=None)
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response()
+    mock_client.client.post.return_value = _exchange_response()
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -117,7 +121,7 @@ async def test_exchange_token_no_scopes():
     ):
         await handler.exchange_token("user-jwt", server)
 
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     assert "scope" not in kwargs["data"]
 
 
@@ -130,7 +134,7 @@ async def test_exchange_token_cached():
     handler = TokenExchangeHandler()
     server = _obo_server()
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response("cached-exchange-tok")
+    mock_client.client.post.return_value = _exchange_response("cached-exchange-tok")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -140,7 +144,7 @@ async def test_exchange_token_cached():
         t2 = await handler.exchange_token("same-jwt", server)
 
     assert t1 == t2 == "cached-exchange-tok"
-    assert mock_client.post.call_count == 1
+    assert mock_client.client.post.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -150,7 +154,7 @@ async def test_different_user_tokens_not_shared():
     server = _obo_server()
     call_count = 0
 
-    async def mock_post(url, data=None):
+    async def mock_post(url, data=None, headers=None, follow_redirects=True):
         nonlocal call_count
         call_count += 1
         resp = MagicMock()
@@ -162,7 +166,7 @@ async def test_different_user_tokens_not_shared():
         return resp
 
     mock_client = AsyncMock()
-    mock_client.post = mock_post
+    mock_client.client.post = mock_post
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -193,7 +197,7 @@ async def test_exchange_token_http_error():
         response=mock_response,
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = mock_response
+    mock_client.client.post.return_value = mock_response
 
     with (
         patch(
@@ -220,7 +224,7 @@ async def test_exchange_token_http_error_does_not_log_response_body():
         response=mock_response,
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = mock_response
+    mock_client.client.post.return_value = mock_response
 
     with (
         patch(
@@ -251,7 +255,7 @@ async def test_exchange_token_missing_access_token():
     resp.json.return_value = {"token_type": "Bearer"}
     resp.raise_for_status = MagicMock()
     mock_client = AsyncMock()
-    mock_client.post.return_value = resp
+    mock_client.client.post.return_value = resp
 
     with (
         patch(
@@ -310,7 +314,7 @@ async def test_resolve_mcp_auth_obo_without_subject_token_falls_through():
         token_url="https://auth.example.com/token",
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response("cc-token")
+    mock_client.client.post.return_value = _exchange_response("cc-token")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
@@ -331,7 +335,7 @@ async def test_resolve_mcp_auth_obo_without_subject_token_uses_cached_client_cre
         token_url="https://auth.example.com/token",
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response("cached-cc-token")
+    mock_client.client.post.return_value = _exchange_response("cached-cc-token")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.oauth2_token_cache.get_async_httpx_client",
@@ -341,7 +345,7 @@ async def test_resolve_mcp_auth_obo_without_subject_token_uses_cached_client_cre
         second = await resolve_mcp_auth(server, subject_token=None)
 
     assert first == second == "cached-cc-token"
-    mock_client.post.assert_called_once()
+    mock_client.client.post.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -522,7 +526,7 @@ async def test_exchange_token_uses_client_secret_basic_when_configured():
         server_id="srv-obo-basic", token_endpoint_auth_method="client_secret_basic"
     )
     mock_client = AsyncMock()
-    mock_client.post.return_value = _exchange_response("scoped-basic")
+    mock_client.client.post.return_value = _exchange_response("scoped-basic")
 
     with patch(
         "litellm.proxy._experimental.mcp_server.auth.token_exchange.get_async_httpx_client",
@@ -531,7 +535,7 @@ async def test_exchange_token_uses_client_secret_basic_when_configured():
         result = await handler.exchange_token("user-jwt-basic", server)
 
     assert result == "scoped-basic"
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     expected = "Basic " + base64.b64encode(b"litellm-client-id:litellm-client-secret").decode()
     assert kwargs["headers"]["Authorization"] == expected
     assert "client_secret" not in kwargs["data"]

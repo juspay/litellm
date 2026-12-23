@@ -5,7 +5,7 @@ import {
   updateGuardrailCall,
 } from "@/components/networking";
 import { copyToClipboard as utilCopyToClipboard } from "@/utils/dataUtils";
-import { CodeOutlined, EyeInvisibleOutlined, InfoCircleOutlined, StopOutlined } from "@ant-design/icons";
+import { EyeInvisibleOutlined, InfoCircleOutlined, StopOutlined } from "@ant-design/icons";
 import { ArrowLeftIcon } from "@heroicons/react/outline";
 import { Badge, Card, Grid, Tab, TabGroup, TabList, TabPanel, TabPanels, Text, Title } from "@tremor/react";
 import { Button, Divider, Form, Input, Select, Tooltip } from "antd";
@@ -13,7 +13,6 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import NotificationsManager from "../molecules/notifications_manager";
 import ContentFilterManager, { formatContentFilterDataForAPI } from "./content_filter/ContentFilterManager";
-import CustomCodeModal, { EditGuardrailData } from "./custom_code/CustomCodeModal";
 import {
   getGuardrailLogoAndName,
   guardrail_provider_map,
@@ -93,7 +92,6 @@ const GuardrailInfoView: React.FC<GuardrailInfoProps> = ({ guardrailId, onClose,
   };
   const [toolPermissionConfig, setToolPermissionConfig] = useState<ToolPermissionConfig>(emptyToolPermissionConfig);
   const [toolPermissionDirty, setToolPermissionDirty] = useState(false);
-  const [customCodeModalVisible, setCustomCodeModalVisible] = useState(false);
 
   // Content Filter data ref (managed by ContentFilterManager)
   const contentFilterDataRef = React.useRef<{
@@ -606,31 +604,6 @@ const GuardrailInfoView: React.FC<GuardrailInfoProps> = ({ guardrailId, onClose,
               </Card>
             )}
 
-            {/* Custom Code Display */}
-            {guardrailData.litellm_params?.guardrail === "custom_code" && guardrailData.litellm_params?.custom_code && (
-              <Card className="mt-6">
-                <div className="flex justify-between items-center mb-4">
-                  <div className="flex items-center gap-2">
-                    <CodeOutlined className="text-blue-500" />
-                    <Text className="font-medium text-lg">Custom Code</Text>
-                  </div>
-                  {isAdmin && !isConfigGuardrail && (
-                    <Button size="small" icon={<CodeOutlined />} onClick={() => setCustomCodeModalVisible(true)}>
-                      Edit Code
-                    </Button>
-                  )}
-                </div>
-                <div className="relative rounded-lg overflow-hidden border border-gray-700 bg-[#1e1e1e]">
-                  <pre
-                    className="p-4 text-sm text-gray-200 overflow-x-auto"
-                    style={{ fontFamily: "'Fira Code', 'Monaco', 'Consolas', monospace" }}
-                  >
-                    <code>{guardrailData.litellm_params.custom_code}</code>
-                  </pre>
-                </div>
-              </Card>
-            )}
-
             {/* Content Filter Configuration Display */}
             <ContentFilterManager
               guardrailData={guardrailData}
@@ -651,15 +624,9 @@ const GuardrailInfoView: React.FC<GuardrailInfoProps> = ({ guardrailId, onClose,
                       <InfoCircleOutlined />
                     </Tooltip>
                   )}
-                  {!isEditing &&
-                    !isConfigGuardrail &&
-                    (guardrailData.litellm_params?.guardrail === "custom_code" ? (
-                      <Button icon={<CodeOutlined />} onClick={() => setCustomCodeModalVisible(true)}>
-                        Edit Code
-                      </Button>
-                    ) : (
-                      <Button onClick={() => setIsEditing(true)}>Edit Settings</Button>
-                    ))}
+                  {!isEditing && !isConfigGuardrail && (
+                    <Button onClick={() => setIsEditing(true)}>Edit Settings</Button>
+                  )}
                 </div>
 
                 {isEditing ? (
@@ -877,26 +844,6 @@ const GuardrailInfoView: React.FC<GuardrailInfoProps> = ({ guardrailId, onClose,
           )}
         </TabPanels>
       </TabGroup>
-
-      {/* Custom Code Editor Modal */}
-      <CustomCodeModal
-        visible={customCodeModalVisible}
-        onClose={() => setCustomCodeModalVisible(false)}
-        onSuccess={() => {
-          setCustomCodeModalVisible(false);
-          fetchGuardrailInfo();
-        }}
-        accessToken={accessToken}
-        editData={
-          guardrailData
-            ? ({
-                guardrail_id: guardrailData.guardrail_id,
-                guardrail_name: guardrailData.guardrail_name,
-                litellm_params: guardrailData.litellm_params,
-              } as EditGuardrailData)
-            : null
-        }
-      />
     </div>
   );
 };

@@ -31,11 +31,11 @@ from litellm.llms.openai.chat.guardrail_translation.handler import (
 )
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
-from litellm.proxy.guardrails.guardrail_hooks.custom_code import (
-    RESPONSE_REJECTION_GUARDRAIL_CODE,
-    CustomCodeGuardrail,
-)
 from litellm.proxy.guardrails.guardrail_registry import GuardrailRegistry
+from litellm.proxy.management_endpoints.policy_endpoints.response_rejection import (
+    RESPONSE_REJECTION_GUARDRAIL_NAME,
+    build_response_rejection_guardrail,
+)
 from litellm.proxy.management_helpers.utils import management_endpoint_wrapper
 from litellm.proxy.policy_engine.policy_registry import get_policy_registry
 from litellm.proxy.policy_engine.policy_resolver import PolicyResolver
@@ -341,16 +341,12 @@ async def test_policies_and_guardrails(
                     user_api_key_dict,
                 )
                 # run response through response_rejection_guardrail (reuses handler extraction + apply)
-                response_rejection_guardrail = CustomCodeGuardrail(
-                    custom_code=RESPONSE_REJECTION_GUARDRAIL_CODE,
-                    guardrail_name="response_rejection",
-                )
                 try:
                     model_response = ModelResponse.model_validate(item["agent_response"])
                     handler = OpenAIChatCompletionsHandler()
                     await handler.process_output_response(
                         response=model_response,
-                        guardrail_to_apply=response_rejection_guardrail,
+                        guardrail_to_apply=build_response_rejection_guardrail(),
                         litellm_logging_obj=logging_obj,
                         user_api_key_dict=user_api_key_dict,
                     )
@@ -363,7 +359,7 @@ async def test_policies_and_guardrails(
                         err_msg = str(detail if detail is not None else guardrail_err)
                     item["guardrail_errors"].append(
                         GuardrailErrorEntry(
-                            guardrail_name="response_rejection",
+                            guardrail_name=RESPONSE_REJECTION_GUARDRAIL_NAME,
                             message=err_msg,
                         )
                     )

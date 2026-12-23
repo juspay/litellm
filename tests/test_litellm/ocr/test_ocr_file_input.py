@@ -16,7 +16,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import json
 import pytest
 
 from litellm.ocr.main import convert_file_document_to_url_document, get_mime_type
@@ -406,12 +406,12 @@ class TestProxySecurityGuard:
     @pytest.mark.asyncio
     async def test_should_reject_file_type_document_in_json_body(self):
         """type='file' in a JSON body must be rejected to prevent server-side file reads."""
-        body = orjson.dumps(
+        body = json.dumps(
             {
                 "model": "mistral/mistral-ocr-latest",
                 "document": {"type": "file", "file": "/etc/passwd"},
             }
-        )
+        ).encode()
 
         mock_request = MagicMock()
         mock_request.headers = {"content-type": "application/json"}
@@ -431,7 +431,7 @@ class TestProxySecurityGuard:
                 "document_url": "https://example.com/doc.pdf",
             },
         }
-        body = orjson.dumps(expected)
+        body = json.dumps(expected).encode()
 
         mock_request = MagicMock()
         mock_request.headers = {"content-type": "application/json"}

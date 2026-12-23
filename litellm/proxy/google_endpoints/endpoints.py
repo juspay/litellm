@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm.proxy._types import *
 from litellm.proxy.auth.user_api_key_auth import UserAPIKeyAuth, user_api_key_auth
@@ -218,13 +218,13 @@ async def google_count_tokens(request: Request, model_name: str):
 @router.post(
     "/v1beta/interactions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 @router.post(
     "/interactions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 async def create_interaction(
@@ -304,13 +304,13 @@ async def create_interaction(
 @router.get(
     "/v1beta/interactions/{interaction_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 @router.get(
     "/interactions/{interaction_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 async def get_interaction(
@@ -372,13 +372,13 @@ async def get_interaction(
 @router.delete(
     "/v1beta/interactions/{interaction_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 @router.delete(
     "/interactions/{interaction_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 async def delete_interaction(
@@ -440,13 +440,13 @@ async def delete_interaction(
 @router.post(
     "/v1beta/interactions/{interaction_id}/cancel",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 @router.post(
     "/interactions/{interaction_id}/cancel",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["interactions"],
 )
 async def cancel_interaction(

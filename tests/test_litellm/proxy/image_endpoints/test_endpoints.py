@@ -3,7 +3,7 @@ import copy
 from types import SimpleNamespace
 from typing import Any, Dict
 
-import orjson
+import json
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
@@ -73,7 +73,7 @@ async def test_image_generation_prompt_rerouting(monkeypatch):
         "path": "/v1/images/generations",
         "headers": [],
     }
-    body = orjson.dumps({"prompt": "original prompt"})
+    body = json.dumps({"prompt": "original prompt"}).encode()
 
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
