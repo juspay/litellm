@@ -17,6 +17,7 @@ from email.utils import parsedate_to_datetime
 from importlib.resources import files
 from typing import Final
 
+import defusedxml.ElementTree as DefusedET
 import httpx
 from pydantic import ConfigDict
 
@@ -107,7 +108,7 @@ class GetBlogPosts:
 
         Extracts title, description, date (YYYY-MM-DD), url and the <category> tags from each <item>.
         """
-        root: Final = ET.fromstring(xml_text)
+        root: Final = DefusedET.fromstring(xml_text)
         channel: Final = root.find("channel")
         if channel is None:
             raise ValueError("RSS feed missing <channel> element")

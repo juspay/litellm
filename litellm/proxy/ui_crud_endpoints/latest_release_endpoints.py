@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Annotated, Final, Literal, Protocol, TypeAlias
 
+import defusedxml.ElementTree as DefusedET
 import httpx
+from defusedxml import DefusedXmlException
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -125,7 +127,7 @@ def _changelog_entry(link: str) -> ChangelogEntry | None:
 
 def latest_changelog_entry(feed: bytes) -> ChangelogEntry | None:
     """The highest stable release with a page in the changelog feed. Release candidate pages don't count."""
-    links: Final = (link.text or "" for link in ET.fromstring(feed).iterfind("channel/item/link"))
+    links: Final = (link.text or "" for link in DefusedET.fromstring(feed).iterfind("channel/item/link"))
     entries: Final = (entry for link in links if (entry := _changelog_entry(link)) is not None)
     return max(entries, key=lambda entry: entry.version, default=None)
 
@@ -179,7 +181,7 @@ async def _fetch_changelog_entry(client: _AsyncGetClient) -> ChangelogEntry | La
         return LatestReleaseUnavailable(reason=f"Changelog feed responded with status {response.status_code}")
     try:
         entry: Final = latest_changelog_entry(response.content)
-    except ET.ParseError as e:
+    except (ET.ParseError, DefusedXmlException) as e:
         return LatestReleaseUnavailable(reason=f"Changelog feed was not valid XML: {e}")
     return LatestReleaseUnavailable(reason="Changelog feed lists no stable release") if entry is None else entry
 

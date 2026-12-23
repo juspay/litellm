@@ -14,7 +14,9 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, Protocol, TypeAlias, TypedDict
 from urllib.parse import quote, unquote, urlencode
 
+import defusedxml.ElementTree as DefusedET
 import httpx
+from defusedxml import DefusedXmlException
 from httpx import Headers, Response
 from openai.types.file_deleted import FileDeleted
 from pydantic import ConfigDict, Field, TypeAdapter
@@ -115,8 +117,8 @@ def _is_empty_s3_object_range_error(raw_response: Response) -> bool:
     if raw_response.headers.get("Content-Range") == "bytes */0":
         return True
     try:
-        error_xml: Final = ET.fromstring(raw_response.content)
-    except ET.ParseError:
+        error_xml: Final = DefusedET.fromstring(raw_response.content)
+    except (ET.ParseError, DefusedXmlException):
         return False
     return error_xml.findtext("ActualObjectSize") == "0"
 
@@ -1727,7 +1729,7 @@ class BedrockFilesConfig(BaseAWSLLM, BaseFilesConfig):
     ) -> tuple[str, dict[str, str]] | None:
         if raw_response.status_code >= 400:
             return None
-        continuation_token: Final = ET.fromstring(raw_response.content).findtext("{*}NextContinuationToken")
+        continuation_token: Final = DefusedET.fromstring(raw_response.content).findtext("{*}NextContinuationToken")
         if continuation_token:
             return self._signed_listing_request(
                 _walked_listing_purpose(litellm_params), optional_params, litellm_params, continuation_token
@@ -1780,7 +1782,7 @@ class BedrockFilesConfig(BaseAWSLLM, BaseFilesConfig):
         purpose: Final = _requested_listing_purpose(litellm_params)
         configured_bucket_name: Final = _listing_bucket_name(litellm_params, _walked_listing_purpose(litellm_params))
         allow_legacy_cloud_file_ids: Final = should_allow_legacy_cloud_file_ids(litellm_params)
-        listing: Final = ET.fromstring(raw_response.content)
+        listing: Final = DefusedET.fromstring(raw_response.content)
         bucket_name: Final = (
             listing.findtext("{*}Name") or split_configured_cloud_bucket_name(configured_bucket_name)[0]
         )

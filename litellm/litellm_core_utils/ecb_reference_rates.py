@@ -15,7 +15,9 @@ from http import HTTPStatus
 from types import MappingProxyType
 from typing import Final, Literal, Protocol, TypeAlias
 
+import defusedxml.ElementTree as DefusedET
 import httpx
+from defusedxml import DefusedXmlException
 
 from litellm.litellm_core_utils.offline_mode import is_offline_mode
 
@@ -134,8 +136,8 @@ def parse_ecb_daily_feed(body: bytes, today: date) -> EcbRateSnapshot | EcbFeedR
     if "<!DOCTYPE" in text:
         return EcbFeedRejected("feed declares a DOCTYPE")
     try:
-        root: Final = ET.fromstring(body, parser=ET.XMLParser(encoding="utf-8"))
-    except ET.ParseError as e:
+        root: Final = DefusedET.fromstring(text)  # the validated UTF-8 text, so a declared encoding cannot override it
+    except (ET.ParseError, DefusedXmlException) as e:
         return EcbFeedRejected(f"feed is not well-formed XML: {e}")
     dated: Final = root.findall(f"{_CUBE}/{_CUBE}[@time]")
     if len(dated) != 1:

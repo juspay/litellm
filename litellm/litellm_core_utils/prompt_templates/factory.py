@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Final, NamedTuple, Protocol, TypeAlias, TypedDict, TypeVar, cast, overload
 
+import defusedxml.ElementTree as DefusedET
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter, ValidationError, model_validator
 from pydantic_core import ErrorDetails, PydanticCustomError
@@ -3995,7 +3996,7 @@ def parse_xml_params(xml_content: str | bytes, json_schema: dict | None = None):
 
     check if a value is a list - if so, get it's child elements
     """
-    root: Final = ET.fromstring(xml_content)
+    root: Final = DefusedET.fromstring(xml_content)
     params: Final = {}
 
     if json_schema is not None:  # check if we have a json schema for this function call
