@@ -345,6 +345,18 @@ def _is_host_allowlisted(hostname: str, effective_port: int, extra_allowed_hosts
     return bool(candidates & allowlist)
 
 
+def validate_credential_destination(url: str) -> None:
+    """Refuse a credential-bearing outbound request to a host outside ``litellm.provider_url_destination_allowed_hosts``
+    when that allowlist is configured (fork #280); with none configured this is a no-op, since a deployment's
+    ``api_base`` is admin configuration either way. Raises SSRFError."""
+    allowed_hosts: Final[list[str]] = getattr(litellm, "provider_url_destination_allowed_hosts", []) or []
+    if allowed_hosts and not is_url_destination_allowed_by_host(url, allowed_hosts):
+        raise SSRFError(
+            f"Rejected Request: credential destination '{url}' is not in provider_url_destination_allowed_hosts. "
+            "Add the destination host to `provider_url_destination_allowed_hosts` in litellm_settings."
+        )
+
+
 def url_host_is_listed(url: str, entries: Collection[str]) -> bool:
     """Whether ``url``'s host and effective port match one of ``entries`` (``hostname`` or ``hostname:port``)."""
     parsed: Final = urlparse(url)

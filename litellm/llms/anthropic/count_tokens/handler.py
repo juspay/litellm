@@ -13,6 +13,7 @@ from pydantic import JsonValue, TypeAdapter
 import litellm
 from litellm._logging import verbose_logger
 from litellm.litellm_core_utils.asyncify import asyncify
+from litellm.litellm_core_utils.url_utils import SSRFError, validate_credential_destination
 from litellm.llms.anthropic.common_utils import AnthropicError
 from litellm.llms.anthropic.count_tokens.transformation import (
     AnthropicCountTokensConfig,
@@ -82,6 +83,9 @@ class AnthropicCountTokensHandler(AnthropicCountTokensConfig):
             endpoint_url: Final = self.get_anthropic_count_tokens_endpoint(api_base)
 
             verbose_logger.debug("Making request to: %s", endpoint_url)
+            # The request carries the provider key: refuse a host outside provider_url_destination_allowed_hosts
+            # when that allowlist is configured (fork #280).
+            validate_credential_destination(endpoint_url)
 
             # Get required headers
             headers: Final = self.get_count_tokens_headers(
@@ -121,6 +125,8 @@ class AnthropicCountTokensHandler(AnthropicCountTokensConfig):
         except AnthropicError:
             # Re-raise Anthropic exceptions as-is
             raise
+        except SSRFError as e:
+            raise AnthropicError(status_code=400, message=str(e)) from e
         except httpx.HTTPStatusError as e:
             # HTTP errors - preserve the actual status code
             verbose_logger.error("HTTP error in CountTokens handler: %s", e)
