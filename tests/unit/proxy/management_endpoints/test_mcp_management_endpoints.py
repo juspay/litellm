@@ -3554,6 +3554,7 @@ class TestTemporaryMCPSessionEndpoints:
         assert exchange_mock.await_args.kwargs["redirect_uri"] == "https://litellm.example.com/callback"
         assert exchange_mock.await_args.kwargs["client_token_endpoint_auth_method"] == "client_secret_basic"
 
+    @pytest.mark.usefixtures("oauth_endpoints_on_example_domains_resolve_publicly")
     @pytest.mark.asyncio
     async def test_mcp_token_prefers_sealed_client_when_server_has_shared_client(
         self: "TestTemporaryMCPSessionEndpoints",
@@ -12042,6 +12043,7 @@ def test_staged_issuer_edit_preserves_replacement_with_same_client_id(monkeypatc
     assert saved.client_secret == "old-secret"
 
 
+@pytest.mark.usefixtures("oauth_endpoints_on_example_domains_resolve_publicly")
 @pytest.mark.asyncio
 @pytest.mark.respx(assert_all_called=False)
 @pytest.mark.parametrize("application_type", ("native", "web", None, "desktop"))

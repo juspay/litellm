@@ -215,6 +215,28 @@ def httpx_transport(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     litellm.in_memory_llm_clients_cache.flush_cache()
 
 
+@pytest.fixture
+def oauth_endpoints_on_example_domains_resolve_publicly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OAuth endpoints on reserved example domains do not resolve; they stand for public IdPs. IP literals and
+    localhost still go through the real SSRF check of the MCP OAuth upstream posts."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    from litellm.litellm_core_utils import url_utils
+    from litellm.proxy.mcp_server import discoverable_endpoints
+
+    def resolve(url: str) -> tuple[str, str]:
+        host = urlparse(url).hostname or ""
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if host != "localhost":
+                return url, host
+        return url_utils.validate_url(url)
+
+    monkeypatch.setattr(discoverable_endpoints, "validate_url", resolve)
+
+
 @pytest.fixture(autouse=True)
 def _reset_graceful_shutdown_state():
     from litellm.proxy.shutdown.graceful_shutdown_manager import (

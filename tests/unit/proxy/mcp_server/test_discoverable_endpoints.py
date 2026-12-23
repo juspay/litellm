@@ -16046,25 +16046,8 @@ def test_root_metadata_owned_by_a_resolved_oauth2_server_never_lists_the_gateway
 
 
 @pytest.fixture(autouse=True)
-def _oauth_endpoints_on_example_domains_resolve_publicly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The OAuth endpoints these tests name sit on reserved example domains, which do not resolve; they stand for
-    public IdPs. IP literals and localhost still go through the real SSRF check."""
-    import ipaddress
-    from urllib.parse import urlparse
-
-    from litellm.litellm_core_utils import url_utils
-    from litellm.proxy.mcp_server import discoverable_endpoints
-
-    def resolve(url: str) -> tuple[str, str]:
-        host = urlparse(url).hostname or ""
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            if host != "localhost":
-                return url, host
-        return url_utils.validate_url(url)
-
-    monkeypatch.setattr(discoverable_endpoints, "validate_url", resolve)
+def _oauth_endpoints_on_example_domains_resolve_publicly(oauth_endpoints_on_example_domains_resolve_publicly: None) -> None:
+    """Every test here names its IdPs on example domains; see the shared fixture."""
 
 
 def _oauth_endpoint_client() -> MagicMock:

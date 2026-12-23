@@ -17,6 +17,8 @@ import jwt
 import pytest
 import respx
 
+from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
+
 from .conftest import normalize
 
 
@@ -96,8 +98,8 @@ def test_onboarding_get_token_happy(client, monkeypatch, mock_prisma):
     assert body["user_email"] == "alice@example.com"
     assert "ui/onboarding" in body["login_url"]
     assert "token=" in body["login_url"]
-    # The JWT in body["token"] must decode with the master_key.
-    decoded = jwt.decode(body["token"], "sk-master-test", algorithms=["HS256"])
+    # The JWT in body["token"] must decode with the UI-session key derived from the master_key (fork #280).
+    decoded = jwt.decode(body["token"], ui_session_signing_key("sk-master-test"), algorithms=["HS256"])
     assert normalize(
         {
             "user_id": decoded["user_id"],
@@ -200,7 +202,7 @@ def _make_onboarding_jwt(
             "user_id": user_id,
             "exp": datetime.now(timezone.utc) + timedelta(minutes=15),
         },
-        master_key,
+        ui_session_signing_key(master_key),  # the proxy signs onboarding tokens with the UI-session key (fork #280)
         algorithm="HS256",
     )
 

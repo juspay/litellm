@@ -695,9 +695,11 @@ def test_sign_in_succeeds_again_once_the_block_is_cleared(client, monkeypatch, r
 def _session_cookie(master_key: str = "sk-test-master") -> str:
     import jwt
 
+    from litellm.proxy.common_utils.session_cookie_utils import ui_session_signing_key
+
     return jwt.encode(
         {"user_id": "u-1", "key": "sk-fake-ui-key", "login_method": "username_password", "exp": 4102444800},
-        master_key,
+        ui_session_signing_key(master_key),  # the proxy signs UI sessions with the derived key (fork #280)
         algorithm="HS256",
     )
 
