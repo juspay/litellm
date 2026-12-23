@@ -777,6 +777,65 @@ async def test_add_litellm_data_to_request_removes_every_invalid_metadata_field_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body,field,expected",
+    [
+        ({"tags": [{"x": 1}]}, "tags", "a list of strings"),
+        ({"tags": ["ok", 1]}, "tags", "a list of strings"),
+        ({"metadata": {"tags": [{"x": 1}]}}, "metadata.tags", "a list of strings"),
+        ({"litellm_metadata": {"tags": [2]}}, "litellm_metadata.tags", "a list of strings"),
+        ({"litellm_session_id": {"a": 1}}, "litellm_session_id", "a string or an integer"),
+        ({"litellm_trace_id": ["a"]}, "litellm_trace_id", "a string or an integer"),
+        ({"metadata": {"session_id": {"a": 1}}}, "metadata.session_id", "a string or an integer"),
+        ({"litellm_metadata": {"trace_id": True}}, "litellm_metadata.trace_id", "a string or an integer"),
+    ],
+)
+async def test_add_litellm_data_to_request_rejects_non_string_tags_and_correlation_ids(body, field, expected):
+    """Object tags crashed add_litellm_data_to_request with a 500 and still reached request_tags in the failure
+    spend log, numeric tags were written to request_tags, and object session or trace ids were stored as their
+    Python repr. Each must be a 400 naming the field, with the bad value gone from the body the failure hooks read."""
+    data = {"model": "gpt-4o", **body}
+
+    with pytest.raises(ProxyException) as exc_info:
+        await add_litellm_data_to_request(
+            data=data,
+            request=_batches_request_mock(),
+            user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+            proxy_config=MagicMock(),
+            general_settings={},
+            version="test-version",
+        )
+
+    assert exc_info.value.code == "400"
+    assert exc_info.value.param == field
+    assert exc_info.value.message == f"Invalid type for '{field}': expected {expected}."
+    assert field.split(".")[0] not in data
+
+
+@pytest.mark.asyncio
+async def test_add_litellm_data_to_request_keeps_string_tags_and_integer_session_ids():
+    data = {
+        "model": "gpt-4o",
+        "tags": ["root-tag"],
+        "litellm_session_id": 7,
+        "metadata": {"tags": ["metadata-tag"], "trace_id": "trace-1", "session_id": 8},
+    }
+
+    updated = await add_litellm_data_to_request(
+        data=data,
+        request=_batches_request_mock(),
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={},
+        version="test-version",
+    )
+
+    assert updated["litellm_session_id"] == 7
+    assert updated["metadata"]["session_id"] == 8
+    assert {"root-tag", "metadata-tag"} <= set(updated["litellm_metadata"]["tags"])
+
+
+@pytest.mark.asyncio
 async def test_add_litellm_data_to_request_parses_json_object_string_litellm_metadata():
     data = {"input_file_id": "file-abc", "litellm_metadata": json.dumps({"cost_centre": "research"})}
 

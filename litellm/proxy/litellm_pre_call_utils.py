@@ -984,6 +984,64 @@ def _metadata_string_tags(metadata_objects: Iterable[Mapping[str, object]]) -> t
     return tuple(tag for tag in tags if isinstance(tag, str))
 
 
+_ROOT_CORRELATION_ID_FIELDS: Final = ("litellm_session_id", "litellm_trace_id")
+_METADATA_CORRELATION_ID_FIELDS: Final = ("session_id", "trace_id")
+
+
+def _has_non_string_tag(value: object) -> bool:
+    return isinstance(value, list) and not all(
+        isinstance(tag, str) for tag in _OBJECT_LIST_ADAPTER.validate_python(value)
+    )
+
+
+def _is_malformed_correlation_id(value: object) -> bool:
+    return value is not None and (isinstance(value, bool) or not isinstance(value, (str, int)))
+
+
+def _metadata_correlation_id_fields(field: str, metadata: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
+    return tuple((f"{field}.{key}", metadata.get(key)) for key in _METADATA_CORRELATION_ID_FIELDS)
+
+
+def _malformed_spend_log_fields(
+    data: Mapping[str, object], metadata_by_field: Mapping[str, Mapping[str, object]]
+) -> tuple[tuple[str, str], ...]:
+    tag_fields: Final = (
+        ("tags", data.get("tags")),
+        *((f"{field}.tags", metadata.get("tags")) for field, metadata in metadata_by_field.items()),
+    )
+    correlation_id_fields: Final = (
+        *((field, data.get(field)) for field in _ROOT_CORRELATION_ID_FIELDS),
+        *itertools.chain.from_iterable(
+            _metadata_correlation_id_fields(field, metadata) for field, metadata in metadata_by_field.items()
+        ),
+    )
+    return (
+        *((name, "a list of strings") for name, value in tag_fields if _has_non_string_tag(value)),
+        *(
+            (name, "a string or an integer")
+            for name, value in correlation_id_fields
+            if _is_malformed_correlation_id(value)
+        ),
+    )
+
+
+def _reject_malformed_spend_log_fields(
+    data: dict[str, object], metadata_by_field: Mapping[str, Mapping[str, object]]
+) -> None:
+    malformed: Final = _malformed_spend_log_fields(data, metadata_by_field)
+    if not malformed:
+        return
+    for name, _ in malformed:
+        data.pop(name, None)
+    field, expected = malformed[0]
+    raise ProxyException(
+        message=f"Invalid type for '{field}': expected {expected}.",
+        type=ProxyErrorTypes.bad_request_error,
+        param=field,
+        code=400,
+    )
+
+
 def _strip_untrusted_request_header_controls(
     headers: object,
     *,
@@ -3160,6 +3218,7 @@ async def add_litellm_data_to_request(
         _metadata_field: _normalized_metadata_object(_metadata_field, _raw_metadata)
         for _metadata_field, _raw_metadata in _raw_metadata_by_field.items()
     }
+    _reject_malformed_spend_log_fields(data, _normalized_metadata_by_field)
     data.update(_normalized_metadata_by_field)
     _client_sent_metadata_tags: Final = _metadata_string_tags(_normalized_metadata_by_field.values())
     # Strip spoofable auth metadata from user-supplied metadata dict
