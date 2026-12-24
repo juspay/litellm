@@ -3,7 +3,7 @@ name = "litellm"
 version = "1.113.7"
 description = "Library to easily interface with LLM API providers"
 readme = "README.md"
-requires-python = ">=3.10, <3.16"
+requires-python = ">=3.11, <3.16"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -308,7 +308,6 @@ ci = [
     # LiteLLM's hand-written copy of them on every run.
     "nvidia-riva-client==2.16.0",
     "time-machine==2.19.0",
-    "Pillow==12.3.0; python_version == '3.10'",
     "Pillow==13.0.0; python_version >= '3.11'",
     # Azure batch E2E tests still import psycopg2 directly.
     "psycopg2-binary==2.9.11",
@@ -427,7 +426,6 @@ constraint-dependencies = [
     "httplib2>=0.32.0",
     "setuptools>=84.1.0",
     "dnspython>=2.9.2; python_version >= '3.11'",
-    "filelock<3.20.4; python_version < '3.11'",
     "filelock>=4.2.1; python_version >= '3.11'",
 ]
 override-dependencies = [

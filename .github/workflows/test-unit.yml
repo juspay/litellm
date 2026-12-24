@@ -95,12 +95,6 @@ jobs:
         uses: ./.github/actions/detect-changes
         with:
           category: redis-compat
-      - name: Detect Python 3.10 Prisma changes
-        id: python-310
-        timeout-minutes: 2
-        uses: ./.github/actions/detect-changes
-        with:
-          category: python-310
       - name: Detect Helm chart changes
         id: helm
         timeout-minutes: 2
@@ -115,7 +109,6 @@ jobs:
           UI: ${{ steps.ui.outputs.decision }}
           DASHBOARD_BUILD: ${{ steps.dashboard-build.outputs.decision }}
           REDIS_COMPAT: ${{ steps.redis-compat.outputs.decision }}
-          PYTHON_310: ${{ steps.python-310.outputs.decision }}
           HELM: ${{ steps.helm.outputs.decision }}
         run: |
           release_base=false
@@ -127,7 +120,6 @@ jobs:
           [ "${UI}" != skip ] || skipped+=(ui-unit)
           [ "${DASHBOARD_BUILD}" != skip ] || skipped+=(dashboard-build)
           [ "${REDIS_COMPAT}" != skip ] || skipped+=(redis-compat)
-          [ "${PYTHON_310}" != skip ] || skipped+=(unit-python-310)
           [ "${HELM}" != skip ] || skipped+=(helm)
           printf 'skipped=%s\nrelease-base=%s\n' "$(jq -cn '$ARGS.positional' --args "${skipped[@]}")" "${release_base}" | tee -a "$GITHUB_OUTPUT"
   unit:
@@ -1106,14 +1098,6 @@ jobs:
             job-timeout-minutes: 60
             dist: loadscope
 
-          - shard: lens-python-310
-            test-path: >-
-              tests/unit/integrations/lens/proxy
-            python-version: "3.10"
-            workers: 0
-            reruns: 0
-            timeout-minutes: 5
-            job-timeout-minutes: 60
             dist: loadscope
     steps: &unit-steps
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -1256,35 +1240,6 @@ jobs:
           path: junit.xml
           if-no-files-found: ignore
           retention-days: 14
-  unit-python-310:
-    name: ${{ matrix.shard }}
-    needs: [rust-bridge, plan]
-    if: ${{ !cancelled() && !contains(fromJSON(needs.plan.outputs.skipped || '[]'), 'unit-python-310') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.job-timeout-minutes }}
-    permissions:
-      contents: read
-      pull-requests: read
-    env:
-      UV_PYTHON: ${{ matrix.python-version }}
-      LITELLM_LOCAL_MODEL_COST_MAP: "True"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: python-310
-            test-path: >-
-              tests/unit/proxy/db/test_prisma_engine.py
-              tests/unit/proxy/db/test_prisma_planned_engine_restart.py
-              tests/unit/integrations/custom_logger_v2/test_dispatcher.py
-            python-version: "3.10"
-            prisma-version: "0.15.0"
-            workers: 0
-            reruns: 0
-            timeout-minutes: 5
-            job-timeout-minutes: 60
-            dist: loadscope
-    steps: *unit-steps
   lint-runtime:
     name: lint-runtime
     needs: [rust-bridge, plan]
@@ -1682,7 +1637,7 @@ jobs:
   unit-passed:
     name: unit passed
     permissions: {}
-    needs: [rust-bridge, plan, unit, unit-python-310, lint-runtime, ui-unit, dashboard-build, helm, openai-sdk-compat, redis-compat]
+    needs: [rust-bridge, plan, unit, lint-runtime, ui-unit, dashboard-build, helm, openai-sdk-compat, redis-compat]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

@@ -90,9 +90,8 @@
 # PLE0704 a bare `raise` outside an except block raises RuntimeError instead of
 #         re-raising anything
 #
-# No target-version here on purpose: it resolves from requires-python (>=3.10), so
-# 3.11-only builtins like BaseExceptionGroup are correctly flagged in a tree that
-# still has to run on 3.10.
+# No target-version here on purpose: it resolves from requires-python, so tests are
+# linted for the oldest Python the project supports.
 
 line-length = 120
 
