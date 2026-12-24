@@ -89,13 +89,41 @@ def _refuse_unsafe_stdio_binary(command: str, pinned: str, file_stat: os.stat_re
             )
 
 
+def _symlink_hops(path: str, remaining: int = 40) -> tuple[str, ...]:
+    if remaining == 0 or not os.path.islink(path):
+        return ()
+    target: Final = os.path.abspath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    return (path, *_symlink_hops(target, remaining - 1))
+
+
+def _refuse_swappable_link(command: str, link: str) -> None:
+    from fastapi import HTTPException  # noqa: PLC0415  # this module also serves import-light config validation
+
+    if os.lstat(link).st_uid not in (0, os.geteuid()):
+        raise HTTPException(
+            status_code=403,
+            detail=f"MCP stdio command '{command}' passes through the symlink '{link}' owned by another user; "
+            "only root or the proxy's own user may own a link to an MCP stdio command.",
+        )
+    for parent in PurePath(link).parents:
+        if os.stat(parent).st_mode & stat.S_IWOTH:
+            raise HTTPException(
+                status_code=403,
+                detail=f"MCP stdio command '{command}' passes through the symlink '{link}' under the world-writable "
+                f"directory '{parent}', where it could be swapped; move it to a protected location.",
+            )
+
+
 def pin_mcp_stdio_command(command: str) -> str:
-    """The absolute, symlink-free path the proxy spawns for ``command`` (fork #280, C9.9, C10.8).
+    """The absolute path the proxy spawns for ``command`` (fork #280, C9.9, C10.8).
 
     Runs on the host that spawns the process, so unlike the config validators it resolves the command on PATH and
     inspects the binary: opened without following a link, it must be a regular file that neither its group nor others
-    can write, owned by root or the proxy's user, under no world-writable directory. The caller hands the returned path
-    to the spawn unchanged, so PATH is not consulted again at exec time. Raises HTTPException 403 otherwise.
+    can write, owned by root or the proxy's user, under no world-writable directory. Every symlink on the way to it
+    must be owned by root or the proxy's user and sit under no world-writable directory, so nobody else can swap one
+    between this check and the exec. The spawn gets the absolute path found on PATH rather than the link's final
+    target, because a virtualenv's python is a link to the base interpreter and only runs inside the virtualenv when
+    started through it. PATH is not consulted again at exec time. Raises HTTPException 403 otherwise.
     """
     from fastapi import HTTPException  # noqa: PLC0415  # this module also serves import-light config validation
 
@@ -125,4 +153,7 @@ def pin_mcp_stdio_command(command: str) -> str:
         _refuse_unsafe_stdio_binary(command, pinned, os.fstat(descriptor))
     finally:
         os.close(descriptor)
-    return pinned
+    spawned: Final = os.path.abspath(resolved)
+    for link in _symlink_hops(spawned):
+        _refuse_swappable_link(command, link)
+    return spawned

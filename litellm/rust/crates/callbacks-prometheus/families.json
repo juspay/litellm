@@ -1127,6 +1127,26 @@
       ]
     },
     {
+      "declared": "litellm_redis_pool_active_connections",
+      "documentation": "Current active Redis connections",
+      "kind": "gauge",
+      "labelnames": [
+        "pool_name",
+        "pool_type",
+        "pod_worker"
+      ]
+    },
+    {
+      "declared": "litellm_redis_pool_max_connections",
+      "documentation": "Maximum Redis connections allowed by the pool",
+      "kind": "gauge",
+      "labelnames": [
+        "pool_name",
+        "pool_type",
+        "pod_worker"
+      ]
+    },
+    {
       "declared": "litellm_provider_cache_read_input_tokens_metric",
       "documentation": "Total prompt/input tokens read from provider prompt cache (e.g. OpenAI/Anthropic/Gemini/Bedrock)",
       "kind": "counter",
@@ -1846,6 +1866,16 @@
       "user",
       "model_id",
       "api_provider"
+    ],
+    "litellm_redis_pool_active_connections": [
+      "pool_name",
+      "pool_type",
+      "pod_worker"
+    ],
+    "litellm_redis_pool_max_connections": [
+      "pool_name",
+      "pool_type",
+      "pod_worker"
     ],
     "litellm_provider_cache_read_input_tokens_metric": [
       "model",

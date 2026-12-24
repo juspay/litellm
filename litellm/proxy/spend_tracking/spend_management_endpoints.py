@@ -3016,9 +3016,10 @@ async def ui_view_spend_logs(
     error_message: str | None = fastapi.Query(
         default=None, description="Filter logs by error message (partial string match)"
     ),
-    error_classes: str | None = fastapi.Query(
-        default=None, description="Comma separated error classes to include, e.g. 'RateLimitError,Timeout'"
-    ),
+    error_classes: Annotated[
+        str | None,
+        fastapi.Query(description="Comma separated error classes to include, e.g. 'RateLimitError,Timeout'"),
+    ] = None,
     sort_by: str = fastapi.Query(
         default="startTime",
         description="Sort logs by field: spend, total_tokens, startTime, endTime, request_duration_ms, model, or ttft_ms",

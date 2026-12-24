@@ -2,6 +2,7 @@
 (fork #280, C9.9, C10.8)."""
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Final
@@ -36,15 +37,40 @@ def _binary(directory: Path, mode: int) -> Path:
     return binary
 
 
-def test_a_command_found_through_a_symlink_on_path_spawns_its_real_binary(
+def test_a_command_found_through_a_symlink_on_path_spawns_the_absolute_path_found_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The returned path is what gets exec'd, so a link swapped after the check cannot redirect the spawn."""
-    real_binary: Final = os.path.realpath(sys.executable)
-    (tmp_path / "python3").symlink_to(real_binary)
+    """The returned path is what gets exec'd; the link it names was checked, so nobody else can swap it."""
+    (tmp_path / "python3").symlink_to(os.path.realpath(sys.executable))
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    assert pin_mcp_stdio_command("python3") == real_binary
+    assert pin_mcp_stdio_command("python3") == str(tmp_path / "python3")
+
+
+def test_a_virtualenv_python_is_spawned_inside_its_virtualenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A virtualenv's python links to the base interpreter, which runs outside the virtualenv when started directly."""
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable))
+    spawned: Final = pin_mcp_stdio_command("python3")
+
+    prefix: Final = subprocess.run(
+        (spawned, "-c", "import sys; print(sys.prefix)"), capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
+
+    assert prefix == sys.prefix
+
+
+def test_a_link_under_a_world_writable_directory_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared: Final = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "python3").symlink_to(os.path.realpath(sys.executable))
+    shared.chmod(0o777)
+    monkeypatch.setenv("PATH", str(shared))
+
+    with pytest.raises(HTTPException) as refused:
+        pin_mcp_stdio_command("python3")
+
+    assert refused.value.status_code == 403
+    assert f"symlink '{shared / 'python3'}' under the world-writable directory" in str(refused.value.detail)
 
 
 @pytest.mark.parametrize(
@@ -90,8 +116,7 @@ def test_the_spawn_hands_over_the_pinned_path(tmp_path: Path, monkeypatch: pytes
     from litellm.proxy.mcp_server import upstream
     from litellm.types.mcp_server.mcp_server_manager import MCPServer
 
-    real_binary: Final = os.path.realpath(sys.executable)
-    (tmp_path / "python3").symlink_to(real_binary)
+    (tmp_path / "python3").symlink_to(os.path.realpath(sys.executable))
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("LITELLM_ENABLE_MCP_STDIO", "true")
     monkeypatch.setattr(upstream, "pin_mcp_stdio_command", pin_mcp_stdio_command)
@@ -102,4 +127,4 @@ def test_the_spawn_hands_over_the_pinned_path(tmp_path: Path, monkeypatch: pytes
     config: Final = upstream._stdio_config(server, None)  # pyright: ignore[reportPrivateUsage]
 
     assert config is not None
-    assert config.get("command") == real_binary
+    assert config.get("command") == str(tmp_path / "python3")

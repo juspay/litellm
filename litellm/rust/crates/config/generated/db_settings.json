@@ -533,7 +533,8 @@
       "user_url_allowed_hosts",
       "user_url_validation",
       "vector_store_deny_by_default",
-      "vertex_ai_pass_through_drop_anthropic_betas"
+      "vertex_ai_pass_through_drop_anthropic_betas",
+      "vision_fallback_model"
     ],
     "stored_litellm_settings": [
       "anthropic_prompt_caching_ttl",
@@ -549,6 +550,7 @@
       "datadog_params",
       "default_internal_user_params",
       "default_team_params",
+      "egress_alerts_enabled",
       "enable_anthropic_prompt_caching",
       "failure_callback",
       "log_auth_failure_key_identity",

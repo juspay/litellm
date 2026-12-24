@@ -808,9 +808,11 @@ class _ProxyDBLogger(CustomLogger):
 
         The proxy-level failure hook runs once, for the request's terminal outcome, so an attempt that a
         fallback saves writes nothing. Those rows are what per-deployment error rates are counted from, so
-        without them a deployment that breaks half its attempts looks healthy. This writes to the spend log
-        table only, never the daily aggregates or the budget counters, because a rescued attempt cost the
-        caller nothing. Failures here are swallowed, since spend bookkeeping must not break the error path.
+        without them a deployment that breaks half its attempts looks healthy. A failure that ran on no router
+        deployment, such as an MCP tool call, has no attempt to count and already gets its terminal row, so it
+        writes nothing here. This writes to the spend log table only, never the daily aggregates or the budget
+        counters, because a rescued attempt cost the caller nothing. Failures here are swallowed, since spend
+        bookkeeping must not break the error path.
         """
         from litellm.proxy import proxy_server
 
@@ -826,6 +828,8 @@ class _ProxyDBLogger(CustomLogger):
             get_litellm_metadata_from_kwargs(kwargs=dict(kwargs))  # pyright: ignore[reportUnknownArgumentType]  # litellm's routing metadata is untyped
         )
         litellm_params: Final = _str_keyed_fields(kwargs.get("litellm_params"))
+        if not _str_keyed_fields(litellm_params.get("model_info")).get("id"):
+            return
         if not _should_track_cost_callback(
             user_api_key=metadata.get("user_api_key"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict
             user_id=metadata.get("user_api_key_user_id"),  # pyright: ignore[reportArgumentType]  # metadata is an untyped routing dict

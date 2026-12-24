@@ -160,6 +160,10 @@ litellm_requests_metric_total{api_key_alias="alias",api_provider="x",client_ip="
 # TYPE litellm_cache_misses_metric_total counter
 # HELP litellm_cached_tokens_metric_total Total tokens served from LiteLLM cache
 # TYPE litellm_cached_tokens_metric_total counter
+# HELP litellm_redis_pool_active_connections Current active Redis connections
+# TYPE litellm_redis_pool_active_connections gauge
+# HELP litellm_redis_pool_max_connections Maximum Redis connections allowed by the pool
+# TYPE litellm_redis_pool_max_connections gauge
 # HELP litellm_provider_cache_read_input_tokens_metric_total Total prompt/input tokens read from provider prompt cache (e.g. OpenAI/Anthropic/Gemini/Bedrock)
 # TYPE litellm_provider_cache_read_input_tokens_metric_total counter
 # HELP litellm_provider_cache_creation_input_tokens_metric_total Total prompt/input tokens written to provider prompt cache (e.g. Anthropic/Bedrock)

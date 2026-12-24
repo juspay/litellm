@@ -25,6 +25,7 @@ from pydantic import TypeAdapter
 
 from litellm.proxy.guardrails.guardrail_hooks.litellm_content_filter.patterns import (
     PATTERN_CATEGORIES,
+    PATTERN_EXTRA_CONFIG,
     PREBUILT_PATTERNS,
 )
 
@@ -114,6 +115,10 @@ _SUPPLEMENTAL_PATTERNS: Final[tuple[tuple[Pattern[str], str], ...]] = (
 )
 
 
+def _needs_keyword_gate(name: str) -> bool:
+    return "keyword_pattern" in PATTERN_EXTRA_CONFIG.get(name, {})
+
+
 def _compiled_category(category: str) -> tuple[tuple[Pattern[str], str], ...]:
     label: Final = _CATEGORY_LABELS.get(
         category,
@@ -123,7 +128,7 @@ def _compiled_category(category: str) -> tuple[tuple[Pattern[str], str], ...]:
     return tuple(
         (re.compile(PREBUILT_PATTERNS[name], re.IGNORECASE), replacement)
         for name in PATTERN_CATEGORIES.get(category) or ()
-        if name not in SKIPPED_PATTERN_NAMES and name in PREBUILT_PATTERNS
+        if name not in SKIPPED_PATTERN_NAMES and name in PREBUILT_PATTERNS and not _needs_keyword_gate(name)
     )
 
 

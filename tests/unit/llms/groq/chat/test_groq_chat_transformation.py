@@ -226,6 +226,14 @@ def test_reasoning_effort_in_supported_params(model):
     assert "reasoning_effort" in supported_params
 
 
+@pytest.mark.parametrize(
+    ("model", "expected_count"),
+    [("groq/meta-llama/llama-prompt-guard-2-22m", 0), ("groq/openai/gpt-oss-120b", 1)],
+)
+def test_reasoning_effort_is_declared_only_for_reasoning_models(model: str, expected_count: int) -> None:
+    assert GroqChatConfig().get_supported_openai_params(model=model).count("reasoning_effort") == expected_count
+
+
 class TestGroqStructuredOutputs:
     """
     Tests for Groq structured outputs handling.

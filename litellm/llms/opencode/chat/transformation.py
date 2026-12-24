@@ -69,6 +69,8 @@ class _GoReportedCostMixin:
 
 
 class OpenCodeGoChatConfig(_GoReportedCostMixin, OpenAILikeChatConfig):
+    declares_reasoning_effort: ClassVar[bool] = False
+
     @property
     def custom_llm_provider(self) -> str:
         return "opencode_go"

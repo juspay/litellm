@@ -167,6 +167,7 @@ pub(super) const MANAGED_GENERAL_SETTINGS: &[&str] = &[
     "user_url_validation",
     "vector_store_deny_by_default",
     "vertex_ai_pass_through_drop_anthropic_betas",
+    "vision_fallback_model",
 ];
 
 /// The `general_settings` keys the proxy reads from the `LiteLLM_UISettings` table instead of the
@@ -205,6 +206,7 @@ pub(super) const STORED_LITELLM_SETTINGS: &[&str] = &[
     "datadog_params",
     "default_internal_user_params",
     "default_team_params",
+    "egress_alerts_enabled",
     "enable_anthropic_prompt_caching",
     "failure_callback",
     "log_auth_failure_key_identity",

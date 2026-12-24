@@ -1477,9 +1477,9 @@ def test_get_provider_models_admits_providers_without_a_static_catalog():
     from litellm.types.router import LiteLLM_Params
 
     result = get_provider_models(
-        "hosted_vllm",
+        "vllm",
         litellm_params=LiteLLM_Params(
-            model="hosted_vllm/*",
+            model="vllm/*",
             api_base="http://upstream:4000",
             api_key="sk-upstream",
         ),

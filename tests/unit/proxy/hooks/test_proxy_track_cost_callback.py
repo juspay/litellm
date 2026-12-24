@@ -5591,6 +5591,22 @@ async def test_async_log_failure_event_writes_no_row_when_spend_logs_are_disable
 
 
 @pytest.mark.asyncio
+async def test_async_log_failure_event_writes_no_attempt_row_for_a_call_that_ran_on_no_deployment():
+    """An MCP tool call fails without a router deployment: its terminal row is the only one it should get."""
+    attempt: Final = await _capture_attempt_kwargs()
+    kwargs: Final = cast("dict[str, object]", attempt["kwargs"])
+    litellm_params: Final = cast("dict[str, object]", kwargs["litellm_params"])
+    no_deployment: Final = {
+        **kwargs,
+        "call_type": "call_mcp_tool",
+        "litellm_params": {key: value for key, value in litellm_params.items() if key != "model_info"},
+    }
+
+    assert len(await _rows_written_for(attempt)) == 1
+    assert await _rows_written_for({**attempt, "kwargs": no_deployment}) == []
+
+
+@pytest.mark.asyncio
 async def test_async_log_failure_event_writes_no_row_for_a_call_without_identity():
     attempt: Final = await _capture_attempt_kwargs()
     stripped: Final = {

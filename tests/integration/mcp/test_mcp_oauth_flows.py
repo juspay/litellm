@@ -46,6 +46,9 @@ from integration._support.process import OwnedState, owned_proxy
 from integration._support.wire import Reply, Request, Wire, wire_server
 from pydantic import TypeAdapter
 
+from litellm.proxy.common_utils.encrypt_decrypt_utils import AES_GCM_PREFIXES
+from litellm.proxy.common_utils.session_cookie_utils import encode_ui_session_jwt
+
 pytestmark: Final = pytest.mark.shares_worker_state
 
 ADD: Final = {"a": 2, "b": 3}
@@ -796,8 +799,9 @@ def test_per_user_authorization_code_token_is_read_back_from_the_database_by_a_f
             (owner_id, identity),
         )
         assert len(stored) == 1, stored
-        stored_bytes: Final = base64.urlsafe_b64decode(str(stored[0]["credential_b64"]))
-        assert token.encode() not in stored_bytes, "stored token is plaintext"
+        stored_value: Final = str(stored[0]["credential_b64"])
+        assert token not in stored_value, "stored token is plaintext"
+        assert token.encode() not in _stored_credential_bytes(stored_value), "stored token is plaintext"
         config: Final = tmp_path / "no_redis.yaml"
         config.write_text(
             "general_settings:\n"
@@ -851,6 +855,14 @@ def test_dcr_bridge_relays_client_registration_and_advertises_gateway_endpoints(
         assert "S256" in issuer.json()["code_challenge_methods_supported"]
 
 
+def _stored_credential_bytes(stored: str) -> bytes:
+    """The bytes behind a stored credential, whether it is plain base64 or an AES-GCM form such as the fork's
+    ``v3:hkdf:`` (fork #280), which prefixes unpadded base64url."""
+    prefix: Final = next((prefix for prefix in AES_GCM_PREFIXES if stored.startswith(prefix)), "")
+    payload: Final = stored.removeprefix(prefix)
+    return base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+
+
 def _ui_session_cookie(scenario: Scenario, user_id: str) -> dict[str, str]:
     session_key: Final = scenario.key(user_id=user_id, duration="10m")
     claims: Final = {
@@ -859,7 +871,7 @@ def _ui_session_cookie(scenario: Scenario, user_id: str) -> dict[str, str]:
         "login_method": "username_password",
         "exp": int(time.time()) + 600,
     }
-    return {"token": jwt.encode(claims, scenario.gateway.key, algorithm="HS256")}
+    return {"token": encode_ui_session_jwt(claims, scenario.gateway.key)}
 
 
 @pytest.fixture(scope="module")

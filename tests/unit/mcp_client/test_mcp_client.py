@@ -3,11 +3,11 @@ import base64
 import importlib
 import json
 import logging
-import os
 import queue
 import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Final
@@ -16,6 +16,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import anyio
 import httpx2
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from mcp import MCPError
 from mcp.client.session import ClientRequestContext, ElicitationFnT
 from mcp.client.streamable_http import streamable_http_client
@@ -356,6 +360,32 @@ class _FakeExceptionGroup(Exception):
         self.exceptions = tuple(exceptions)
 
 
+def _self_signed_client_identity(directory: Path) -> tuple[Path, Path]:
+    """A CA bundle and a client certificate+key PEM that exist, as the fork's mTLS refuses a missing identity."""
+    key: Final = ec.generate_private_key(ec.SECP256R1())
+    name: Final = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mcp-client.example.test")])
+    now: Final = datetime.now(timezone.utc)
+    certificate: Final = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    certificate_pem: Final = certificate.public_bytes(serialization.Encoding.PEM)
+    ca_bundle: Final = directory / "ca-bundle.pem"
+    ca_bundle.write_bytes(certificate_pem)
+    client_identity: Final = directory / "client.pem"
+    client_identity.write_bytes(
+        certificate_pem
+        + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return ca_bundle, client_identity
+
+
 class TestMCPClient:
     """Test MCP Client stdio functionality"""
 
@@ -420,15 +450,13 @@ class TestMCPClient:
 
     @pytest.mark.asyncio
     @patch.object(mcp_client_module, "streamable_http_client")
-    @patch.dict(
-        os.environ,
-        {
-            "SSL_CERT_FILE": "/path/to/custom/ca-bundle.pem",
-            "SSL_CERTIFICATE": "/path/to/client-cert.pem",
-        },
-    )
-    async def test_mcp_client_ssl_configuration_from_env(self, mock_streamable_http_client):
+    async def test_mcp_client_ssl_configuration_from_env(
+        self, mock_streamable_http_client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         """Test that MCP client uses SSL configuration from environment variables"""
+        ca_bundle, client_identity = _self_signed_client_identity(tmp_path)
+        monkeypatch.setenv("SSL_CERT_FILE", str(ca_bundle))
+        monkeypatch.setenv("SSL_CERTIFICATE", str(client_identity))
         # Setup mocks - create proper async context manager
         mock_transport = (MagicMock(), MagicMock())
         mock_http_ctx = AsyncMock()

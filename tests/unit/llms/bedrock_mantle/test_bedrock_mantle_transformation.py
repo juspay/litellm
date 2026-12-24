@@ -112,6 +112,12 @@ class TestBedrockMantleProviderRegistration:
 
 
 class TestBedrockMantleConfig:
+    @pytest.mark.parametrize(
+        ("model", "expected_count"), [("google.gemma-3-27b-it", 0), ("anthropic.claude-haiku-4-5", 1)]
+    )
+    def test_reasoning_effort_is_declared_only_for_reasoning_models(self, model: str, expected_count: int) -> None:
+        assert BedrockMantleChatConfig().get_supported_openai_params(model).count("reasoning_effort") == expected_count
+
     def test_custom_llm_provider(self):
         cfg = BedrockMantleChatConfig()
         assert cfg.custom_llm_provider == "bedrock_mantle"

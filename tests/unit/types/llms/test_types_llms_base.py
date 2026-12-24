@@ -80,6 +80,37 @@ def test_deferred_instances_created_without_their_own_init_still_serialize_as_an
     assert _run_probe(_NESTED_PROBE, None) == '{"item":{"value":1}} {"item":{"value":2}}'
 
 
+_UNPICKLED_PROBE: Final = """
+import multiprocessing
+
+from pydantic_core import to_jsonable_python
+
+from litellm.types.llms.base import LiteLLMBaseModel
+
+
+class Question(LiteLLMBaseModel):
+    value: int
+
+
+def build(connection):
+    connection.send(Question(value=3))
+    connection.close()
+
+
+context = multiprocessing.get_context("fork")
+received_end, sent_end = context.Pipe()
+worker = context.Process(target=build, args=(sent_end,))
+worker.start()
+received = received_end.recv()
+worker.join()
+print(to_jsonable_python({"questions": [received]}))
+"""
+
+
+def test_a_deferred_instance_sent_back_from_another_process_still_serializes() -> None:
+    assert _run_probe(_UNPICKLED_PROBE, None) == "{'questions': [{'value': 3}]}"
+
+
 def test_deferred_first_use_build_leaves_caller_locals_snapshot_untouched() -> None:
     class DeferredProbe(LiteLLMBaseModel):
         model_config = ConfigDict(defer_build=True)

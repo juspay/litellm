@@ -17,6 +17,7 @@
     "total_tokens": 30,
     "prompt_tokens": 10,
     "completion_tokens": 20,
+    "cache_read_input_tokens": null,
     "request_tags": "[]",
     "end_user": "",
     "api_base": "",

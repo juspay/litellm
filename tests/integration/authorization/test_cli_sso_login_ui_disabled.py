@@ -15,12 +15,12 @@ from typing import Final
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
-import jwt
 import psutil
 import pytest
 import yaml
 from pydantic import JsonValue
 
+from litellm.proxy.common_utils.session_cookie_utils import decode_ui_session_jwt
 from tests.integration._support.client import (
     JSON_OBJECT,
     Gateway,
@@ -621,9 +621,7 @@ def test_dashboard_sign_in_creates_the_user_and_hands_the_browser_a_session(tmp_
             signed_in: Final = _walk_idp(browser, entry.headers["location"])
         assert signed_in.status_code == 303, f"{signed_in.status_code} {signed_in.text}"
         assert urlparse(signed_in.headers["location"]).query == "login=success", signed_in.headers["location"]
-        session: Final = JSON_OBJECT.validate_python(
-            jwt.decode(signed_in.cookies["token"], rig.key, algorithms=["HS256"])
-        )
+        session: Final = JSON_OBJECT.validate_python(decode_ui_session_jwt(signed_in.cookies["token"], rig.key))
         assert session["user_id"] == subject and session["login_method"] == "sso", session
         me: Final = proxy.request("GET", "/user/info", key=string_value(session["key"]))
         assert me.status_code == 200, f"{me.status_code} {me.text}"

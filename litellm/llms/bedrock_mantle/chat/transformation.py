@@ -12,7 +12,7 @@ Auth: Bearer token (litellm_params.api_key, BEDROCK_MANTLE_API_KEY, or the
 
 from collections.abc import AsyncIterator, Iterator, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, ClassVar, Final
 
 import httpx
 from pydantic import TypeAdapter
@@ -144,6 +144,8 @@ class BedrockMantleChatConfig(BedrockMantleAuthMixin, OpenAILikeChatConfig):
     """
     Transformation config for Amazon Bedrock Mantle OpenAI-compatible API.
     """
+
+    declares_reasoning_effort: ClassVar[bool] = False
 
     def __init__(self, aws_signer: BaseAWSLLM | None = None):
         super().__init__()
