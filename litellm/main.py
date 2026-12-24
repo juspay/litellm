@@ -27,7 +27,19 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Literal, Optional, Protocol, TypeAlias, Union, cast, get_args
+from typing import (
+    TYPE_CHECKING,
+    Final,
+    Literal,
+    Optional,
+    Protocol,
+    TypeAlias,
+    Union,
+    assert_never,
+    cast,
+    get_args,
+    overload,
+)
 
 from litellm._internal_context import is_resent_failure
 from litellm._logging import redact_string
@@ -42,7 +54,7 @@ import openai
 from openai import AsyncStream, Stream
 from openai.types.audio import TranscriptionStreamEvent
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from typing_extensions import ReadOnly, assert_never, overload
+from typing_extensions import ReadOnly
 from typing_extensions import TypedDict as ExtraItemsTypedDict
 
 import litellm

@@ -11,10 +11,10 @@ import re
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Final, Protocol, runtime_checkable
+from typing import Final, NotRequired, Protocol, runtime_checkable
 
 import anyio.to_thread
-from typing_extensions import NotRequired, ReadOnly, TypedDict
+from typing_extensions import ReadOnly, TypedDict
 
 import litellm
 from litellm._logging import redact_string, verbose_logger
