@@ -33,6 +33,7 @@ from botocore.exceptions import ClientError, EventStreamError
 from integration._support.budget import case_timeout_seconds, import_seconds
 from integration._support.client import Gateway, JsonValue, Scenario, eventually
 from integration._support.database import read_rows
+from integration._support.fixture_guardrails import BlockingGuardrail, guardrail_path
 from integration._support.process import owned_proxy_process
 from integration._support.upstream import aws_event_stream_frame
 from integration._support.wire import Reply, Request, Wire, wire_server
@@ -370,16 +371,11 @@ def rig(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Rig]:
                 {
                     "guardrail_name": CODE,
                     "litellm_params": {
-                        "guardrail": "custom_code",
+                        "guardrail": guardrail_path(BlockingGuardrail),
                         "mode": "post_call",
                         "default_on": False,
-                        "custom_code": (
-                            "def apply_guardrail(inputs, request_data, input_type):\n"
-                            "    for text in inputs['texts']:\n"
-                            f"        if '{BLOCKED_WORD}' in text:\n"
-                            f"            return block('{CODE_BLOCK_REASON}')\n"
-                            "    return allow()\n"
-                        ),
+                        "message": CODE_BLOCK_REASON,
+                        "keyword": BLOCKED_WORD,
                     },
                 },
             ]

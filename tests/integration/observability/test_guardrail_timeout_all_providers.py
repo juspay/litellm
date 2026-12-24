@@ -57,7 +57,6 @@ EXCLUDED: Final = {
     "tool_permission": "policy evaluation with no outbound HTTP",
     "mcp_end_user_permission": "policy evaluation with no outbound HTTP",
     "block_code_execution": "local code analysis with no outbound HTTP",
-    "custom_code": "runs user code with no provider HTTP client",
     "hide-secrets": "in-process masking with no outbound HTTP",
     "mcp_security": "MCP tool scanning with no provider HTTP client",
     "unified_guardrail": "delegates to other guardrails, makes no HTTP call of its own",

@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLogging
 from litellm.proxy.guardrails.guardrail_hooks.litellm_content_filter.content_filter import ContentFilterGuardrail
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import CustomCodeGuardrail
 from litellm.litellm_core_utils.realtime_guardrails import (
     RealtimeGuardrailBlock,
     RealtimeGuardrailRewrite,
@@ -451,12 +450,20 @@ async def test_a_guardrail_that_crashes_is_not_treated_as_a_block() -> None:
         await realtime_guardrail_verdict(("hello",), "user", (GuardrailEventHooks.pre_call,), {}, None, (guardrail,))
 
 
-_TEAM_POLICY_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    '    if request_data["team_id"] == "team-strict":\n'
-    '        return block("blocked for this team")\n'
-    "    return allow()\n"
-)
+class TeamPolicyGuardrail(CustomGuardrail):
+    def __init__(self) -> None:
+        super().__init__(guardrail_name="team-policy", event_hook=GuardrailEventHooks.pre_call, default_on=True)
+
+    async def apply_guardrail(
+        self,
+        inputs: GenericGuardrailAPIInputs,
+        request_data: dict,
+        input_type: Literal["request", "response"],
+        logging_obj: LiteLLMLogging | None = None,
+    ) -> GenericGuardrailAPIInputs:
+        if request_data["litellm_metadata"]["user_api_key_team_id"] == "team-strict":
+            raise HTTPException(status_code=400, detail={"error": "blocked for this team"})
+        return inputs
 
 
 @pytest.mark.asyncio
@@ -465,9 +472,7 @@ _TEAM_POLICY_CODE: Final = (
     [pytest.param("team-strict", True, id="policy team"), pytest.param("team-other", False, id="other team")],
 )
 async def test_a_team_scoped_guardrail_sees_the_session_team(team_id: str, blocked: bool) -> None:
-    team_policy = CustomCodeGuardrail(
-        custom_code=_TEAM_POLICY_CODE, guardrail_name="team-policy", event_hook="pre_call", default_on=True
-    )
+    team_policy = TeamPolicyGuardrail()
 
     verdict = await realtime_guardrail_verdict(
         ("hello",),

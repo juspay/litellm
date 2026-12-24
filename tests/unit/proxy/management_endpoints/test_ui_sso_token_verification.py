@@ -90,7 +90,7 @@ async def test_a_token_signed_by_the_providers_key_is_trusted(jwks_endpoint: Mag
     claims: Final = await _verify(_token())
 
     assert (claims["sub"], claims["team_ids"]) == ("user-1", ["team-a"])
-    jwks_endpoint.get.assert_awaited_once_with(_JWKS_URL)
+    jwks_endpoint.get.assert_awaited_once_with(_JWKS_URL, follow_redirects=None)
 
 
 @pytest.mark.parametrize(

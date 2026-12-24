@@ -2165,3 +2165,19 @@ class TestToolDescriptionScanNeedsARequestScan:
         finally:
             for cb_list, snapshot in zip(lists, snapshots):
                 cb_list[:] = snapshot
+
+
+def test_a_custom_code_db_row_is_skipped_without_blocking_other_guardrails():
+    handler = InMemoryGuardrailHandler()
+    custom_code_row = Guardrail(
+        guardrail_id="legacy-cc",
+        guardrail_name="legacy-cc",
+        litellm_params={"guardrail": "custom_code", "mode": "pre_call", "custom_code": "allow()"},
+    )
+    valid_row = Guardrail(guardrail_id="words", guardrail_name="words", litellm_params=_db_litellm_params())
+
+    assert handler.sync_guardrail_from_db(custom_code_row) is None
+    assert handler.sync_guardrail_from_db(valid_row) is not None
+
+    assert "legacy-cc" not in handler.IN_MEMORY_GUARDRAILS
+    assert "words" in handler.IN_MEMORY_GUARDRAILS

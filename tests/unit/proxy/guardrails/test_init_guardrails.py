@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import CustomCodeCompilationError
 from litellm.integrations.custom_guardrail import CustomGuardrail
 from litellm.proxy.guardrails.guardrail_registry import (
     CustomGuardrailPathError,
@@ -577,7 +576,8 @@ def test_init_guardrails_v2_keeps_guardrail_whose_env_values_are_blank():
     assert litellm_params.mask_request_content is None
 
 
-def test_init_guardrails_v2_stops_boot_when_a_custom_code_guardrail_does_not_compile():
+def test_init_guardrails_v2_stops_boot_when_a_config_lists_a_custom_code_guardrail():
+    from litellm.integrations.custom_guardrail import GuardrailSetupError
     from litellm.proxy.guardrails.guardrail_registry import IN_MEMORY_GUARDRAIL_HANDLER
 
     IN_MEMORY_GUARDRAIL_HANDLER.IN_MEMORY_GUARDRAILS.clear()
@@ -585,16 +585,12 @@ def test_init_guardrails_v2_stops_boot_when_a_custom_code_guardrail_does_not_com
 
     all_guardrails = [
         {
-            "guardrail_name": "custom-code-without-apply-guardrail",
-            "litellm_params": {
-                "guardrail": SupportedGuardrailIntegrations.CUSTOM_CODE.value,
-                "mode": "pre_call",
-                "custom_code": "x = 1\n",
-            },
+            "guardrail_name": "legacy-custom-code",
+            "litellm_params": {"guardrail": "custom_code", "mode": "pre_call", "custom_code": "x = 1\n"},
         },
     ]
 
-    with pytest.raises(CustomCodeCompilationError, match="apply_guardrail"):
+    with pytest.raises(GuardrailSetupError, match="custom_code guardrails are not supported"):
         init_guardrails_v2(all_guardrails=all_guardrails)
 
 

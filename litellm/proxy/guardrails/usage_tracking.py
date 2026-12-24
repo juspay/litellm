@@ -432,7 +432,8 @@ async def _record_guardrail_usage(
                     daily_guardrail[key]["blocked_count"] += 1
                 else:
                     daily_guardrail[key]["flagged_count"] += 1
-            policy_id = entry.get("policy_id")
+            raw_policy_id = entry.get("policy_id")
+            policy_id = raw_policy_id if isinstance(raw_policy_id, str) and raw_policy_id else None
             prior = index_rows_by_key.get((request_id, guardrail_id))
             if prior is None or (prior["policy_id"] is None and policy_id is not None):
                 index_rows_by_key[(request_id, guardrail_id)] = {

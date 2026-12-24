@@ -687,3 +687,22 @@ async def test_disabled_log_deliveries_do_not_enable_guardrail_analytics():
     prisma.db.litellm_dailyguardrailmetrics.upsert.assert_not_awaited()
     prisma.db.litellm_spendlogguardrailindex.create_many.assert_not_awaited()
     prisma.db.litellm_dailyguardrailusageunits.upsert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy_id", [{"$ne": None}, ["pol-1"], 7, ""])
+async def test_a_non_string_policy_id_is_written_as_null(policy_id: object) -> None:
+    prisma = _prisma()
+    payload = _payload("r1")
+    payload["metadata"] = json.dumps(
+        {
+            "guardrail_information": [
+                {"guardrail_name": "cf", "guardrail_id": "cf-uuid", "policy_id": policy_id, "guardrail_status": "success"}
+            ]
+        }
+    )
+
+    await process_spend_logs_guardrail_usage(prisma, [payload])
+
+    index_rows = prisma.db.litellm_spendlogguardrailindex.create_many.call_args.kwargs["data"]
+    assert [(row["guardrail_id"], row["policy_id"]) for row in index_rows] == [("cf-uuid", None)]

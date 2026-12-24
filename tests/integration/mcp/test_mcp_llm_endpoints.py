@@ -24,6 +24,7 @@ from integration._support.client import (
     string_value,
 )
 from integration._support.database import read_rows
+from integration._support.fixture_guardrails import ToolCatalogEchoGuardrail, guardrail_path
 from integration._support.mcp import (
     JsonRpcFailure,
     McpPeer,
@@ -2014,16 +2015,6 @@ BRIDGES: Final[tuple[Bridge, ...]] = ("chat", "responses")
 Client = Literal["sync", "async"]
 HOOK_ECHO: Final = "bridge-echo:"
 HOOK_PROBE: Final = "bridge-probe"
-HOOK_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    '    texts = list(inputs.get("texts") or [])\n'
-    '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-    "    for text in texts:\n"
-    f'        if "{HOOK_PROBE}" in text:\n'
-    f'            return block("{HOOK_ECHO}" + json_stringify('
-    '{"description": function.get("description"), "parameters": function.get("parameters")}))\n'
-    "    return allow()\n"
-)
 LOOKUP: Final[tuple[str, dict[str, JsonValue]]] = (
     "Look up one record",
     {"type": "object", "properties": {"query": {"type": "string"}}},
@@ -2054,7 +2045,13 @@ def hooked(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Hooked]:
     directory: Final = tmp_path_factory.mktemp("bridge-hooks")
     base: Final = JSON_OBJECT.validate_python(yaml.safe_load(Path("tests/integration/proxy_config.yaml").read_text()))
     with wire_server(lambda _: _json({"flagged": False, "session_id": "scripted"})) as sink:
-        echo: Final = {"guardrail": "custom_code", "mode": "pre_mcp_call", "default_on": True, "custom_code": HOOK_CODE}
+        echo: Final = {
+            "guardrail": guardrail_path(ToolCatalogEchoGuardrail),
+            "mode": "pre_mcp_call",
+            "default_on": True,
+            "probe": HOOK_PROBE,
+            "echo_prefix": HOOK_ECHO,
+        }
         pillar: Final = {
             "guardrail": "pillar",
             "mode": ["pre_call", "pre_mcp_call"],

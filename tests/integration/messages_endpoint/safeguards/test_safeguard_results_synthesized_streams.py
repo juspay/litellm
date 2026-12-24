@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from integration._support.client import eventually, object_value
+from integration._support.fixture_guardrails import MASK, ResponseMaskingGuardrail, guardrail_path
 from integration._support.process import graceful_stop_seconds
 from integration._support.safeguards_rig import (
     BASH_TOOL,
@@ -58,19 +59,7 @@ MOCK_ANSWER: Final = "mocked fallback answer"
 TOOL_PERMISSION: Final = "synthesized-tool-permission"
 PIPELINE_REWRITE: Final = "synthesized-pipeline-rewrite"
 SECRET: Final = "SECRET"
-MASKED: Final = "[MASKED]"
-REWRITE_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    "    if input_type != 'response':\n"
-    "        return allow()\n"
-    f"    texts = [text.replace({SECRET!r}, {MASKED!r}) for text in inputs.get('texts') or []]\n"
-    "    calls = [\n"
-    "        {'id': call['id'], 'type': 'function', 'function': {'name': call['function']['name'],\n"
-    f"        'arguments': call['function']['arguments'].replace({SECRET!r}, {MASKED!r})}}}}\n"
-    "        for call in inputs.get('tool_calls') or []\n"
-    "    ]\n"
-    "    return modify(texts=texts, tool_calls=calls)\n"
-)
+MASKED: Final = MASK
 WEB_SEARCH_TOOL: Final[Mapping[str, JsonValue]] = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1}
 READ_TOOL: Final[Mapping[str, JsonValue]] = {
     "name": "Read",
@@ -126,10 +115,10 @@ def top_level(wire_url: str) -> Mapping[str, JsonValue]:
     pipeline_rewrite: Final[Mapping[str, JsonValue]] = {
         "guardrail_name": PIPELINE_REWRITE,
         "litellm_params": {
-            "guardrail": "custom_code",
+            "guardrail": guardrail_path(ResponseMaskingGuardrail),
             "mode": "post_call",
             "default_on": False,
-            "custom_code": REWRITE_CODE,
+            "masked_word": SECRET,
         },
     }
     masking_policy: Final[Mapping[str, JsonValue]] = {

@@ -12,6 +12,7 @@ import pytest
 import yaml
 from integration._support.client import Gateway, eventually
 from integration._support.database import read_rows
+from integration._support.fixture_guardrails import ToolCatalogEchoGuardrail, guardrail_path
 from integration._support.mcp import (
     ENTRY_POINTS,
     EntryPoint,
@@ -39,14 +40,6 @@ _ECHO: Final = "catalog-echo:"
 _PROBE: Final = "catalog-probe"
 _DESCRIPTION: Final = "Look up one record"
 _FETCHED: Final = re.compile(rf"{_DESCRIPTION} [0-9a-f]{{32}}")
-_GUARDRAIL_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    '    texts = list(inputs.get("texts") or [])\n'
-    '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-    f'    if "{_PROBE}" in texts:\n'
-    f'        return block("{_ECHO}" + json_stringify({{"description": function.get("description")}}))\n'
-    "    return allow()\n"
-)
 _BURST: Final = 20
 _OUTAGE: Final = 6
 _SPEND_NONCES: Final = (
@@ -55,7 +48,10 @@ _SPEND_NONCES: Final = (
 )
 _OBJECTS: Final = TypeAdapter(Mapping[str, object])
 _STRINGS: Final = TypeAdapter(Mapping[str, str])
-_ECHOED: Final = TypeAdapter(Mapping[str, str | None])
+
+
+class _Echoed(BaseModel, frozen=True):
+    description: str | None
 
 
 class _Content(BaseModel):
@@ -95,10 +91,11 @@ def echo_config(tmp_path_factory: pytest.TempPathFactory) -> Path:
     guardrail: Final = {
         "guardrail_name": "catalog-echo-" + uuid.uuid4().hex[:8],
         "litellm_params": {
-            "guardrail": "custom_code",
+            "guardrail": guardrail_path(ToolCatalogEchoGuardrail),
             "mode": "pre_mcp_call",
             "default_on": True,
-            "custom_code": _GUARDRAIL_CODE,
+            "probe": _PROBE,
+            "echo_prefix": _ECHO,
         },
     }
     path: Final = tmp_path_factory.mktemp("failure-recovery") / "config.yaml"
@@ -277,7 +274,7 @@ def _probed_description(worker: _Worker, name: str) -> str | None:
     assert blocked.error is not None, (worker.pid, blocked.raw)
     carrier: Final = next((item.text for item in _rpc_reply(blocked.raw).result.content if _ECHO in item.text), None)
     assert carrier is not None, (worker.pid, blocked.raw)
-    return _ECHOED.validate_json(carrier.split(_ECHO, 1)[1])["description"]
+    return _Echoed.model_validate_json(carrier.split(_ECHO, 1)[1]).description
 
 
 def _catalog_is_cold(worker: _Worker, name: str, listings: tuple[str, ...]) -> bool:

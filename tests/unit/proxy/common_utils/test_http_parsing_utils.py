@@ -2172,12 +2172,19 @@ async def test_read_raw_json_body_returns_the_body_unless_starlette_parses_the_f
     assert await read_raw_json_body(request) == expected
 
 
+async def test_a_mixed_case_form_label_reads_the_json_handlers_parse_even_with_parse_request_body_like_route_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("litellm.proxy.proxy_server.general_settings", {"parse_request_body_like_route": False})
+    request: Final = _request_with(_CHECKED_JSON.encode(), "Multipart/Form-data; boundary=x")
+
+    assert await read_request_body(request) == _CHECKED_FIELDS
+    assert await read_raw_json_body(request) == _CHECKED_JSON.encode()
+
+
 @pytest.mark.parametrize(
     "content_type, body, repair_limit_mb, expected_read, expected_cached, expected_raw",
     [
-        pytest.param(
-            "Multipart/Form-data; boundary=x", _CHECKED_JSON.encode(), None, {}, True, None, id="mixed-case-form-label"
-        ),
         pytest.param("application/json", _CHECKED_JSON.encode("utf-16"), None, {}, False, None, id="utf-16-json"),
         pytest.param(
             "application/json",

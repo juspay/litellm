@@ -12,6 +12,7 @@ import pytest
 import respx
 from fastapi import FastAPI, HTTPException
 
+from litellm.constants import LITELLM_PROXY_MASTER_KEY_ALIAS
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
 from litellm.proxy import proxy_server
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
@@ -518,6 +519,42 @@ async def test_listing_returns_the_accounts_in_a_state_with_their_keys(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["creation_requests", "rotation_requests"])
+async def test_only_proxy_admins_list_the_request_queues(
+    client: httpx.AsyncClient, service_account_db: FakePrismaClient, caller: type[Caller], status: str
+) -> None:
+    service_account_db.accounts.add(user_id="pending", owner_ids=["owner-a"])
+    service_account_db.accounts.add(user_id="rotating", is_active=True, is_key_rotation_requested=True)
+    caller.key = UserAPIKeyAuth(user_id="owner-a", user_role=LitellmUserRoles.INTERNAL_USER)
+
+    refused: Final = await client.get("/service-account/list", params={"status": status})
+    caller.key = UserAPIKeyAuth(user_id="viewer", user_role=LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY)
+    allowed: Final = await client.get("/service-account/list", params={"status": status})
+
+    assert refused.status_code == 403
+    assert allowed.status_code == 200
+    assert len(allowed.json()["service_accounts"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_any_other_caller_lists_only_the_active_accounts_they_own(
+    client: httpx.AsyncClient, service_account_db: FakePrismaClient, caller: type[Caller]
+) -> None:
+    service_account_db.accounts.add(user_id="active-mine", is_active=True, owner_ids=["owner-a"])
+    service_account_db.accounts.add(user_id="active-other", is_active=True, owner_ids=["owner-c"])
+    caller.key = UserAPIKeyAuth(user_id="owner-a", user_role=LitellmUserRoles.INTERNAL_USER)
+
+    unfiltered: Final = await client.get("/service-account/list")
+    someone_elses: Final = await client.get("/service-account/list", params={"owner_user_id": "owner-c"})
+    caller.key = UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER)
+    anonymous: Final = await client.get("/service-account/list")
+
+    assert [account["user_id"] for account in unfiltered.json()["service_accounts"]] == ["active-mine"]
+    assert [account["user_id"] for account in someone_elses.json()["service_accounts"]] == ["active-mine"]
+    assert anonymous.json() == {"service_accounts": []}
+
+
+@pytest.mark.asyncio
 async def test_listing_an_unknown_state_is_a_validation_error(client: httpx.AsyncClient) -> None:
     response: Final = await client.get("/service-account/list", params={"status": "everything"})
 
@@ -742,3 +779,108 @@ async def test_a_rotation_request_is_filed_by_the_authenticated_caller_not_the_r
     assert _state(service_account_db) == ((True, True) if status == 200 else (True, False))
     if requester_email is not None:
         assert f"Requester: {requester_email}" in _all_slack_text(slack)
+
+
+@pytest.mark.parametrize(
+    ("caller_key", "requester"),
+    [
+        pytest.param(UserAPIKeyAuth(user_id="owner-a"), "owner-a", id="a-non-admin-files-as-themselves"),
+        pytest.param(
+            UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN),
+            "owner-b",
+            id="a-proxy-admin-files-for-the-named-requester",
+        ),
+    ],
+)
+def test_only_a_proxy_admin_names_the_requester_of_a_creation_request(
+    caller_key: UserAPIKeyAuth, requester: str, requester_key: OpenPgpKeyPair
+) -> None:
+    from litellm.proxy.management_endpoints.service_account_endpoints import service_account_request
+    from litellm.types.proxy.management_endpoints.user_requests import NewUserRequest
+
+    filed: Final = service_account_request(
+        NewUserRequest(
+            is_service_account=True,
+            owner_ids=("owner-a", "owner-b"),
+            requester="owner-b",
+            public_key=requester_key.public,
+        ),
+        caller_key,
+    )
+
+    assert filed is not None
+    assert filed.requester == requester
+
+
+@pytest.mark.asyncio
+async def test_an_admin_cannot_approve_a_request_they_filed(
+    client: httpx.AsyncClient, service_account_db: FakePrismaClient, caller: type[Caller], requester_key: OpenPgpKeyPair
+) -> None:
+    _file_creation_request(service_account_db, requester_key.public)
+    caller.key = UserAPIKeyAuth(user_id="requester", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+    response: Final = await client.post(
+        "/service-account/approve", json={"user_id": "sa-1", "duration": "30d", "team_id": "team-1"}
+    )
+
+    assert response.status_code == 403
+    assert "Separation of duties" in response.text
+    assert _state(service_account_db) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("approver", "status", "state"),
+    [
+        pytest.param(
+            UserAPIKeyAuth(user_id="approver", user_role=LitellmUserRoles.PROXY_ADMIN),
+            403,
+            (False, False),
+            id="an-admin-is-refused",
+        ),
+        pytest.param(
+            UserAPIKeyAuth(api_key=LITELLM_PROXY_MASTER_KEY_ALIAS, user_role=LitellmUserRoles.PROXY_ADMIN),
+            200,
+            (True, False),
+            id="the-master-key-may-approve",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_request_without_a_recorded_requester_needs_the_master_key(
+    client: httpx.AsyncClient,
+    service_account_db: FakePrismaClient,
+    caller: type[Caller],
+    requester_key: OpenPgpKeyPair,
+    approver: UserAPIKeyAuth,
+    status: int,
+    state: tuple[bool, bool],
+) -> None:
+    _file_creation_request(service_account_db, requester_key.public, requester=None)
+    caller.key = approver
+
+    response: Final = await client.post(
+        "/service-account/approve", json={"user_id": "sa-1", "duration": "30d", "team_id": "team-1"}
+    )
+
+    assert response.status_code == status
+    assert _state(service_account_db) == state
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_records_who_asked_so_they_cannot_approve_it(
+    client: httpx.AsyncClient, service_account_db: FakePrismaClient, caller: type[Caller]
+) -> None:
+    _file_creation_request(service_account_db, None, is_active=True)
+    caller.key = UserAPIKeyAuth(user_id="owner-b", user_role=LitellmUserRoles.PROXY_ADMIN)
+
+    filed: Final = await client.post(
+        "/service-account/request-rotation", json={"user_id": "sa-1", "requested_by_user_id": "owner-b"}
+    )
+    approved: Final = await client.post("/service-account/approve", json={"user_id": "sa-1", "duration": "30d"})
+
+    assert filed.status_code == 200
+    account: Final = service_account_db.accounts.get("sa-1")
+    assert account is not None
+    assert account.requester == "owner-b"
+    assert approved.status_code == 403
+    assert _state(service_account_db) == (True, True)

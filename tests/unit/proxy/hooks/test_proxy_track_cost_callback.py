@@ -5617,3 +5617,28 @@ async def test_async_log_failure_event_keeps_the_error_path_working_when_the_wri
                 attempt["start_time"],  # type: ignore[index]
                 attempt["end_time"],  # type: ignore[index]
             )
+
+
+@pytest.mark.asyncio
+async def test_async_log_failure_event_writes_no_row_for_a_refused_credential():
+    from litellm.proxy.auth.auth_utils import mark_authentication_failure
+
+    attempt: Final = await _capture_attempt_kwargs()
+    kwargs: Final = attempt["kwargs"]
+    start_time: Final = attempt["start_time"]
+    end_time: Final = attempt["end_time"]
+    assert isinstance(kwargs, Mapping)
+    assert isinstance(start_time, datetime)
+    assert isinstance(end_time, datetime)
+    refusal: Final = ValueError("Authentication Error, key is blocked")
+    mark_authentication_failure(refusal)
+    inserted: Final = AsyncMock()
+
+    with patch("litellm.proxy.proxy_server.proxy_logging_obj") as proxy_logging_obj:
+        proxy_logging_obj.db_spend_update_writer._insert_spend_log_to_db = inserted
+        with patch("litellm.proxy.proxy_server.prisma_client", object()):
+            await ProxyDBLogger().async_log_failure_event(
+                {**kwargs, "exception": refusal}, None, start_time, end_time
+            )
+
+    inserted.assert_not_awaited()

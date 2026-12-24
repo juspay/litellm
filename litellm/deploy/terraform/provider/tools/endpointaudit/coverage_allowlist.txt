@@ -100,7 +100,6 @@ POST /guardrails/apply_guardrail
 POST /guardrails/register
 POST /guardrails/submissions/{guardrail_id}/approve
 POST /guardrails/submissions/{guardrail_id}/reject
-POST /guardrails/test_custom_code
 POST /guardrails/validate_blocked_words_file
 POST /key/bulk_update
 POST /key/health

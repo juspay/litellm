@@ -10,6 +10,7 @@ import pytest
 import yaml
 from anthropic.types import Message
 from integration._support.client import JSON_OBJECT, Gateway, gateway_from_environment
+from integration._support.fixture_guardrails import BlockingGuardrail, guardrail_path
 from integration._support.process import graceful_stop_seconds, owned_proxy
 from integration._support.wire import Reply, Request, wire_server
 
@@ -47,24 +48,19 @@ def denying_rail(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Rail]:
                     {
                         "guardrail_name": name,
                         "litellm_params": {
-                            "guardrail": "custom_code",
+                            "guardrail": guardrail_path(BlockingGuardrail),
                             "mode": "pre_call",
                             "default_on": False,
-                            "custom_code": (
-                                f"def apply_guardrail(inputs, request_data, input_type):\n    return block({_DENIAL!r})\n"
-                            ),
+                            "message": _DENIAL,
                         },
                     },
                     {
                         "guardrail_name": post_call_name,
                         "litellm_params": {
-                            "guardrail": "custom_code",
+                            "guardrail": guardrail_path(BlockingGuardrail),
                             "mode": "post_call",
                             "default_on": False,
-                            "custom_code": (
-                                "def apply_guardrail(inputs, request_data, input_type):\n"
-                                "    return block('A post-call rail scanned the block message.')\n"
-                            ),
+                            "message": "A post-call rail scanned the block message.",
                         },
                     },
                 ],

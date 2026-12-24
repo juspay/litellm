@@ -8,6 +8,7 @@ from typing import Final
 import pytest
 import yaml
 from integration._support.client import JSON_OBJECT, Gateway, gateway_from_environment, object_value
+from integration._support.fixture_guardrails import BlockingGuardrail, guardrail_path
 from integration._support.process import graceful_stop_seconds, owned_proxy
 from integration._support.wire import Reply, Request, wire_server
 from integration.streaming.faked_responses_case import (
@@ -53,15 +54,16 @@ class _Rails:
     live_post_call: str
 
 
-def _rail(name: str, mode: str, code: str) -> dict[str, JsonValue]:
+def _denying_rail(name: str, denial: str) -> dict[str, JsonValue]:
     return {
         "guardrail_name": name,
-        "litellm_params": {"guardrail": "custom_code", "mode": mode, "default_on": False, "custom_code": code},
+        "litellm_params": {
+            "guardrail": guardrail_path(BlockingGuardrail),
+            "mode": "pre_call",
+            "default_on": False,
+            "message": denial,
+        },
     }
-
-
-def _denying(denial: str) -> str:
-    return f"def apply_guardrail(inputs, request_data, input_type):\n    return block({denial!r})\n"
 
 
 def _bedrock_policy(request: Request) -> Reply:
@@ -103,8 +105,8 @@ def rails(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Rails]:
                 {
                     **stock,
                     "guardrails": [
-                        _rail(pre_call, "pre_call", _denying(_PRE_CALL_DENIAL)),
-                        _rail(large_pre_call, "pre_call", _denying(_LARGE_DENIAL)),
+                        _denying_rail(pre_call, _PRE_CALL_DENIAL),
+                        _denying_rail(large_pre_call, _LARGE_DENIAL),
                         _bedrock_rail(buffered_post_call, policy.url, buffer_until_moderated=True),
                         _bedrock_rail(live_post_call, policy.url, buffer_until_moderated=False),
                     ],

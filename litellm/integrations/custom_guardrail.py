@@ -1898,14 +1898,8 @@ class CustomGuardrail(CustomLogger):
         guardrail_status: Final[GuardrailStatus] = (
             "guardrail_intervened" if self._is_guardrail_intervention(e) else "guardrail_failed_to_respond"
         )
-        # For custom_code_guardrail scenario, log as "deny" instead of full exception
-        # Check if this is from custom_code_guardrail by checking the class name
-        guardrail_response: Exception | str = e
-        if "CustomCodeGuardrail" in self.__class__.__name__:
-            guardrail_response = "deny"
-
         self.add_standard_logging_guardrail_information_to_request_data(
-            guardrail_json_response=guardrail_response,
+            guardrail_json_response=e,
             request_data=request_data,
             guardrail_status=guardrail_status,
             duration=duration,

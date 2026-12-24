@@ -5,7 +5,6 @@ import json
 import os
 import re
 import secrets
-import textwrap
 import threading
 import time
 import uuid
@@ -23,6 +22,7 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, generate_private_key
 from integration._support.client import Gateway, Scenario, eventually, gateway_from_environment
 from integration._support.database import read_rows
+from integration._support.fixture_guardrails import ToolCatalogEchoGuardrail, guardrail_path
 from integration._support.mcp import (
     ENTRY_POINTS,
     INITIALIZE,
@@ -1660,23 +1660,16 @@ def test_resource_scoped_session_bearer_opens_a_team_toolset_inside_its_server_a
 
 _PROBE: Final = "catalog-probe"
 _ECHO: Final = "catalog-echo"
-_GUARDRAIL_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    f'    if "{_PROBE}" not in list(inputs.get("texts") or []):\n'
-    "        return allow()\n"
-    '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-    f'    return block("{_ECHO}[" + function.get("description") + "]")\n'
-)
-
-
 _ECHO_GUARDRAIL_YAML: Final = (
     "guardrails:\n"
     "  - guardrail_name: catalog-echo\n"
     "    litellm_params:\n"
-    "      guardrail: custom_code\n"
+    f"      guardrail: {guardrail_path(ToolCatalogEchoGuardrail)}\n"
     "      mode: pre_mcp_call\n"
     "      default_on: true\n"
-    "      custom_code: |\n" + textwrap.indent(_GUARDRAIL_CODE, 8 * " ")
+    f"      probe: {_PROBE}\n"
+    f"      echo_prefix: {_ECHO}\n"
+    "      echo_shape: description\n"
 )
 
 

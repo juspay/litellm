@@ -3,7 +3,7 @@ import inspect
 import json
 import sys
 from datetime import datetime
-from typing import Any, Dict, Final, Optional
+from typing import Any, Dict, Final, Literal, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 from litellm.proxy.mcp_server import operations as mcp_operations
@@ -3295,9 +3295,9 @@ class TestCallToolRestAPI:
         assert not any("relaying upstream" in m for m in info_messages)
 
     @pytest.mark.parametrize("raise_site", ["pre_call_hook", "execute_mcp_tool"])
-    @pytest.mark.parametrize("custom_code", [False, True])
+    @pytest.mark.parametrize("modify_response", [False, True])
     async def test_guardrail_block_runs_failure_logging_before_http_translation(
-        self, monkeypatch, raise_site, custom_code
+        self, monkeypatch, raise_site, modify_response
     ):
         """A pre_mcp_call guardrail block, whether raised by the pre-call hook or from inside
         execute_mcp_tool, must reach proxy_logging_obj.post_call_failure_hook (the only path that
@@ -3330,7 +3330,7 @@ class TestCallToolRestAPI:
             detail={"error": "Content blocked: keyword 'confidential' detected", "keyword": "confidential"},
         )
 
-        if custom_code:
+        if modify_response:
             guardrail_error = rest_endpoints.ModifyResponseException(
                 message="Content blocked", model="mcp-tool-call", request_data={}, guardrail_name="block-all"
             )
@@ -3390,7 +3390,7 @@ class TestCallToolRestAPI:
             await rest_endpoints.call_tool_rest_api(request, user_api_key_dict=user_api_key_dict)
 
         assert exc_info.value.status_code == 400
-        if custom_code:
+        if modify_response:
             assert exc_info.value.detail == {
                 "error": "guardrail_violation",
                 "message": "Content blocked",
@@ -3592,20 +3592,32 @@ async def test_request_selected_tool_specific_guardrail_applies_to_virtual_execu
     from litellm.caching.caching import DualCache
     from litellm.proxy import proxy_server
     from litellm.proxy._types import LiteLLM_ObjectPermissionTable
-    from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import CustomCodeGuardrail
+    from litellm.integrations.custom_guardrail import CustomGuardrail
     from litellm.proxy.mcp_server import mcp_server_manager, server, tool_registry
+    from litellm.types.utils import GenericGuardrailAPIInputs
     from litellm.proxy.utils import ProxyLogging
 
-    guardrail: Final = CustomCodeGuardrail(
-        guardrail_name="block-resolved-tool",
-        event_hook="pre_mcp_call",
-        default_on=False,
-        custom_code="def apply_guardrail(inputs, request_data, input_type):\n"
-        '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-        '    if function.get("name") == "execute" and "confidential" in inputs.get("texts", []):\n'
-        '        texts = [text.replace("confidential", "redacted") for text in inputs.get("texts", [])]\n'
-        f'        return {{"action": "{action}", "reason": "resolved tool blocked", "texts": texts}}\n'
-        "    return allow()\n",
+    class ResolvedToolGuardrail(CustomGuardrail):
+        async def apply_guardrail(
+            self,
+            inputs: GenericGuardrailAPIInputs,
+            request_data: dict[str, object],
+            input_type: Literal["request", "response"],
+            logging_obj: object = None,
+        ) -> GenericGuardrailAPIInputs:
+            tools: Final = inputs.get("tools") or []
+            function: Final = tools[0].get("function", {}) if tools else {}
+            texts: Final = inputs.get("texts") or []
+            if function.get("name") != "execute" or "confidential" not in texts:
+                return inputs
+            if action == "block":
+                self.raise_passthrough_exception(
+                    violation_message="resolved tool blocked", request_data=request_data, detection_info={}
+                )
+            return {**inputs, "texts": [text.replace("confidential", "redacted") for text in texts]}
+
+    guardrail: Final = ResolvedToolGuardrail(
+        guardrail_name="block-resolved-tool", event_hook="pre_mcp_call", default_on=False
     )
     manager: Final = mcp_server_manager.MCPServerManager()
     managed_server: Final = MCPServer(

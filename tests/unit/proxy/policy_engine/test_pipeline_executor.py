@@ -24,9 +24,6 @@ from litellm.llms.anthropic.chat.guardrail_translation.handler import AnthropicM
 from litellm.llms.base_llm.guardrail_translation.utils import UnappliableRequestRewrite
 from litellm.llms.openai.responses.guardrail_translation.handler import OpenAIResponsesHandler
 from litellm.proxy._types import UserAPIKeyAuth
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import (
-    CustomCodeGuardrail,
-)
 from litellm.proxy.guardrails.guardrail_registry import InMemoryGuardrailHandler
 from litellm.proxy.policy_engine.pipeline_executor import (
     PipelineExecutor,
@@ -531,17 +528,26 @@ async def test_passthrough_guardrail_failure_can_pipeline_block(monkeypatch):
     assert result.error_message == "Content policy violation"
 
 
+class _PassthroughBlockingGuardrail(CustomGuardrail):
+    async def apply_guardrail(
+        self,
+        inputs: GenericGuardrailAPIInputs,
+        request_data: dict[str, object],
+        input_type: Literal["request", "response"],
+        logging_obj: LiteLLMLoggingObj | None = None,
+    ) -> GenericGuardrailAPIInputs:
+        self.raise_passthrough_exception(violation_message="SSN detected", request_data=request_data, detection_info={})
+        return inputs
+
+
 @pytest.mark.asyncio
-async def test_custom_code_guardrail_failure_can_pipeline_block(monkeypatch):
+async def test_a_passthrough_block_from_a_guardrail_can_pipeline_block(monkeypatch):
     """
-    Pipeline: custom code guardrail (on_fail: block)
-    Expected: custom code keeps its standalone passthrough block behavior, and
+    Pipeline: guardrail that raises a passthrough block (on_fail: block)
+    Expected: the guardrail keeps its standalone passthrough block behavior, and
     the pipeline converts that guardrail intervention into a block action.
     """
-    custom_guard = CustomCodeGuardrail(
-        guardrail_name="custom-code-filter",
-        custom_code=('def apply_guardrail(inputs, request_data, input_type):\n    return block("SSN detected")\n'),
-    )
+    custom_guard = _PassthroughBlockingGuardrail(guardrail_name="custom-code-filter")
 
     pipeline = GuardrailPipeline(
         mode="pre_call",

@@ -136,7 +136,6 @@ class SupportedGuardrailIntegrations(Enum):
     PROMPT_SECURITY = "prompt_security"
     GENERIC_GUARDRAIL_API = "generic_guardrail_api"
     QUALIFIRE = "qualifire"
-    CUSTOM_CODE = "custom_code"
     OVALIX = "ovalix"
     MICROSOFT_PURVIEW = "microsoft_purview"
     SEMANTIC_GUARD = "semantic_guard"
@@ -1291,12 +1290,6 @@ class BaseLitellmParams(ContentFilterConfigModel):  # works for new and patch up
             "Only these headers' values are sent; others may be omitted or sent as [present]. "
             "Used by generic_guardrail_api (similar to MCP extra_headers)."
         ),
-    )
-
-    # Custom code guardrail params
-    custom_code: str | None = Field(
-        default=None,
-        description="Python-like code containing the apply_guardrail function for custom guardrail logic",
     )
 
     num_retries: GuardrailNumRetries = None

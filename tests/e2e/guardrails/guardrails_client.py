@@ -98,22 +98,12 @@ class ToolPermissionParamsBody(GuardrailParamsBase):
     on_disallowed_action: Literal["block", "rewrite"] = "block"
 
 
-class CustomCodeParamsBody(GuardrailParamsBase):
-    """Custom-code guardrail params: `custom_code` is the sandboxed source the
-    proxy compiles, which must define `apply_guardrail(inputs, request_data,
-    input_type)` returning `allow()` or `block(reason)`."""
-
-    guardrail: Literal["custom_code"] = "custom_code"
-    custom_code: str
-
-
 GuardrailParamsBody = (
     ContentFilterParamsBody
     | BedrockGuardrailParamsBody
     | OpenAIModerationParamsBody
     | BlockCodeExecutionParamsBody
     | ToolPermissionParamsBody
-    | CustomCodeParamsBody
 )
 
 

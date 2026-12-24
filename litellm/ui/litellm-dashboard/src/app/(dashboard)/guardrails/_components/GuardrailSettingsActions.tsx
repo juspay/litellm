@@ -1,4 +1,4 @@
-import { Code, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,6 @@ interface GuardrailSettingsActionsProps {
   guardrail: DeletableGuardrail & { guardrail_definition_location?: string };
   isEditing: boolean;
   onEdit: () => void;
-  onEditCode: () => void;
   accessToken: string | null;
   onDeleted: () => void;
 }
@@ -17,7 +16,6 @@ export function GuardrailSettingsActions({
   guardrail,
   isEditing,
   onEdit,
-  onEditCode,
   accessToken,
   onDeleted,
 }: GuardrailSettingsActionsProps) {
@@ -28,16 +26,9 @@ export function GuardrailSettingsActions({
 
   return (
     <>
-      {guardrail.litellm_params?.guardrail === "custom_code" ? (
-        <Button variant="outline" onClick={onEditCode}>
-          <Code />
-          {t("guardrails.settingsActions.editCode")}
-        </Button>
-      ) : (
-        <Button variant="outline" onClick={onEdit}>
-          {t("guardrails.settingsActions.editSettings")}
-        </Button>
-      )}
+      <Button variant="outline" onClick={onEdit}>
+        {t("guardrails.settingsActions.editSettings")}
+      </Button>
       <Button variant="destructive" onClick={() => setIsModalOpen(true)}>
         <Trash2 />
         {t("guardrails.settingsActions.delete")}

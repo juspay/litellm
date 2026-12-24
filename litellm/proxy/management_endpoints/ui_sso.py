@@ -77,6 +77,7 @@ from litellm.litellm_core_utils.core_helpers import (
 )
 from litellm.litellm_core_utils.dot_notation_indexing import get_nested_value
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
+from litellm.litellm_core_utils.url_utils import assert_same_origin, async_validate_outbound_url
 from litellm.llms.custom_httpx.http_handler import (
     AsyncHTTPHandler,
     get_async_httpx_client,
@@ -1042,8 +1043,10 @@ def _id_token_verification_failure(message: str) -> ProxyException:
 _JSON_DOCUMENT: Final = TypeAdapter(object)
 
 
-async def _fetch_sso_json(url: str) -> object:
-    response: Final = await get_async_httpx_client(llm_provider=httpxSpecialProvider.SSO_HANDLER).get(url)
+async def _fetch_sso_json(url: str, *, follow_redirects: bool | None = None) -> object:
+    response: Final = await get_async_httpx_client(llm_provider=httpxSpecialProvider.SSO_HANDLER).get(
+        url, follow_redirects=follow_redirects
+    )
     if response.status_code != 200:
         raise _id_token_verification_failure(f"JWKS endpoint returned status {response.status_code}")
     try:
@@ -1062,7 +1065,23 @@ async def _fetch_sso_jwks(url: str) -> object:
     jwks_uri: Final = discovery.get("jwks_uri")
     if not isinstance(jwks_uri, str) or not jwks_uri:
         raise _id_token_verification_failure("Discovery document has no jwks_uri")
-    return await _fetch_sso_json(jwks_uri)
+    if not _is_same_origin(jwks_uri, url):
+        try:
+            await async_validate_outbound_url(jwks_uri)
+        except ValueError as error:
+            raise _id_token_verification_failure(
+                f"Discovery document advertised a jwks_uri that failed outbound URL validation: {error}. If this is "
+                "a legitimate internal IdP, add its host to `user_url_allowed_hosts` in general_settings."
+            ) from error
+    return await _fetch_sso_json(jwks_uri, follow_redirects=False)
+
+
+def _is_same_origin(candidate_url: str, expected_url: str) -> bool:
+    try:
+        assert_same_origin(candidate_url, expected_url)
+    except ValueError:
+        return False
+    return True
 
 
 async def _decode_sso_id_token_verified(

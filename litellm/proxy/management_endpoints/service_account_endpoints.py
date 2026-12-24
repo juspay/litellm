@@ -30,6 +30,7 @@ from fastapi import status as http_status
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from litellm._logging import verbose_proxy_logger
+from litellm.constants import LITELLM_PROXY_MASTER_KEY_ALIAS
 from litellm.integrations.SlackAlerting.slack_direct_message import SlackDirectMessenger, slack_bot_token
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
 from litellm.proxy._types import LitellmUserRoles, SpecialModelNames, UserAPIKeyAuth
@@ -200,7 +201,9 @@ def service_account_request(data: NewUserRequest, caller: UserAPIKeyAuth) -> Ser
             else data.requested_parallel_requests_limit
         ),
         public_key=validate_openpgp_public_key(data.public_key),
-        requester=data.requester or caller.user_id,
+        requester=(
+            data.requester if caller.user_role == LitellmUserRoles.PROXY_ADMIN and data.requester else caller.user_id
+        ),
     )
 
 
@@ -413,6 +416,9 @@ async def _list_item(prisma_client: "PrismaClient", account: ServiceAccount) -> 
     )
 
 
+_SERVICE_ACCOUNT_READERS: Final = frozenset((LitellmUserRoles.PROXY_ADMIN, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY))
+
+
 @router.get(
     "/service-account/list",
     tags=["service account management"],
@@ -426,10 +432,20 @@ async def list_service_accounts(
     owner_user_id: str | None = None,
 ) -> ServiceAccountListResponse:
     """Service accounts in one state: `my_keys` (active), `creation_requests` or `rotation_requests`.
-    `owner_user_id` keeps only accounts that user owns."""
+    `owner_user_id` keeps only accounts that user owns. Proxy admins and admin viewers read every state for any
+    owner; any other caller reads only the active accounts they own themselves, whatever `owner_user_id` says."""
     try:
+        can_read_all: Final = user_api_key_dict.user_role in _SERVICE_ACCOUNT_READERS
+        if status != ServiceAccountState.my_keys and not can_read_all:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only proxy admins can list service account request queues",
+            )
+        owner: Final = owner_user_id if can_read_all else user_api_key_dict.user_id
+        if owner is None and not can_read_all:
+            return ServiceAccountListResponse(service_accounts=())
         prisma_client: Final = _database()
-        accounts: Final = await ServiceAccountRepository(prisma_client).list_in_state(status, owner_user_id)
+        accounts: Final = await ServiceAccountRepository(prisma_client).list_in_state(status, owner)
         return ServiceAccountListResponse(
             service_accounts=tuple([await _list_item(prisma_client, account) for account in accounts])
         )
@@ -478,7 +494,9 @@ async def request_service_account_rotation(
                     else "Service account is not active; request a creation instead"
                 ),
             )
-        await ServiceAccountRepository(prisma_client).move_to(data.user_id, ServiceAccountState.rotation_requests)
+        await ServiceAccountRepository(prisma_client).move_to(
+            data.user_id, ServiceAccountState.rotation_requests, requester=requester_id
+        )
         background_tasks.add_task(
             notify_service_account_event,
             prisma_client,
@@ -649,6 +667,22 @@ async def _approve_creation(
     return ApproveServiceAccountResponse(user_id=account.user_id, key=encrypted_key, key_id=token, expires=expires)
 
 
+def _refuse_self_approval(account: ServiceAccount, approver: UserAPIKeyAuth) -> None:
+    if account.requester is None and approver.api_key != LITELLM_PROXY_MASTER_KEY_ALIAS:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Separation of duties: this request has no recorded requester, so only the master key can approve "
+                "it. Otherwise reject it and have the requester re-file."
+            ),
+        )
+    if account.requester is not None and account.requester == approver.user_id:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="Separation of duties: the requester of a service account request cannot approve it",
+        )
+
+
 @router.post(
     "/service-account/approve",
     tags=["service account management"],
@@ -674,6 +708,7 @@ async def approve_service_account(
             )
         prisma_client: Final = _database()
         account: Final = await _account_or_404(prisma_client, data.user_id)
+        _refuse_self_approval(account, user_api_key_dict)
         if _pending_state(account) is ServiceAccountState.rotation_requests:
             return await _approve_rotation(prisma_client, account, data, background_tasks)
         return await _approve_creation(prisma_client, account, data, user_api_key_dict, background_tasks)

@@ -11327,3 +11327,90 @@ async def test_sso_sign_in_with_custom_values_missing_user_id_finds_the_existing
     )
 
     assert getattr(user, "user_id", None) == "idp-new"
+
+
+class TestSsoDiscoveryJwksUriFetch:
+    _RESOLVED_IPS = {
+        "accounts.example.com": "142.250.1.84",
+        "keys.example.com": "142.250.1.95",
+        "keycloak.corp.internal": "10.20.30.40",
+    }
+
+    @classmethod
+    def _fake_getaddrinfo(cls, host, port, *args, **kwargs):
+        import socket
+
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (cls._RESOLVED_IPS[host], port))]
+
+    @staticmethod
+    def _response(status_code: int, payload: dict) -> MagicMock:
+        response = MagicMock()
+        response.status_code = status_code
+        response.json = MagicMock(return_value=payload)
+        return response
+
+    async def _fetch(self, monkeypatch, discovery_url: str, jwks_uri: str, inner: MagicMock) -> tuple[object, MagicMock]:
+        from litellm.proxy.management_endpoints.ui_sso import _fetch_sso_jwks
+
+        client = MagicMock()
+        client.get = AsyncMock(side_effect=[self._response(200, {"jwks_uri": jwks_uri}), inner])
+        monkeypatch.setattr("litellm.litellm_core_utils.url_utils.socket.getaddrinfo", self._fake_getaddrinfo)
+        monkeypatch.setattr(litellm, "user_url_validation", True)
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+        with patch("litellm.proxy.management_endpoints.ui_sso.get_async_httpx_client", return_value=client):
+            return await _fetch_sso_jwks(discovery_url), client
+
+    @pytest.mark.asyncio
+    async def test_a_public_jwks_uri_on_another_origin_is_fetched_without_following_redirects(self, monkeypatch):
+        jwks = {"keys": [{"kid": "k1"}]}
+
+        result, client = await self._fetch(
+            monkeypatch,
+            "https://accounts.example.com/.well-known/openid-configuration",
+            "https://keys.example.com/certs",
+            self._response(200, jwks),
+        )
+
+        assert result == jwks
+        assert client.get.await_args_list[1].args == ("https://keys.example.com/certs",)
+        assert client.get.await_args_list[1].kwargs == {"follow_redirects": False}
+
+    @pytest.mark.asyncio
+    async def test_a_private_jwks_uri_on_another_origin_is_refused(self, monkeypatch):
+        from litellm.proxy._types import ProxyException
+
+        with pytest.raises(ProxyException) as refused:
+            await self._fetch(
+                monkeypatch,
+                "https://accounts.example.com/.well-known/openid-configuration",
+                "https://keycloak.corp.internal/certs",
+                self._response(200, {"keys": []}),
+            )
+
+        assert refused.value.code == "401"
+        assert "user_url_allowed_hosts" in refused.value.message
+
+    @pytest.mark.asyncio
+    async def test_a_private_jwks_uri_on_the_configured_discovery_origin_is_allowed(self, monkeypatch):
+        jwks = {"keys": [{"kid": "k1"}]}
+
+        result, _ = await self._fetch(
+            monkeypatch,
+            "https://keycloak.corp.internal/realms/x/.well-known/openid-configuration",
+            "https://keycloak.corp.internal/realms/x/protocol/openid-connect/certs",
+            self._response(200, jwks),
+        )
+
+        assert result == jwks
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_from_the_jwks_uri_is_not_followed(self, monkeypatch):
+        from litellm.proxy._types import ProxyException
+
+        with pytest.raises(ProxyException, match="returned status 302"):
+            await self._fetch(
+                monkeypatch,
+                "https://accounts.example.com/.well-known/openid-configuration",
+                "https://keys.example.com/certs",
+                self._response(302, {}),
+            )

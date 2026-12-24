@@ -132,9 +132,7 @@ def parses_request_body_like_route() -> bool:
 
 def _is_unparsed_form_label(content_type: str) -> bool:
     return (
-        _is_form_content_type(content_type)
-        and parse_options_header(content_type)[0] not in _STARLETTE_FORM_MEDIA_TYPES
-        and parses_request_body_like_route()
+        _is_form_content_type(content_type) and parse_options_header(content_type)[0] not in _STARLETTE_FORM_MEDIA_TYPES
     )
 
 

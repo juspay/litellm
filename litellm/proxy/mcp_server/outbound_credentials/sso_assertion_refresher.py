@@ -240,7 +240,7 @@ async def post_form(url: str, form: Mapping[str, str], headers: Mapping[str, str
     # litellm's httpx handler is only partially typed; nothing but the response object crosses back,
     # and the transport below validates its body, so the untyped boundary is contained here.
     client: Final = get_async_httpx_client(llm_provider=httpxSpecialProvider.MCP)  # pyright: ignore[reportUnknownVariableType]  # litellm http handler is untyped
-    return await client.post(url, data=form, headers=headers)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType,reportReturnType,reportArgumentType]  # litellm http handler is untyped and its stub narrows data=/headers= to dict, which httpx itself does not require
+    return await client.post(url, data=form, headers=headers, follow_redirects=False)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType,reportReturnType,reportArgumentType]  # litellm http handler is untyped and its stub narrows data=/headers= to dict, which httpx itself does not require
 
 
 class HttpxTokenEndpointTransport:

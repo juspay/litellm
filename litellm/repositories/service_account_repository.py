@@ -92,8 +92,9 @@ class ServiceAccountRepository(PrismaTableRepository[object]):
         rows: Final = await self.table.find_many(where={"owner_ids": {"has": owner_id}})
         return tuple(ServiceAccount.model_validate(row) for row in rows)
 
-    async def move_to(self, user_id: str, state: ServiceAccountState) -> None:
-        await self.table.update(where={"user_id": user_id}, data=_STATE_FLAGS[state])
+    async def move_to(self, user_id: str, state: ServiceAccountState, requester: str | None = None) -> None:
+        recorded_requester: Final = {} if requester is None else {"requester": requester}
+        await self.table.update(where={"user_id": user_id}, data={**_STATE_FLAGS[state], **recorded_requester})
 
     async def update_request(self, user_id: str, fields: Mapping[str, object]) -> None:
         await self.table.update(where={"user_id": user_id}, data=fields)

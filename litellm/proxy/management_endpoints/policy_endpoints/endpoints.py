@@ -39,11 +39,8 @@ from litellm.proxy.common_utils.sse_keepalive import (
     SSE_COMMENT_PING,
     wrap_sse_stream_with_keepalive_pings,
 )
-from litellm.proxy.guardrails.guardrail_hooks.custom_code import (
-    RESPONSE_REJECTION_GUARDRAIL_CODE,
-    CustomCodeGuardrail,
-)
 from litellm.proxy.guardrails.guardrail_registry import GuardrailRegistry
+from litellm.proxy.management_endpoints.policy_endpoints.response_rejection import build_response_rejection_guardrail
 from litellm.proxy.management_helpers.utils import management_endpoint_wrapper
 from litellm.proxy.policy_engine.policy_registry import get_policy_registry
 from litellm.proxy.policy_engine.policy_resolver import PolicyResolver
@@ -352,10 +349,7 @@ async def test_policies_and_guardrails(
                     user_api_key_dict,
                 )
                 # run response through response_rejection_guardrail (reuses handler extraction + apply)
-                response_rejection_guardrail = CustomCodeGuardrail(
-                    custom_code=RESPONSE_REJECTION_GUARDRAIL_CODE,
-                    guardrail_name="response_rejection",
-                )
+                response_rejection_guardrail = build_response_rejection_guardrail()
                 try:
                     model_response = ModelResponse.model_validate(item["agent_response"])
                     handler = OpenAIChatCompletionsHandler()

@@ -11967,8 +11967,7 @@
       },
       "addMenu": {
         "trigger": "添加护栏",
-        "provider": "添加提供商护栏",
-        "customCode": "创建自定义代码护栏"
+        "provider": "添加提供商护栏"
       }
     },
     "table": {
@@ -12018,7 +12017,6 @@
       }
     },
     "settingsActions": {
-      "editCode": "编辑代码",
       "editSettings": "编辑设置",
       "delete": "删除"
     },
@@ -12202,141 +12200,6 @@
         "approveFailed": "批准护栏失败",
         "rejected": "护栏已拒绝",
         "rejectFailed": "拒绝护栏失败"
-      }
-    },
-    "customCode": {
-      "title": {
-        "create": "创建自定义护栏",
-        "edit": "编辑自定义护栏"
-      },
-      "description": "使用类似 Python 的语法定义自定义逻辑",
-      "nameLabel": "护栏名称",
-      "namePlaceholder": "例如 block-pii-custom",
-      "modeLabel": {
-        "tagScoped": "模式（按标签限定，只读）",
-        "multiple": "模式（可多选）"
-      },
-      "tagScopedModeAriaLabel": "模式（按标签限定范围）",
-      "modePlaceholder": "选择模式",
-      "noMatchingModes": "没有匹配的模式",
-      "continueObserving": "请求被标记后继续观察响应",
-      "templateLabel": "模板",
-      "standardTemplates": "标准",
-      "browseCommunity": "浏览社区模板",
-      "defaultOn": "默认启用",
-      "pythonLogic": "Python 逻辑",
-      "restrictedEnvironment": "受限环境（禁止导入模块）",
-      "loggingOnlyScope": {
-        "label": "仅记录日志的范围"
-      },
-      "test": {
-        "title": "测试护栏",
-        "inputLabel": "测试输入（JSON）",
-        "loadExample": "加载示例：",
-        "examples": {
-          "preCall": "调用前",
-          "preMcp": "MCP 调用前",
-          "postCall": "调用后"
-        },
-        "fields": {
-          "texts": "<field/>：消息内容（始终提供）",
-          "images": "<field/>：Base64 图像（视觉）",
-          "tools": "<field/>：工具定义 <preCall/>，MCP 以 OpenAI 工具形式提供 <preMcpCall/>",
-          "toolCalls": "<field/>：LLM 工具调用 <postCall/>",
-          "structuredMessages": "<field/>：完整消息",
-          "model": "<field/>：模型名称（始终提供）"
-        },
-        "run": "运行测试",
-        "running": "运行中…",
-        "result": {
-          "allowed": "已允许",
-          "blocked": "已拦截：",
-          "modified": "已修改",
-          "unknownAction": "未知"
-        },
-        "errors": {
-          "noAccessToken": "没有可用的访问令牌，请重新登录。",
-          "invalidInput": "测试输入 JSON 无效",
-          "unknown": "发生未知错误",
-          "failed": "测试自定义代码失败"
-        }
-      },
-      "contribute": {
-        "title": "创建了实用的护栏？",
-        "description": "与社区分享，帮助他人更快构建",
-        "button": "贡献模板"
-      },
-      "primitives": {
-        "title": "可用基础组件",
-        "hint": "点击复制函数到剪贴板",
-        "copied": "已复制！",
-        "categories": {
-          "returnValues": "返回值",
-          "httpRequests": "HTTP 请求（异步）",
-          "regex": "正则函数",
-          "json": "JSON 函数",
-          "url": "URL 函数",
-          "codeDetection": "代码检测",
-          "textUtilities": "文本工具"
-        },
-        "descriptions": {
-          "allow": "放行请求/响应",
-          "block": "拒绝并返回消息",
-          "flag": "放行，并记录一条不拦截的违规",
-          "modify": "转换内容",
-          "httpRequest": "发起异步 HTTP 请求",
-          "httpGet": "异步 GET 请求",
-          "httpPost": "异步 POST 请求",
-          "regexMatch": "找到匹配模式时返回 True",
-          "regexReplace": "替换所有匹配项",
-          "regexFindAll": "返回所有匹配项的列表",
-          "jsonParse": "解析 JSON 字符串，出错时返回 None",
-          "jsonStringify": "转换为 JSON 字符串",
-          "jsonSchemaValid": "按 JSON Schema 进行校验",
-          "extractUrls": "提取文本中的所有 URL",
-          "isValidUrl": "检查 URL 是否有效",
-          "allUrlsValid": "检查文本中的所有 URL 是否有效",
-          "detectCode": "检测到代码时返回 True",
-          "detectCodeLanguages": "返回检测到的语言列表",
-          "containsCodeLanguage": "检查是否包含特定语言",
-          "contains": "检查是否包含子字符串",
-          "containsAny": "检查是否包含任一子字符串",
-          "wordCount": "统计词数",
-          "charCount": "统计字符数",
-          "stringTransforms": "字符串转换"
-        }
-      },
-      "templates": {
-        "empty": "空模板",
-        "blockSsn": "拦截 SSN",
-        "redactEmail": "脱敏电子邮件地址",
-        "blockSql": "拦截 SQL 注入",
-        "validateJson": "校验 JSON",
-        "externalApi": "外部 API 检查（异步）"
-      },
-      "modes": {
-        "preCall": "pre_call（请求）",
-        "postCall": "post_call（响应）",
-        "duringCall": "during_call（并行）",
-        "loggingOnly": "logging_only",
-        "preMcpCall": "pre_mcp_call（MCP 工具调用前）",
-        "postMcpCall": "post_mcp_call（MCP 工具调用后）",
-        "duringMcpCall": "during_mcp_call（MCP 工具调用中）"
-      },
-      "footer": {
-        "autosaveNote": "更改会自动保存为本地草稿",
-        "cancel": "取消",
-        "save": "保存护栏",
-        "update": "更新护栏"
-      },
-      "toast": {
-        "nameRequired": "请输入护栏名称",
-        "codeRequired": "请输入自定义代码",
-        "noAccessToken": "没有可用的访问令牌，请重新登录。",
-        "updated": "自定义代码护栏已更新",
-        "created": "自定义代码护栏已创建",
-        "createFailed": "创建护栏失败：{{error}}",
-        "updateFailed": "更新护栏失败：{{error}}"
       }
     },
     "addForm": {
@@ -12695,9 +12558,7 @@
         "piiEntitiesConfigured_other": "已配置的 PII 实体",
         "piiEntityConfiguration": "PII 实体配置",
         "entityType": "实体类型",
-        "configuration": "配置",
-        "customCode": "自定义代码",
-        "editCode": "编辑代码"
+        "configuration": "配置"
       },
       "settings": {
         "heading": "护栏设置",

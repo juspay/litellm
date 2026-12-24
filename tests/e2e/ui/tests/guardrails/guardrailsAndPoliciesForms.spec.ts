@@ -139,53 +139,6 @@ test.describe("Guardrails and policies forms", () => {
     expect(patchBody.guardrail_name).toBe(renamedName);
   });
 
-  test("custom code guardrail creates and updates from guardrail info", async ({ page }) => {
-    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-    const initialName = `e2e-g14-code-${suffix}`;
-    const renamedName = `${initialName}-edited`;
-    createdGuardrailNames.push(initialName, renamedName);
-
-    await page.goto(`${rootPath()}/ui/guardrails`, { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "Add New Guardrail" }).click();
-    await page.getByRole("menuitem", { name: "Create Custom Code Guardrail" }).click();
-
-    const codeDialog = page.locator('[role="dialog"]').first();
-    await expect(codeDialog).toBeVisible({ timeout: 10_000 });
-    await expect(codeDialog.getByRole("button", { name: "Save Guardrail" })).toBeDisabled();
-
-    await codeDialog.getByPlaceholder("e.g., block-pii-custom").fill(initialName);
-    const createPromise = page.waitForResponse(
-      (res) => res.request().method() === "POST" && new URL(res.url()).pathname.endsWith("/guardrails"),
-    );
-    await codeDialog.getByRole("button", { name: "Save Guardrail" }).click();
-    const createRes = await createPromise;
-    expect(createRes.ok(), `POST /guardrails custom_code (${createRes.status()})`).toBe(true);
-    expect(createRes.request().postDataJSON().guardrail.litellm_params.guardrail).toBe("custom_code");
-    await expect(codeDialog).toBeHidden({ timeout: 10_000 });
-
-    const infoSettled = Promise.all([
-      page.waitForResponse((res) => res.url().includes("/guardrails/ui/provider_specific_params")),
-      page.waitForResponse((res) => res.url().includes("/guardrails/ui/add_guardrail_settings")),
-    ]);
-    await page.getByRole("row").filter({ hasText: initialName }).getByRole("button").first().click();
-    await expect(page.getByRole("button", { name: "Back to Guardrails" })).toBeVisible({ timeout: 10_000 });
-    await infoSettled;
-    await page.getByRole("button", { name: "Edit Code" }).click();
-    await expect(codeDialog).toBeVisible({ timeout: 10_000 });
-
-    const editCodeNameInput = codeDialog.getByPlaceholder("e.g., block-pii-custom");
-    await expect(editCodeNameInput).toHaveValue(initialName);
-    await editCodeNameInput.fill(renamedName);
-    const updatePromise = page.waitForResponse(
-      (res) => res.request().method() === "PATCH" && new URL(res.url()).pathname.includes("/guardrails/"),
-    );
-    await codeDialog.getByRole("button", { name: "Update Guardrail" }).click();
-    const updateRes = await updatePromise;
-    expect(updateRes.ok(), `PATCH /guardrails/{id} custom_code (${updateRes.status()})`).toBe(true);
-    expect(updateRes.request().postDataJSON().guardrail_name).toBe(renamedName);
-    await expect(codeDialog).toBeHidden({ timeout: 10_000 });
-  });
-
   test("policy pipeline validates empty name and saves pipeline payload", async ({ page }) => {
     const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     const guardrailName = `e2e-g14-pol-gr-${suffix}`;

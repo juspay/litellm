@@ -92,7 +92,7 @@ describe("GuardrailViewer", () => {
     const data = makeGuardrailInformation({
       guardrail_name: "cc-flag",
       guardrail_status: "guardrail_flagged",
-      guardrail_provider: "custom_code",
+      guardrail_provider: "litellm_content_filter",
     });
     renderWithProviders(<GuardrailViewer data={data} />);
 

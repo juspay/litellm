@@ -18,7 +18,7 @@ from litellm import Router
 from litellm._logging import verbose_proxy_logger
 from litellm._uuid import uuid
 from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH, GUARDRAIL_ROTATION_ATTEMPTS
-from litellm.integrations.custom_guardrail import CustomGuardrail
+from litellm.integrations.custom_guardrail import CustomGuardrail, GuardrailSetupError
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.core_helpers import as_str_mapping, keyword_arguments, subscript
 from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
@@ -99,6 +99,23 @@ def _constructor_note(cls: type) -> str:
             "super().__init__, or the proxy will skip the guardrail."
         )
     return ""
+
+
+UNSUPPORTED_CUSTOM_CODE_GUARDRAIL: Final = "custom_code"
+CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE: Final = (
+    "custom_code guardrails are not supported in this build: executing user-supplied code was removed"
+)
+
+
+def submitted_guardrail_type(litellm_params: object) -> object:
+    params: Final = as_str_mapping(
+        litellm_params.model_dump() if isinstance(litellm_params, BaseModel) else litellm_params
+    )
+    return None if params is None else params.get("guardrail")
+
+
+def is_custom_code_guardrail(guardrail: Guardrail) -> bool:
+    return submitted_guardrail_type(guardrail.get("litellm_params")) == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL
 
 
 def _guardrail_path_error(
@@ -941,6 +958,8 @@ class InMemoryGuardrailHandler:
 
         if guardrail_type is None:
             raise ValueError("guardrail_type is required")
+        if guardrail_type == UNSUPPORTED_CUSTOM_CODE_GUARDRAIL:
+            raise GuardrailSetupError(CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE)
 
         created_callbacks: Final = self._create_callbacks(
             guardrail=guardrail,
@@ -1378,6 +1397,14 @@ class InMemoryGuardrailHandler:
         guardrail_id: Final = guardrail.get("guardrail_id")
         if not guardrail_id:
             verbose_proxy_logger.error("Cannot sync guardrail without guardrail_id")
+            return None
+        if is_custom_code_guardrail(guardrail):
+            verbose_proxy_logger.error(
+                "Skipping guardrail %s (ID: %s): %s",
+                guardrail.get("guardrail_name", "Unknown"),
+                guardrail_id,
+                CUSTOM_CODE_GUARDRAIL_UNSUPPORTED_MESSAGE,
+            )
             return None
 
         synced: Final = self._with_loaded_values_where_undecryptable(guardrail_id, guardrail)

@@ -7,6 +7,7 @@ from typing import Final
 import httpx
 import yaml
 from integration._support.client import Gateway, string_value
+from integration._support.fixture_guardrails import HookInputEchoGuardrail, guardrail_path
 from integration._support.process import owned_proxy
 from integration._support.wire import Reply, Request, wire_server
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
@@ -228,86 +229,42 @@ def test_apply_guardrail_forwards_messages_to_the_guardrail(gateway: Gateway) ->
         assert bodies[1]["messages"] == [{"role": "user", "content": text}], bodies[1]
 
 
-def test_apply_guardrail_forwards_metadata_to_custom_code(
-    gateway: Gateway,
-    tmp_path: Path,
-) -> None:
-    def record(request: Request) -> Reply:
-        assert request.target == "/metadata"
-        return Reply(body=b'{"received":true}')
-
-    with wire_server(record) as recorder:
-        config: Final = _JSON_OBJECT.validate_python(
-            yaml.safe_load(Path("tests/integration/proxy_config.yaml").read_text())
-        )
-        settings: Final = _JSON_OBJECT.validate_python(config["litellm_settings"])
-        config_path: Final = tmp_path / "apply-guardrail-owned-proxy.yaml"
-        config_path.write_text(
-            yaml.safe_dump(
-                {
-                    **config,
-                    "litellm_settings": {**settings, "user_url_allowed_hosts": ["127.0.0.1"]},
-                }
-            )
-        )
-        custom_code: Final = f"""
-async def apply_guardrail(inputs, request_data, input_type):
-    await http_post(
-        "{recorder.url}/metadata",
-        body={{
-            "texts": inputs.get("texts", []),
-            "metadata": request_data.get("metadata", {{}}),
-            "input_type": input_type,
-        }},
+def test_apply_guardrail_forwards_metadata_to_the_guardrail(gateway: Gateway, tmp_path: Path) -> None:
+    name: Final = f"metadata-apply-{uuid.uuid4().hex}"
+    config: Final = _JSON_OBJECT.validate_python(
+        yaml.safe_load(Path("tests/integration/proxy_config.yaml").read_text())
     )
-    return allow()
-"""
-        with owned_proxy(gateway, tmp_path, {}, config=config_path) as candidate:
-            with candidate.scenario() as scenario:
-                name: Final = _create_guardrail(
-                    candidate,
-                    scenario.cleanups,
-                    f"metadata-apply-{uuid.uuid4().hex}",
-                    {
-                        "guardrail": "custom_code",
-                        "mode": "pre_call",
-                        "default_on": False,
-                        "custom_code": custom_code,
-                    },
-                )
-                with_metadata: Final = candidate.request(
-                    "POST",
-                    "/guardrails/apply_guardrail",
+    config_path: Final = tmp_path / "apply-guardrail-owned-proxy.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                **config,
+                "guardrails": [
                     {
                         "guardrail_name": name,
-                        "text": _METADATA_TEXT,
-                        "metadata": {"forbidden_topics": ["tax"]},
-                    },
-                )
-                assert with_metadata.status_code == 200, with_metadata.text
-                assert _ApplyResponse.model_validate_json(with_metadata.content).model_dump() == {
-                    "response_text": _METADATA_TEXT
-                }, with_metadata.text
-                without_metadata: Final = candidate.request(
-                    "POST",
-                    "/guardrails/apply_guardrail",
-                    {"guardrail_name": name, "text": _METADATA_TEXT},
-                )
-                assert without_metadata.status_code == 200, without_metadata.text
-                assert _ApplyResponse.model_validate_json(without_metadata.content).model_dump() == {
-                    "response_text": _METADATA_TEXT
-                }, without_metadata.text
-
-        requests: Final = recorder.drain()
-        assert [(request.method, request.target) for request in requests] == [
-            ("POST", "/metadata"),
-            ("POST", "/metadata"),
-        ]
-        assert tuple(_JSON_OBJECT.validate_json(request.body) for request in requests) == (
-            {
-                "texts": [_METADATA_TEXT],
-                "metadata": {"forbidden_topics": ["tax"]},
-                "input_type": "request",
-            },
-            {"texts": [_METADATA_TEXT], "metadata": {}, "input_type": "request"},
+                        "litellm_params": {
+                            "guardrail": guardrail_path(HookInputEchoGuardrail),
+                            "mode": "pre_call",
+                            "default_on": False,
+                        },
+                    }
+                ],
+            }
         )
+    )
+    with owned_proxy(gateway, tmp_path, {}, config=config_path) as candidate:
+        responses: Final = tuple(
+            candidate.request(
+                "POST", "/guardrails/apply_guardrail", {"guardrail_name": name, "text": _METADATA_TEXT, **extra}
+            )
+            for extra in ({"metadata": {"forbidden_topics": ["tax"]}}, {})
+        )
+
+    assert [response.status_code for response in responses] == [200, 200], [response.text for response in responses]
+    assert tuple(
+        _JSON_OBJECT.validate_json(_ApplyResponse.model_validate_json(response.content).response_text)
+        for response in responses
+    ) == (
+        {"texts": [_METADATA_TEXT], "metadata": {"forbidden_topics": ["tax"]}, "input_type": "request"},
+        {"texts": [_METADATA_TEXT], "metadata": {}, "input_type": "request"},
+    )

@@ -8,8 +8,6 @@ export const codeSamples = {
     testPanelParamsJson: '{"forbidden_topics": ["tax", "finance"]}',
     teamGuardrailParamsJson: '{"forward_api_key": true, "headers": {"X-Custom": "value"}}',
     teamGuardrailInfoJson: '{"description": "Detects PII in requests"}',
-    customCodeHook: "(pre_call)",
-    customCodeInputJson: '{"texts": ["test message"], ...}',
     gardenIdPrefix: "litellm/",
     toolParamPath: "messages[0].content",
     toolParamPattern: "^email@.*$",

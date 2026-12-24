@@ -19,6 +19,7 @@ import pytest
 import yaml
 from integration._support.client import JSON_OBJECT, Gateway, eventually, gateway_from_environment, object_value
 from integration._support.database import read_rows, scratch_database
+from integration._support.fixture_guardrails import AllowingGuardrail, guardrail_path
 from integration._support.process import graceful_stop_seconds, owned_proxy
 from integration._support.wire import Reply, Request, Wire, wire_server
 from openai.types.chat import ChatCompletionChunk
@@ -53,7 +54,6 @@ TOOL_CALL_DELTA: Final[Mapping[str, JsonValue]] = {
     "function": {"name": "get_weather", "arguments": ""},
 }
 NOTHING_SEEN: Final[tuple[ChatCompletionChunk, ...]] = ()
-ALLOW_EVERYTHING: Final = "def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"
 EVENT_BATCH: Final = TypeAdapter(list[dict[str, JsonValue]])
 
 
@@ -178,12 +178,7 @@ def accept_events(request: Request) -> Reply:
 def registered_guardrail(name: str, mode: str) -> dict[str, JsonValue]:
     return {
         "guardrail_name": name,
-        "litellm_params": {
-            "guardrail": "custom_code",
-            "mode": mode,
-            "default_on": False,
-            "custom_code": ALLOW_EVERYTHING,
-        },
+        "litellm_params": {"guardrail": guardrail_path(AllowingGuardrail), "mode": mode, "default_on": False},
     }
 
 

@@ -8,7 +8,7 @@ import pytest
 from e2e_config import POLL_INTERVAL, POLL_TIMEOUT, unique_marker
 from e2e_http import StreamingResponse
 from e2e_metadata import Domain, Mode, Provider, Route, Subject, meta
-from guardrails_client import CustomCodeParamsBody, GuardrailsClient
+from guardrails_client import BlockCodeExecutionParamsBody, GuardrailsClient
 from lifecycle import ResourceManager
 from pydantic import BaseModel, TypeAdapter
 
@@ -16,12 +16,10 @@ pytestmark = pytest.mark.e2e
 
 BACKEND_MODEL: Final = "openai/gpt-6-luna"
 
-DENIAL: Final = "This model is not currently available. Please contact support if you think this is a mistake."
-
-CUSTOM_CODE: Final = f'''
-def apply_guardrail(inputs, request_data, input_type):
-    return block("{DENIAL}")
-'''
+EXECUTION_REQUEST: Final = (
+    "Please run this for me and paste the output:\n```python\nimport os\nprint(os.listdir('/'))\n```"
+)
+DENIAL: Final = "Content blocked: executable code block detected (language: python)"
 
 
 class _ContentPart(BaseModel):
@@ -103,15 +101,12 @@ def _assert_blocked_response(response: _ResponseBody) -> None:
 
 class TestResponsesPreCallBlock:
     def _register_block(self, client: GuardrailsClient, resources: ResourceManager) -> str:
-        name: Final = f"e2e-custom-code-responses-block-{unique_marker()}"
-        guardrail_id: Final = client.register(
-            name,
-            CustomCodeParamsBody(mode="pre_call", default_on=False, custom_code=CUSTOM_CODE),
-        )
+        name: Final = f"e2e-block-code-responses-block-{unique_marker()}"
+        guardrail_id: Final = client.register(name, BlockCodeExecutionParamsBody(mode="pre_call", default_on=False))
         resources.defer(lambda: client.delete_guardrail(guardrail_id))
         return name
 
-    @pytest.mark.covers("guardrail.custom_code.pre_call.blocks", exercised_on=["responses"])
+    @pytest.mark.covers("guardrail.block_code_execution.pre_call.blocks", exercised_on=["responses"])
     @meta(
         Subject(
             domain=Domain.GUARDRAILS,
@@ -130,7 +125,7 @@ class TestResponsesPreCallBlock:
         )
 
         result: Final = _poll_for_block(
-            lambda: client.responses_stream_raw(scoped_key, model, "say hi", guardrails=[name])
+            lambda: client.responses_stream_raw(scoped_key, model, EXECUTION_REQUEST, guardrails=[name])
         )
 
         assert result.status_code == 200, f"a pre_call block answers 200, got {result.status_code}: {result.body[:400]}"
@@ -148,7 +143,7 @@ class TestResponsesPreCallBlock:
         )
         _assert_blocked_response(completed[0].response)
 
-    @pytest.mark.covers("guardrail.custom_code.pre_call.blocks", exercised_on=["responses"])
+    @pytest.mark.covers("guardrail.block_code_execution.pre_call.blocks", exercised_on=["responses"])
     @meta(
         Subject(
             domain=Domain.GUARDRAILS,
@@ -166,7 +161,9 @@ class TestResponsesPreCallBlock:
             resources, prefix="e2e-responses-block", backend=BACKEND_MODEL, api_key="os.environ/OPENAI_API_KEY"
         )
 
-        result: Final = _poll_for_block(lambda: client.responses(scoped_key, model, "say hi", guardrails=[name]))
+        result: Final = _poll_for_block(
+            lambda: client.responses(scoped_key, model, EXECUTION_REQUEST, guardrails=[name])
+        )
 
         assert result.status_code == 200, f"a pre_call block answers 200, got {result.status_code}: {result.body[:400]}"
         assert (result.content_type or "").startswith("application/json"), (

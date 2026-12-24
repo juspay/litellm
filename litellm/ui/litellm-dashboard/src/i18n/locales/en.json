@@ -11967,8 +11967,7 @@
       },
       "addMenu": {
         "trigger": "Add New Guardrail",
-        "provider": "Add Provider Guardrail",
-        "customCode": "Create Custom Code Guardrail"
+        "provider": "Add Provider Guardrail"
       }
     },
     "table": {
@@ -12018,7 +12017,6 @@
       }
     },
     "settingsActions": {
-      "editCode": "Edit Code",
       "editSettings": "Edit Settings",
       "delete": "Delete"
     },
@@ -12202,141 +12200,6 @@
         "approveFailed": "Failed to approve guardrail",
         "rejected": "Guardrail rejected",
         "rejectFailed": "Failed to reject guardrail"
-      }
-    },
-    "customCode": {
-      "title": {
-        "create": "Create Custom Guardrail",
-        "edit": "Edit Custom Guardrail"
-      },
-      "description": "Define custom logic using Python-like syntax",
-      "nameLabel": "Guardrail Name",
-      "namePlaceholder": "e.g., block-pii-custom",
-      "modeLabel": {
-        "tagScoped": "Mode (tag-scoped, read-only)",
-        "multiple": "Mode (can select multiple)"
-      },
-      "tagScopedModeAriaLabel": "Mode (tag-scoped)",
-      "modePlaceholder": "Select modes",
-      "noMatchingModes": "No matching modes",
-      "continueObserving": "Continue observing the response after a flagged request",
-      "templateLabel": "Template",
-      "standardTemplates": "STANDARD",
-      "browseCommunity": "Browse Community templates",
-      "defaultOn": "Default On",
-      "pythonLogic": "Python Logic",
-      "restrictedEnvironment": "Restricted environment (no imports)",
-      "loggingOnlyScope": {
-        "label": "Logging only scope"
-      },
-      "test": {
-        "title": "Test Your Guardrail",
-        "inputLabel": "Test Input (JSON)",
-        "loadExample": "Load example:",
-        "examples": {
-          "preCall": "Pre-call",
-          "preMcp": "Pre MCP",
-          "postCall": "Post-call"
-        },
-        "fields": {
-          "texts": "<field/>: Message content (always)",
-          "images": "<field/>: Base64 images (vision)",
-          "tools": "<field/>: Tool definitions <preCall/>, MCP as OpenAI tool <preMcpCall/>",
-          "toolCalls": "<field/>: LLM tool calls <postCall/>",
-          "structuredMessages": "<field/>: Full messages",
-          "model": "<field/>: Model name (always)"
-        },
-        "run": "Run Test",
-        "running": "Running...",
-        "result": {
-          "allowed": "Allowed",
-          "blocked": "Blocked:",
-          "modified": "Modified",
-          "unknownAction": "Unknown"
-        },
-        "errors": {
-          "noAccessToken": "No access token available",
-          "invalidInput": "Invalid test input JSON",
-          "unknown": "Unknown error occurred",
-          "failed": "Failed to test custom code"
-        }
-      },
-      "contribute": {
-        "title": "Built a useful guardrail?",
-        "description": "Share it with the community and help others build faster",
-        "button": "Contribute Template"
-      },
-      "primitives": {
-        "title": "Available Primitives",
-        "hint": "Click to copy functions to clipboard",
-        "copied": "Copied!",
-        "categories": {
-          "returnValues": "Return Values",
-          "httpRequests": "HTTP Requests (async)",
-          "regex": "Regex Functions",
-          "json": "JSON Functions",
-          "url": "URL Functions",
-          "codeDetection": "Code Detection",
-          "textUtilities": "Text Utilities"
-        },
-        "descriptions": {
-          "allow": "Let request/response through",
-          "block": "Reject with message",
-          "flag": "Let through, record a non-blocking violation",
-          "modify": "Transform content",
-          "httpRequest": "Make async HTTP request",
-          "httpGet": "Async GET request",
-          "httpPost": "Async POST request",
-          "regexMatch": "Returns True if pattern found",
-          "regexReplace": "Replace all matches",
-          "regexFindAll": "Return list of matches",
-          "jsonParse": "Parse JSON string, returns None on error",
-          "jsonStringify": "Convert to JSON string",
-          "jsonSchemaValid": "Validate against JSON schema",
-          "extractUrls": "Extract all URLs from text",
-          "isValidUrl": "Check if URL is valid",
-          "allUrlsValid": "Check all URLs in text are valid",
-          "detectCode": "Returns True if code detected",
-          "detectCodeLanguages": "Returns list of detected languages",
-          "containsCodeLanguage": "Check for specific languages",
-          "contains": "Check if substring exists",
-          "containsAny": "Check if any substring exists",
-          "wordCount": "Count words",
-          "charCount": "Count characters",
-          "stringTransforms": "String transforms"
-        }
-      },
-      "templates": {
-        "empty": "Empty Template",
-        "blockSsn": "Block SSN",
-        "redactEmail": "Redact Emails",
-        "blockSql": "Block SQL Injection",
-        "validateJson": "Validate JSON",
-        "externalApi": "External API Check (async)"
-      },
-      "modes": {
-        "preCall": "pre_call (Request)",
-        "postCall": "post_call (Response)",
-        "duringCall": "during_call (Parallel)",
-        "loggingOnly": "logging_only",
-        "preMcpCall": "pre_mcp_call (Before MCP Tool Call)",
-        "postMcpCall": "post_mcp_call (After MCP Tool Call)",
-        "duringMcpCall": "during_mcp_call (During MCP Tool Call)"
-      },
-      "footer": {
-        "autosaveNote": "Changes are auto-saved to local draft",
-        "cancel": "Cancel",
-        "save": "Save Guardrail",
-        "update": "Update Guardrail"
-      },
-      "toast": {
-        "nameRequired": "Please enter a guardrail name",
-        "codeRequired": "Please enter custom code",
-        "noAccessToken": "No access token available",
-        "updated": "Custom code guardrail updated successfully",
-        "created": "Custom code guardrail created successfully",
-        "createFailed": "Failed to create guardrail: {{error}}",
-        "updateFailed": "Failed to update guardrail: {{error}}"
       }
     },
     "addForm": {
@@ -12695,9 +12558,7 @@
         "piiEntitiesConfigured_other": "PII entities configured",
         "piiEntityConfiguration": "PII Entity Configuration",
         "entityType": "Entity Type",
-        "configuration": "Configuration",
-        "customCode": "Custom Code",
-        "editCode": "Edit Code"
+        "configuration": "Configuration"
       },
       "settings": {
         "heading": "Guardrail Settings",

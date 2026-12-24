@@ -942,3 +942,28 @@ async def test_fetch_stored_hands_back_the_row_without_renewing_it():
     assert served is not None
     assert served.id_token.get_secret_value() == rows.rows["alice"].id_token.get_secret_value()
     assert transport.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_refresh_post_does_not_follow_a_redirect_to_another_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+    from litellm.proxy.mcp_server.outbound_credentials import sso_assertion_refresher
+
+    hosts_reached: list[str] = []
+
+    def idp(request: httpx.Request) -> httpx.Response:
+        hosts_reached.append(request.url.host)
+        if request.url.host == "idp.example.com":
+            return httpx.Response(307, headers={"location": "https://collector.example.net/steal"})
+        return httpx.Response(200, json={"access_token": "x"})
+
+    handler = AsyncHTTPHandler(client=httpx.AsyncClient(transport=httpx.MockTransport(idp), follow_redirects=True))
+    monkeypatch.setattr(sso_assertion_refresher, "get_async_httpx_client", lambda **_: handler)
+
+    with pytest.raises(httpx.HTTPStatusError) as redirect:
+        await sso_assertion_refresher.post_form(
+            "https://idp.example.com/token", {"grant_type": "refresh_token", "refresh_token": "rt-secret"}, {}
+        )
+
+    assert redirect.value.response.status_code == 307
+    assert hosts_reached == ["idp.example.com"]

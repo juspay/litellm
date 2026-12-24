@@ -17,7 +17,7 @@ import anyio.to_thread
 from typing_extensions import NotRequired, ReadOnly, TypedDict
 
 import litellm
-from litellm._logging import verbose_logger
+from litellm._logging import redact_string, verbose_logger
 from litellm._uuid import uuid
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
@@ -382,20 +382,20 @@ def error_payload(
             "requested": kwargs.get("model"),
             "deployment": metadata.get("deployment"),
             "model_group": metadata.get("model_group"),
-            "api_base": litellm_params.get("api_base"),
+            "api_base": redact_string(str(litellm_params.get("api_base") or "")) or None,
             "provider": litellm_params.get("custom_llm_provider"),
         },
         "request": {
             "messages_count": length_of(as_object_list(_request_messages(kwargs)) or ()),
-            "first_message": json.dumps(_request_messages(kwargs), default=str),
+            "first_message": redact_string(json.dumps(_request_messages(kwargs), default=str)),
             "max_tokens": kwargs.get("max_tokens"),
             "route": metadata.get("user_api_key_request_route"),
         },
         "error": {
             "type": type(response_obj).__name__,
-            "message": str(response_obj),
-            "exception": str(kwargs.get("exception", "")),
-            "traceback": str(kwargs.get("traceback_exception", "")),
+            "message": redact_string(str(response_obj)),
+            "exception": redact_string(str(kwargs.get("exception", ""))),
+            "traceback": redact_string(str(kwargs.get("traceback_exception", ""))),
         },
         "timing": _timing_block(start_time, end_time, metadata),
     }

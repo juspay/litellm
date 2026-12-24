@@ -15,6 +15,7 @@ Endpoints implemented here:
 import base64
 import hashlib
 import html as _html_module
+import secrets
 import time
 import uuid
 from collections.abc import Sequence
@@ -74,7 +75,7 @@ def _verify_pkce(code_verifier: str, code_challenge: str) -> bool:
     """Return True iff SHA-256(code_verifier) == code_challenge (base64url, no padding)."""
     digest: Final = hashlib.sha256(code_verifier.encode()).digest()
     computed: Final = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    return computed == code_challenge
+    return secrets.compare_digest(computed, code_challenge)
 
 
 # ---------------------------------------------------------------------------
@@ -280,12 +281,12 @@ def _build_authorize_html(
           {access_rows}
         </div>"""
 
-    # Help link for step 2
-    help_link_html = ""
-    if help_url:
-        help_link_html = (
-            f'<a class="help-link" href="{e(help_url)}" target="_blank">Where do I find my API key? &#8599;</a>'
-        )
+    help_link_html: Final = (
+        f'<a class="help-link" href="{e(help_url)}" target="_blank" rel="noopener noreferrer">'
+        "Where do I find my API key? &#8599;</a>"
+        if help_url and urlparse(help_url).scheme in ("https", "http")
+        else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">

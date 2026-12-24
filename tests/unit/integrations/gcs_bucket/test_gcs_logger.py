@@ -461,3 +461,23 @@ def test_nothing_is_uploaded_when_the_bucket_for_that_outcome_is_unset(
     _log_failure(configured, {"model": "gpt-4o", "litellm_params": {}}, RuntimeError("boom"))
 
     assert uploaded == []
+
+
+def test_a_failure_payload_redacts_secrets_even_when_pii_redaction_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GCS_REDACT_PII", raising=False)
+    secret: Final = "sk-" + "proj-" + "0123456789abcdefghijklmnopqrstuvwxyz"
+    kwargs: Final = {
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": f"my key is api_key={secret}"}],
+        "litellm_params": {"api_base": f"https://proxy.example.com/v1?api_key={secret}", "metadata": {}},
+        "exception": f"AuthenticationError: Incorrect API key provided: {secret}",
+        "traceback_exception": f"Traceback ... Bearer {secret}",
+    }
+
+    payload: Final = gcs_logger.error_payload(
+        kwargs, Exception(f"401 for api_key={secret}"), None, None, datetime(2026, 12, 23, tzinfo=timezone.utc)
+    )
+
+    assert secret not in gcs_logger.redacted_body(payload)
+    assert payload["model"]["api_base"] is not None
+    assert payload["error"]["type"] == "Exception"

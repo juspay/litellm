@@ -1,6 +1,6 @@
 """pre_mcp_call guardrails are handed the tool entry ``tools/list`` served to the caller.
 
-One owned proxy carries a default-on ``custom_code`` pre_mcp_call guardrail. At listing time it masks
+One owned proxy carries a default-on ``ToolCatalogEchoGuardrail`` pre_mcp_call guardrail. At listing time it masks
 ``SECRET`` out of every scanned text. At call time, when an argument carries the probe marker, it
 blocks and echoes the description and parameters it was handed, which is the only way to observe from outside
 what metadata the gateway attached to the hook
@@ -20,6 +20,7 @@ import httpx
 import pytest
 import yaml
 from integration._support.client import Gateway, eventually, gateway_from_environment
+from integration._support.fixture_guardrails import ToolCatalogEchoGuardrail, guardrail_path
 from integration._support.mcp import (
     EntryPoint,
     JsonRpc,
@@ -51,18 +52,6 @@ _LOOKUP_SCHEMA: Final = {
     "properties": {"probe": {"type": "string", "description": "a probe marker"}},
     "additionalProperties": False,
 }
-_GUARDRAIL_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    '    texts = list(inputs.get("texts") or [])\n'
-    '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-    f'    if "{_PROBE}" in texts:\n'
-    f'        return block("{_ECHO}" + json_stringify('
-    '{"description": function.get("description"), "parameters": function.get("parameters")}))\n'
-    '    masked = [text.replace("SECRET", "[MASKED]") for text in texts]\n'
-    "    if masked != texts:\n"
-    "        return modify(texts=masked)\n"
-    "    return allow()\n"
-)
 
 
 @pytest.fixture(scope="module")
@@ -73,10 +62,12 @@ def rig(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
         {
             "guardrail_name": "catalog-echo-" + uuid.uuid4().hex[:8],
             "litellm_params": {
-                "guardrail": "custom_code",
+                "guardrail": guardrail_path(ToolCatalogEchoGuardrail),
                 "mode": "pre_mcp_call",
                 "default_on": True,
-                "custom_code": _GUARDRAIL_CODE,
+                "probe": _PROBE,
+                "echo_prefix": _ECHO,
+                "masked_word": "SECRET",
             },
         }
     ]

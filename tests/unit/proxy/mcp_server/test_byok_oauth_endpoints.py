@@ -1997,3 +1997,33 @@ async def test_authenticated_browser_identity_checks_embedded_session(
     )
     request: Final = Request({"type": "http", "headers": [(b"cookie", ("token=" + cookie).encode())]})
     assert await get_authenticated_browser_user_id(request) == expected
+
+
+@pytest.mark.parametrize(
+    ("help_url", "rendered"),
+    [
+        ("https://docs.example.com/keys", True),
+        ("http://localhost:3000/keys", True),
+        ("javascript:alert(document.cookie)", False),
+        ("JavaScript:alert(1)", False),
+        ("data:text/html,<script>alert(1)</script>", False),
+    ],
+)
+def test_the_help_link_is_rendered_only_for_http_urls(help_url: str, rendered: bool) -> None:
+    from litellm.proxy.mcp_server.byok_oauth_endpoints import _build_authorize_html
+
+    page = _build_authorize_html(
+        server_name="Server",
+        server_initial="S",
+        client_id="client",
+        redirect_uri="https://client.example.com/cb",
+        code_challenge="challenge",
+        code_challenge_method="S256",
+        state="state",
+        server_id="server-1",
+        access_items=(),
+        help_url=help_url,
+    )
+
+    assert ('class="help-link"' in page) is rendered
+    assert "javascript:" not in page.lower() or rendered

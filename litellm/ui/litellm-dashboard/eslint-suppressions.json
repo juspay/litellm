@@ -243,14 +243,6 @@
       "count": 1
     }
   },
-  "src/app/(dashboard)/guardrails/_components/custom_code/CustomCodeModal.tsx": {
-    "no-nested-ternary": {
-      "count": 5
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
   "src/app/(dashboard)/guardrails/_components/guardrailTableColumns.tsx": {
     "local/filename-pascal-case": {
       "count": 1

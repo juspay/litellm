@@ -31,7 +31,6 @@ from litellm.proxy.guardrails.guardrail_endpoints import (
     ListGuardrailsResponse,
     PatchGuardrailRequest,
     RegisterGuardrailRequest,
-    TestCustomCodeGuardrailRequest,
     UpdateGuardrailRequest,
     _get_guardrails_list_response,
     apply_guardrail,
@@ -48,9 +47,6 @@ from litellm.proxy.guardrails.guardrail_endpoints import (
     register_guardrail,
     reject_guardrail_submission,
     update_guardrail,
-)
-from litellm.proxy.guardrails.guardrail_endpoints import (
-    test_custom_code_guardrail as run_custom_code_test_endpoint,
 )
 from litellm.proxy.guardrails.guardrail_hooks.azure.prompt_shield import AzureContentSafetyPromptShieldGuardrail
 from litellm.proxy.guardrails.guardrail_hooks.bedrock_guardrails import BedrockGuardrail
@@ -3755,7 +3751,7 @@ async def test_get_guardrail_ui_settings_returns_per_provider_supported_modes():
 
     # MCP-capable guardrails must still advertise the MCP hooks so users who
     # picked one of them can actually configure pre_mcp_call / during_mcp_call.
-    for provider in ("bedrock", "panw_prisma_airs", "cisco_ai_defense", "custom_code", "pillar"):
+    for provider in ("bedrock", "panw_prisma_airs", "cisco_ai_defense", "pillar"):
         assert "pre_mcp_call" in modes_by_provider[provider], provider
         assert "during_mcp_call" in modes_by_provider[provider], provider
 
@@ -3912,116 +3908,56 @@ def test_field_type_inference_handles_pep604_unions():
     assert _unwrap_optional_type(str | None) is str
 
 
-@pytest.mark.asyncio
-@pytest.mark.timeout(20)
-async def test_test_custom_code_endpoint_returns_a_timeout_for_an_infinite_loop():
-    """The endpoint used to join the worker thread after its timeout fired, so an infinite
-    loop hung the request forever."""
-    request = TestCustomCodeGuardrailRequest(
-        custom_code="def apply_guardrail(inputs, request_data, input_type):\n    n = 0\n    while True:\n        n += 1\n",
-        test_input={"texts": ["x"]},
-    )
-    started = time.monotonic()
-
-    response = await run_custom_code_test_endpoint(request=request, user_api_key_dict=MOCK_ADMIN_USER)
-
-    assert response.success is False
-    assert response.error_type == "execution"
-    assert response.error is not None
-    assert response.error.startswith("Execution timeout: code took longer than 5 seconds")
-    assert time.monotonic() - started < 8.0
+_CUSTOM_CODE_PARAMS = {"guardrail": "custom_code", "mode": "pre_call", "custom_code": "x = 1\n"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.timeout(20)
-async def test_test_custom_code_endpoint_reports_a_module_level_infinite_loop_as_a_timeout():
-    """Module-level code that outran the load deadline was reported as a compile failure, as if the
-    source were invalid."""
-    request = TestCustomCodeGuardrailRequest(
-        custom_code=(
-            "n = 0\nwhile True:\n    n += 1\n\n"
-            "def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n"
-        ),
-        test_input={"texts": ["x"]},
-    )
-    started = time.monotonic()
-
-    response = await run_custom_code_test_endpoint(request=request, user_api_key_dict=MOCK_ADMIN_USER)
-
-    assert response.success is False
-    assert response.error_type == "execution"
-    assert response.error is not None
-    assert response.error.startswith("Execution timeout: code took longer than 5 seconds")
-    assert time.monotonic() - started < 8.0
-
-
-@pytest.mark.asyncio
-async def test_test_custom_code_endpoint_awaits_an_async_guardrail():
-    request = TestCustomCodeGuardrailRequest(
-        custom_code=(
-            'async def apply_guardrail(inputs, request_data, input_type):\n    return block("async said no")\n'
-        ),
-        test_input={"texts": ["x"]},
-    )
-
-    response = await run_custom_code_test_endpoint(request=request, user_api_key_dict=MOCK_ADMIN_USER)
-
-    assert response.success is True
-    assert response.result is not None
-    assert response.result["action"] == "block"
-    assert response.result["reason"] == "async said no"
-
-
-@pytest.mark.asyncio
-async def test_test_custom_code_endpoint_returns_a_sync_guardrails_result():
-    request = TestCustomCodeGuardrailRequest(
-        custom_code='def apply_guardrail(inputs, request_data, input_type):\n    return block("sync said no")\n',
-        test_input={"texts": ["x"]},
-    )
-
-    response = await run_custom_code_test_endpoint(request=request, user_api_key_dict=MOCK_ADMIN_USER)
-
-    assert response.success is True
-    assert response.result is not None
-    assert response.result["action"] == "block"
-    assert response.result["reason"] == "sync said no"
-
-
-@pytest.mark.asyncio
-async def test_add_guardrail_rolls_back_a_custom_code_guardrail_that_fails_to_compile(mocker, mock_guardrail_registry):
-    stored = {
-        "guardrail_id": "custom-code-broken",
-        "guardrail_name": "custom-code-broken",
-        "litellm_params": {"guardrail": "custom_code", "mode": "pre_call", "custom_code": "x = 1\n"},
-        "guardrail_info": {},
-    }
-    mock_guardrail_registry.add_guardrail_to_db = AsyncMock(return_value=stored)
+async def test_creating_a_custom_code_guardrail_is_refused_before_anything_is_written(mocker, mock_guardrail_registry):
+    mock_guardrail_registry.add_guardrail_to_db = AsyncMock()
     mocker.patch("litellm.proxy.guardrails.guardrail_endpoints.GUARDRAIL_REGISTRY", mock_guardrail_registry)
     mocker.patch("litellm.proxy.proxy_server.prisma_client", mocker.Mock())
-    delete_row = mocker.patch("litellm.proxy.guardrails.guardrail_endpoints._delete_guardrail_row", AsyncMock())
+    request = CreateGuardrailRequest(
+        guardrail={"guardrail_name": "legacy-code", "litellm_params": _CUSTOM_CODE_PARAMS, "guardrail_info": {}}
+    )
 
     with pytest.raises(HTTPException) as exc_info:
-        await create_guardrail(CreateGuardrailRequest(guardrail=stored), user_api_key_dict=MOCK_ADMIN_USER)
+        await create_guardrail(request, user_api_key_dict=MOCK_ADMIN_USER)
 
     assert exc_info.value.status_code == 400
-    assert "apply_guardrail" in exc_info.value.detail
-    delete_row.assert_awaited_once_with(mocker.ANY, where={"guardrail_id": "custom-code-broken"})
+    assert "custom_code guardrails are not supported" in exc_info.value.detail
+    mock_guardrail_registry.add_guardrail_to_db.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_test_custom_code_endpoint_reports_a_system_exit_as_an_execution_error():
-    request = TestCustomCodeGuardrailRequest(
-        custom_code="def apply_guardrail(inputs, request_data, input_type):\n    raise SystemExit('bye')\n",
-        test_input={"texts": ["x"]},
+async def test_updating_a_guardrail_to_custom_code_is_refused(mocker, mock_guardrail_registry):
+    mock_guardrail_registry.update_guardrail_in_db = AsyncMock()
+    mocker.patch("litellm.proxy.guardrails.guardrail_endpoints.GUARDRAIL_REGISTRY", mock_guardrail_registry)
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", mocker.Mock())
+    request = UpdateGuardrailRequest(
+        guardrail={"guardrail_name": "legacy-code", "litellm_params": _CUSTOM_CODE_PARAMS, "guardrail_info": {}}
     )
-    started = time.monotonic()
 
-    response = await run_custom_code_test_endpoint(request=request, user_api_key_dict=MOCK_ADMIN_USER)
+    with pytest.raises(HTTPException) as exc_info:
+        await update_guardrail(guardrail_id="g-1", request=request, user_api_key_dict=MOCK_ADMIN_USER)
 
-    assert response.success is False
-    assert response.error == "Execution error: SystemExit: bye"
-    assert response.error_type == "execution"
-    assert time.monotonic() - started < 2.0
+    assert exc_info.value.status_code == 400
+    assert "custom_code guardrails are not supported" in exc_info.value.detail
+    mock_guardrail_registry.update_guardrail_in_db.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_patching_a_guardrail_to_custom_code_is_refused(mocker, mock_guardrail_registry):
+    mock_guardrail_registry.update_guardrail_in_db = AsyncMock()
+    mocker.patch("litellm.proxy.guardrails.guardrail_endpoints.GUARDRAIL_REGISTRY", mock_guardrail_registry)
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", mocker.Mock())
+    request = PatchGuardrailRequest(litellm_params=_CUSTOM_CODE_PARAMS)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await patch_guardrail(guardrail_id="g-1", request=request, user_api_key_dict=MOCK_ADMIN_USER)
+
+    assert exc_info.value.status_code == 400
+    assert "custom_code guardrails are not supported" in exc_info.value.detail
+    mock_guardrail_registry.update_guardrail_in_db.assert_not_awaited()
 
 
 @pytest.mark.asyncio

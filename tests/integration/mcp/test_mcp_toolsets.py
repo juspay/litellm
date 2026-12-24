@@ -1,7 +1,6 @@
 import re
 import secrets
 import signal
-import textwrap
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -13,6 +12,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter
 from integration._support.client import Gateway, Scenario, gateway_from_environment, object_value
+from integration._support.fixture_guardrails import ToolCatalogEchoGuardrail, guardrail_path
 from integration._support.mcp import (
     INITIALIZE,
     Outcome,
@@ -538,23 +538,16 @@ def test_owned_proxy_loss_retains_exit_status_and_first_http_failure(gateway: Ga
 
 _PROBE: Final = "catalog-probe"
 _ECHO: Final = "catalog-echo"
-_GUARDRAIL_CODE: Final = (
-    "def apply_guardrail(inputs, request_data, input_type):\n"
-    f'    if "{_PROBE}" not in list(inputs.get("texts") or []):\n'
-    "        return allow()\n"
-    '    function = inputs.get("tools", [{}])[0].get("function", {})\n'
-    f'    return block("{_ECHO}[" + function.get("description") + "]")\n'
-)
-
-
 _ECHO_GUARDRAIL_YAML: Final = (
     "guardrails:\n"
     "  - guardrail_name: catalog-echo\n"
     "    litellm_params:\n"
-    "      guardrail: custom_code\n"
+    f"      guardrail: {guardrail_path(ToolCatalogEchoGuardrail)}\n"
     "      mode: pre_mcp_call\n"
     "      default_on: true\n"
-    "      custom_code: |\n" + textwrap.indent(_GUARDRAIL_CODE, 8 * " ")
+    f"      probe: {_PROBE}\n"
+    f"      echo_prefix: {_ECHO}\n"
+    "      echo_shape: description\n"
 )
 
 

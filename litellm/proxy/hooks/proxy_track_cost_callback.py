@@ -815,7 +815,10 @@ class _ProxyDBLogger(CustomLogger):
         from litellm.proxy import proxy_server
 
         call_id: Final = kwargs.get("litellm_call_id")
+        exception: Final = kwargs.get("exception")
         if not isinstance(call_id, str) or not call_id:
+            return
+        if isinstance(exception, BaseException) and is_authentication_failure(exception):
             return
         if proxy_server.disable_spend_logs is True or _ProxyDBLogger._should_track_errors_in_db() is False:  # pyright: ignore[reportPrivateUsage]  # the writer's own setting read
             return
