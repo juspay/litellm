@@ -41,6 +41,8 @@ DefaultLoggedRealTimeEventTypes = [
     "response.done",
     "conversation.item.added",  # GA
     "conversation.item.done",  # GA
+    # Required for per-session transcript logging (including GCS success logs).
+    "conversation.item.input_audio_transcription.completed",
 ]
 
 
@@ -253,11 +255,12 @@ class RealTimeStreaming:
     def _capture_transcription_usage(self, event_obj: Union[dict, OpenAIRealtimeEvents]) -> None:
         """
         Append a usage-only transcription completed event to the logged results so
-        the cost calculator can bill it by audio duration. The default logged event
-        types exclude this event, so it is captured here directly for transcription
-        sessions rather than widening logging for every realtime session. Only the
-        type and usage are kept — the transcript is already captured separately in
-        input_messages, so it is not duplicated into the response log here.
+        the cost calculator can bill it by audio duration. This is a fallback for
+        deployments that override ``litellm.logged_real_time_event_types`` and
+        exclude the completed event; when it is already in the logged event list,
+        the full transcript event is stored once by ``store_message``. Only the type
+        and usage are kept in the fallback because the transcript is already
+        captured separately in ``input_messages``.
         """
         try:
             usage = event_obj.get("usage")
