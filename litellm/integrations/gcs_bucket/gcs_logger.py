@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
 import anyio.to_process
@@ -28,6 +28,7 @@ from litellm.integrations.gcs_bucket.redaction import (
     redact_messages,
     redact_text,
 )
+from litellm.types.utils import LiteLLMRealtimeStreamLoggingObject
 
 _GCS_PREPARATION_LIMITER = anyio.CapacityLimiter(1)
 _GCS_REDACTION_PROCESS_LIMITER = anyio.CapacityLimiter(1)
@@ -110,6 +111,226 @@ async def _prepare_gcs_payload_async(value, log_type):
             cancellable=True,
             limiter=_GCS_REDACTION_PROCESS_LIMITER,
         )
+
+
+def _realtime_content_text(content: Any) -> str:
+    """Extract final transcript/text from a realtime message content field."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        content = [content]
+    if not isinstance(content, list):
+        return ""
+
+    parts: List[str] = []
+    for part in content:
+        if isinstance(part, str):
+            if part:
+                parts.append(part)
+            continue
+        if not isinstance(part, dict):
+            continue
+        transcript = part.get("transcript")
+        text = part.get("text")
+        part_text = transcript if isinstance(transcript, str) and transcript else text
+        if isinstance(part_text, str) and part_text:
+            parts.append(part_text)
+    return "".join(parts)
+
+
+def _realtime_message_text(item: Dict[str, Any]) -> str:
+    if item.get("type") not in (None, "message"):
+        return ""
+    if item.get("role") not in (None, "user", "assistant", "system"):
+        return ""
+    text = _realtime_content_text(item.get("content"))
+    if not text:
+        transcript = item.get("transcript")
+        if isinstance(transcript, str):
+            text = transcript
+    return text
+
+
+def _get_realtime_session_info(results: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Get the session ID and backend model from realtime event results."""
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+    if not isinstance(results, list):
+        return session_id, model
+
+    for event in results:
+        if not isinstance(event, dict):
+            continue
+        event_type = event.get("type")
+        if event_type in ("session.created", "session.updated"):
+            session = event.get("session")
+            if not isinstance(session, dict):
+                continue
+            if session_id is None:
+                raw_session_id = session.get("id")
+                if raw_session_id:
+                    session_id = str(raw_session_id)
+            if model is None:
+                raw_model = session.get("model")
+                if raw_model:
+                    model = str(raw_model)
+        elif event_type == "response.done":
+            response = event.get("response")
+            if not isinstance(response, dict):
+                continue
+            if session_id is None:
+                x_juspay = response.get("x_juspay")
+                if isinstance(x_juspay, dict):
+                    raw_session_id = x_juspay.get("session_id")
+                    if raw_session_id:
+                        session_id = str(raw_session_id)
+            if model is None:
+                raw_model = response.get("model")
+                if raw_model:
+                    model = str(raw_model)
+    return session_id, model
+
+
+def _build_realtime_session_transcript(
+    results: Any, fallback_messages: Any
+) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
+    """Build one chat-shaped session transcript from realtime events.
+
+    Returns:
+        conversation.messages: all system/user/prior-assistant messages in order,
+            excluding the final assistant message.
+        response: the final assistant message, in the same shape as a chat
+            completion response. Empty when the session has no assistant text.
+    """
+    fallback = fallback_messages if isinstance(fallback_messages, list) else []
+    system_messages: List[Dict[str, str]] = []
+    seen_system: set[str] = set()
+    fallback_user_texts: List[str] = []
+
+    for message in fallback:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        text = _realtime_content_text(message.get("content"))
+        if not text:
+            continue
+        if role == "system":
+            if text not in seen_system:
+                seen_system.add(text)
+                system_messages.append({"role": "system", "content": text})
+        elif role == "user":
+            fallback_user_texts.append(text)
+
+    entries: List[Dict[str, Any]] = []
+    entries_by_id: Dict[str, Dict[str, Any]] = {}
+    saw_user_transcription_event = False
+
+    def upsert(item_id: Any, role: Any, text: str, status: Any = None) -> None:
+        if role not in ("user", "assistant", "system"):
+            return
+        key = str(item_id) if item_id is not None else None
+        if key is not None and key in entries_by_id:
+            entry = entries_by_id[key]
+            if text:
+                entry["text"] = text
+            if status:
+                entry["status"] = status
+            return
+        if not text and key is None:
+            return
+        entry: Dict[str, Any] = {"role": role, "text": text, "status": status}
+        if key is not None:
+            entry["id"] = key
+            entries_by_id[key] = entry
+        entries.append(entry)
+
+    if isinstance(results, list):
+        for event in results:
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("type")
+            if event_type in ("conversation.item.added", "conversation.item.done"):
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    continue
+                upsert(
+                    item.get("id"),
+                    item.get("role"),
+                    _realtime_message_text(item),
+                )
+            elif event_type == "conversation.item.input_audio_transcription.completed":
+                transcript = event.get("transcript")
+                if isinstance(transcript, str) and transcript:
+                    saw_user_transcription_event = True
+                    upsert(event.get("item_id"), "user", transcript)
+            elif event_type == "response.done":
+                response = event.get("response")
+                if not isinstance(response, dict):
+                    continue
+                status = response.get("status")
+                output = response.get("output")
+                if not isinstance(output, list):
+                    continue
+                for item in output:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") not in (None, "message"):
+                        continue
+                    upsert(
+                        item.get("id"),
+                        item.get("role") or "assistant",
+                        _realtime_message_text(item),
+                        status,
+                    )
+
+    # Use the already-collected user transcript list only when no ordered user
+    # transcript events were retained (for example a custom event list that omits
+    # them). Mixing the two could assign a transcript to the wrong user item after
+    # a cancelled/barged-in turn.
+    if not saw_user_transcription_event:
+        fallback_user_index = 0
+        for entry in entries:
+            if entry["role"] != "user":
+                continue
+            fallback_text = (
+                fallback_user_texts[fallback_user_index]
+                if fallback_user_index < len(fallback_user_texts)
+                else ""
+            )
+            fallback_user_index += 1
+            if not entry["text"] and fallback_text:
+                entry["text"] = fallback_text
+
+    conversation_entries = [entry for entry in entries if entry.get("text")]
+    assistant_indices = [
+        index
+        for index, entry in enumerate(conversation_entries)
+        if entry["role"] == "assistant"
+    ]
+    if not assistant_indices:
+        messages = system_messages + [
+            {"role": entry["role"], "content": entry["text"]}
+            for entry in conversation_entries
+        ]
+        return messages, {}
+
+    final_index = assistant_indices[-1]
+    final_assistant = conversation_entries[final_index]
+    messages = system_messages + [
+        {"role": entry["role"], "content": entry["text"]}
+        for index, entry in enumerate(conversation_entries)
+        if index != final_index
+    ]
+    response: Dict[str, Any] = {
+        "finish_reason": final_assistant.get("status") or "completed",
+        "content": final_assistant["text"],
+        "tool_calls": None,
+        "function_call": None,
+        "reasoning_content": None,
+        "thinking_blocks": None,
+        "reasoning_items": None,
+    }
+    return messages, response
 
 
 class ProductionGCSLogger(CustomLogger):
@@ -258,12 +479,27 @@ class ProductionGCSLogger(CustomLogger):
             return
 
         try:
-            correlation_id = getattr(response_obj, "id", None) or str(uuid.uuid4())
             litellm_params = kwargs.get("litellm_params", {})
             metadata = litellm_params.get("metadata", litellm_params.get("litellm_metadata", {})) or litellm_params.get(
                 "litellm_metadata", {}
             )
             session_id = self._get_session_id(kwargs, litellm_params, metadata)
+
+            is_realtime = isinstance(response_obj, LiteLLMRealtimeStreamLoggingObject)
+            realtime_model: Optional[str] = None
+            realtime_messages: Optional[List[Dict[str, str]]] = None
+            realtime_response: Dict[str, Any] = {}
+            if is_realtime:
+                results = getattr(response_obj, "results", []) or []
+                realtime_session_id, realtime_model = _get_realtime_session_info(results)
+                correlation_id = realtime_session_id or str(uuid.uuid4())
+                session_id = session_id or realtime_session_id
+                realtime_messages, realtime_response = _build_realtime_session_transcript(
+                    results=results,
+                    fallback_messages=kwargs.get("messages", []),
+                )
+            else:
+                correlation_id = getattr(response_obj, "id", None) or str(uuid.uuid4())
 
             success_log = {
                 "correlation_id": correlation_id,
@@ -284,22 +520,34 @@ class ProductionGCSLogger(CustomLogger):
                 },
                 "model": {
                     "requested": kwargs.get("model"),
-                    "used": getattr(response_obj, "model", None),
+                    "used": (
+                        (realtime_model or kwargs.get("model"))
+                        if is_realtime
+                        else getattr(response_obj, "model", None)
+                    ),
                     "deployment": metadata.get("deployment"),
                     "model_group": metadata.get("model_group"),
                     "mode": metadata.get("model_info", {}).get("mode"),
                 },
                 "conversation": {
-                    "messages": kwargs.get("input", kwargs.get("messages", [])),
+                    "messages": (
+                        realtime_messages
+                        if is_realtime
+                        else kwargs.get("input", kwargs.get("messages", []))
+                    ),
                     "temperature": kwargs.get("temperature"),
                     "max_tokens": kwargs.get("max_tokens"),
                     "top_p": kwargs.get("top_p"),
                     "frequency_penalty": kwargs.get("frequency_penalty"),
                     "presence_penalty": kwargs.get("presence_penalty"),
-                    "tools": kwargs.get("tools"),
+                    "tools": (
+                        (kwargs.get("realtime_tools") or kwargs.get("tools"))
+                        if is_realtime
+                        else kwargs.get("tools")
+                    ),
                     "tool_choice": kwargs.get("tool_choice"),
                 },
-                "response": {},
+                "response": realtime_response if is_realtime else {},
                 "usage": {},
                 "cost": 0,
                 "timing": {
@@ -310,7 +558,7 @@ class ProductionGCSLogger(CustomLogger):
                 },
                 "headers": metadata.get("headers"),
             }
-            if hasattr(response_obj, "choices") and response_obj.choices:
+            if not is_realtime and hasattr(response_obj, "choices") and response_obj.choices:
                 choice = response_obj.choices[0]
                 success_log["response"] = {
                     "finish_reason": getattr(choice, "finish_reason", None),
