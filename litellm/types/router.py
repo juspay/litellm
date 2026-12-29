@@ -138,6 +138,9 @@ class ModelInfo(BaseModel):
     # before rebalancing. Defaults to 1.0 (equal weight) when unset.
     sticky_weight: Optional[float] = None
 
+    thinking_effort_options: Optional[List[str]] = None
+    default_thinking_effort: Optional[str] = None
+
     """
     Team Model Specific Fields
     """

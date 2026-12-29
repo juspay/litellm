@@ -1,6 +1,7 @@
 import NotificationManager from "../molecules/notifications_manager";
 import { Model, modelCreateCall } from "../networking";
 import { provider_map } from "../provider_info_helpers";
+import { thinkingEffortToModelInfo } from "./thinking_effort";
 
 export const prepareModelAddRequest = async (formValues: Record<string, any>, accessToken: string, form: any) => {
   try {
@@ -29,7 +30,7 @@ export const prepareModelAddRequest = async (formValues: Record<string, any>, ac
     const deployments = [];
     for (const mapping of modelMappings) {
       const litellmParamsObj: Record<string, any> = {};
-      const modelInfoObj: Record<string, any> = {};
+      const modelInfoObj: Record<string, any> = { ...thinkingEffortToModelInfo(formValues) };
 
       // Set the model name and litellm model from the mapping
       const modelName = mapping.public_name;
@@ -92,6 +93,9 @@ export const prepareModelAddRequest = async (formValues: Record<string, any>, ac
         }
         // Skip the custom_pricing and pricing_model fields as they're only used for UI control
         if (key === "custom_pricing" || key === "pricing_model" || key === "cache_control") {
+          continue;
+        }
+        if (key === "supports_thinking" || key === "thinking_effort_options" || key === "default_thinking_effort") {
           continue;
         }
         if (key == "model_name") {

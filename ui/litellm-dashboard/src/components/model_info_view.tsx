@@ -18,6 +18,12 @@ import {
   Button as TremorButton,
 } from "@tremor/react";
 import { Button, Form, Input, Modal, Select, Tooltip } from "antd";
+import ThinkingEffortFields from "./add_model/ThinkingEffortFields";
+import {
+  describeThinkingEffort,
+  thinkingEffortToFormValues,
+  thinkingEffortToModelInfo,
+} from "./add_model/thinking_effort";
 import VectorStoreSelector from "./vector_store_management/VectorStoreSelector";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -386,6 +392,10 @@ export default function ModelInfoView({
             ...updatedModelInfo,
             sticky_weight: Number(values.sticky_weight),
           };
+        }
+        if (values.supports_thinking !== undefined && values.supports_thinking !== null) {
+          const { thinking_effort_options: _options, default_thinking_effort: _default, ...rest } = updatedModelInfo;
+          updatedModelInfo = { ...rest, ...thinkingEffortToModelInfo(values) };
         }
       } catch (e) {
         NotificationsManager.fromBackend("Invalid JSON in Model Info");
@@ -767,6 +777,7 @@ export default function ModelInfoView({
                     tags: Array.isArray(localModelData.litellm_params?.tags) ? localModelData.litellm_params.tags : [],
                     health_check_model: isWildcardModel ? localModelData.model_info?.health_check_model : null,
                     sticky_weight: localModelData.model_info?.sticky_weight,
+                    ...thinkingEffortToFormValues(localModelData.model_info),
                     litellm_credential_name: localModelData.litellm_params?.litellm_credential_name || "",
                     litellm_extra_params: JSON.stringify(
                       Object.fromEntries(
@@ -910,6 +921,22 @@ export default function ModelInfoView({
                         ) : (
                           <div className="mt-1 p-2 bg-gray-50 rounded">
                             {localModelData?.model_info?.sticky_weight ?? "Not Set"}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <Text className="font-medium">Thinking Effort</Text>
+                        {isEditing ? (
+                          <>
+                            <ThinkingEffortFields required={false} />
+                            <Text className="text-xs text-gray-500">
+                              Changes apply to every server with this model name.
+                            </Text>
+                          </>
+                        ) : (
+                          <div className="mt-1 p-2 bg-gray-50 rounded-sm">
+                            {describeThinkingEffort(localModelData?.model_info)}
                           </div>
                         )}
                       </div>

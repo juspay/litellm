@@ -79,4 +79,26 @@ describe("prepareModelAddRequest", () => {
     expect(deployment.litellmParamsObj.litellm_credential_name).toBe("selected-credential");
     expect(deployment.litellmParamsObj.timeout).toBe(5);
   });
+
+  it.each([
+    [
+      { supports_thinking: true, thinking_effort_options: ["none", "high"], default_thinking_effort: "high" },
+      { thinking_effort_options: ["none", "high"], default_thinking_effort: "high" },
+    ],
+    [{ supports_thinking: false }, { thinking_effort_options: [] }],
+    [{ supports_thinking: undefined }, {}],
+  ])("sends thinking effort only in model_info: %j", async (effortValues, expected) => {
+    const deployments = await prepareModelAddRequest(
+      {
+        model_mappings: [{ public_name: "glm", litellm_model: "glm" }],
+        custom_llm_provider: "Hosted_Vllm",
+        ...effortValues,
+      },
+      "token",
+      null,
+    );
+    const [deployment] = deployments!;
+    expect(deployment.modelInfoObj).toEqual(expected);
+    expect(Object.keys(deployment.litellmParamsObj)).toEqual(["model", "custom_llm_provider"]);
+  });
 });
