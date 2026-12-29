@@ -42,7 +42,6 @@ DefaultLoggedRealTimeEventTypes = [
     "response.done",
     "conversation.item.added",  # GA
     "conversation.item.done",  # GA
-    # Required for per-session transcript logging (including GCS success logs).
     "conversation.item.input_audio_transcription.completed",
 ]
 
@@ -335,8 +334,7 @@ class RealTimeStreaming:
             if self.session_tools or self.tool_calls:
                 self.logging_obj.model_call_details["realtime_tools"] = self.session_tools
                 self.logging_obj.model_call_details["realtime_tool_calls"] = self.tool_calls
-            # Per-turn logging needs response.done to close turns. If it is
-            # filtered out, signal GCS to fall back to the session transcript.
+
             self.logging_obj.model_call_details["realtime_turn_logs"] = realtime_turn_logs
             self.logging_obj.model_call_details["realtime_turn_logging_enabled"] = turn_logging_enabled
             ## ASYNC LOGGING
