@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Union, ca
 import litellm
 from litellm._logging import verbose_logger
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
+from litellm.litellm_core_utils.realtime_turn_logging import RealtimeTurnLogAccumulator
 from litellm.llms.base_llm.realtime.transformation import BaseRealtimeConfig
 from litellm.types.llms.openai import (
     OpenAIRealtimeEvents,
@@ -68,6 +69,7 @@ class RealTimeStreaming:
         self.input_messages: List[Dict[str, str]] = []
         self.session_tools: List[Dict] = []
         self.tool_calls: List[Dict] = []
+        self._realtime_turn_logging = RealtimeTurnLogAccumulator()
 
         # Detect whether the client is explicitly opting into the beta protocol.
         self._client_wants_beta = self._detect_beta_header(websocket)
@@ -164,6 +166,13 @@ class RealTimeStreaming:
             return True
         return False
 
+    def _should_enable_realtime_turn_logging(self) -> bool:
+        """Per-turn logging needs response.done to close turns."""
+        event_types = self.logged_real_time_event_types
+        if event_types == "*":
+            return True
+        return isinstance(event_types, list) and "response.done" in event_types
+
     def store_message(self, message: Union[str, bytes, dict, OpenAIRealtimeEvents]):
         """Store message in list"""
         if isinstance(message, bytes):
@@ -176,6 +185,8 @@ class RealTimeStreaming:
         self._collect_tool_calls_from_response_done(cast(dict, message_obj))
         if not self._should_store_message(message_obj):
             return
+        if self._should_enable_realtime_turn_logging():
+            self._realtime_turn_logging.collect_backend_event(message_obj)
         try:
             event_type = message_obj.get("type", "")
             if event_type in self._SESSION_EVENT_TYPES:
@@ -307,17 +318,27 @@ class RealTimeStreaming:
         """Store input message"""
         self.input_message = message if isinstance(message, dict) else {}
         self._collect_user_input_from_client_event(message)
+        if self._should_enable_realtime_turn_logging():
+            self._realtime_turn_logging.collect_client_event(message)
         if self.logging_obj:
             self.logging_obj.pre_call(input=message, api_key="")
 
     async def log_messages(self):
         """Log messages in list"""
+        turn_logging_enabled = self._should_enable_realtime_turn_logging()
+        realtime_turn_logs = (
+            self._realtime_turn_logging.finalize_and_get_turn_logs() if turn_logging_enabled else []
+        )
         if self.logging_obj:
             if self.input_messages:
                 self.logging_obj.model_call_details["messages"] = self.input_messages
             if self.session_tools or self.tool_calls:
                 self.logging_obj.model_call_details["realtime_tools"] = self.session_tools
                 self.logging_obj.model_call_details["realtime_tool_calls"] = self.tool_calls
+            # Per-turn logging needs response.done to close turns. If it is
+            # filtered out, signal GCS to fall back to the session transcript.
+            self.logging_obj.model_call_details["realtime_turn_logs"] = realtime_turn_logs
+            self.logging_obj.model_call_details["realtime_turn_logging_enabled"] = turn_logging_enabled
             ## ASYNC LOGGING
             # Route through the bounded logging worker (per-coroutine timeout +
             # concurrency cap) instead of a bare create_task, so a slow callback

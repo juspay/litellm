@@ -3,12 +3,13 @@ Production Logger with GCS Support for LiteLLM Proxy Server
 Logs to separate GCS buckets for success/error events with custom folder structures
 """
 
+import asyncio
 import json
 import os
 import re
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
@@ -16,6 +17,7 @@ import anyio.to_process
 
 import litellm
 from litellm._logging import verbose_logger
+from litellm.cost_calculator import RealtimeAPITokenUsageProcessor
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.integrations.gcs_bucket.gcs_bucket_base import GCSBucketBase
 from litellm.integrations.gcs_bucket.log_encryption import (
@@ -28,11 +30,12 @@ from litellm.integrations.gcs_bucket.redaction import (
     redact_messages,
     redact_text,
 )
-from litellm.types.utils import LiteLLMRealtimeStreamLoggingObject
+from litellm.types.utils import CallTypes, LiteLLMRealtimeStreamLoggingObject
 
 _GCS_PREPARATION_LIMITER = anyio.CapacityLimiter(1)
 _GCS_REDACTION_PROCESS_LIMITER = anyio.CapacityLimiter(1)
 _GCS_SANITIZATION_THREAD_LIMITER = anyio.CapacityLimiter(1)
+_REALTIME_TURN_UPLOAD_CONCURRENCY = 5
 
 
 def _sanitize_for_json(obj, seen=None):
@@ -472,6 +475,107 @@ class ProductionGCSLogger(CustomLogger):
             verbose_logger.debug(f"GCS Logger: Error checking disable-logging header: {e}")
             return False
 
+    def _build_realtime_turn_success_log(
+        self,
+        kwargs: Dict[str, Any],
+        metadata: Dict[str, Any],
+        session_id: Optional[str],
+        realtime_model: Optional[str],
+        turn: Dict[str, Any],
+        start_time: Any,
+        end_time: Any,
+    ) -> Dict[str, Any]:
+        turn_results = turn.get("results") if isinstance(turn.get("results"), list) else []
+        usage_obj = None
+        try:
+            usage_obj = RealtimeAPITokenUsageProcessor.collect_and_combine_usage_from_realtime_stream_results(
+                results=turn_results
+            )
+            usage = {
+                "prompt_tokens": getattr(usage_obj, "prompt_tokens", 0),
+                "completion_tokens": getattr(usage_obj, "completion_tokens", 0),
+                "total_tokens": getattr(usage_obj, "total_tokens", 0),
+            }
+        except Exception:
+            usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+        used_model = realtime_model or kwargs.get("model")
+
+        cost = 0
+        if usage_obj is not None:
+            try:
+                segment_obj = RealtimeAPITokenUsageProcessor.create_logging_realtime_object(
+                    usage=usage_obj,
+                    results=turn_results,
+                )
+                cost = litellm.completion_cost(
+                    completion_response=segment_obj,
+                    model=used_model,
+                    custom_llm_provider=kwargs.get("custom_llm_provider"),
+                    call_type=CallTypes.arealtime.value,
+                )
+            except Exception:
+                cost = 0
+
+        tools = turn.get("tools") if "tools" in turn else (kwargs.get("realtime_tools") or kwargs.get("tools"))
+        tool_choice = turn.get("tool_choice") if "tool_choice" in turn else kwargs.get("tool_choice")
+        timing_start = start_time
+        timing_end = end_time
+        turn_started_at = turn.get("turn_started_at")
+        turn_ended_at = turn.get("turn_ended_at")
+        if isinstance(turn_started_at, (int, float)) and isinstance(turn_ended_at, (int, float)):
+            timing_start = datetime.fromtimestamp(turn_started_at, tz=timezone.utc)
+            timing_end = datetime.fromtimestamp(turn_ended_at, tz=timezone.utc)
+
+        return {
+            "correlation_id": turn.get("response_id") or str(uuid.uuid4()),
+            "timestamp": time.time(),
+            "timestamp_iso": datetime.utcnow().isoformat(),
+            "litellm_session_id": session_id,
+            "turn_index": turn.get("turn_index"),
+            "turn_complete": turn.get("turn_complete"),
+            "type": "SUCCESS",
+            "user": {
+                "email": (
+                    metadata.get("user_api_key_user_email")
+                    or metadata.get("user_email")
+                    or kwargs.get("user_email")
+                    or kwargs.get("metadata", {}).get("user_api_key_user_email")
+                ),
+                "user_id": metadata.get("user_api_key_user_id"),
+                "team_alias": metadata.get("user_api_key_team_alias"),
+                "department": (metadata.get("user_api_key_metadata") or {}).get("department", "unknown"),
+            },
+            "model": {
+                "requested": kwargs.get("model"),
+                "used": used_model,
+                "deployment": metadata.get("deployment"),
+                "model_group": metadata.get("model_group"),
+                "mode": (metadata.get("model_info") or {}).get("mode"),
+            },
+            "conversation": {
+                "messages": turn.get("messages") or [],
+                "temperature": kwargs.get("temperature"),
+                "max_tokens": kwargs.get("max_tokens"),
+                "top_p": kwargs.get("top_p"),
+                "frequency_penalty": kwargs.get("frequency_penalty"),
+                "presence_penalty": kwargs.get("presence_penalty"),
+                "tools": tools,
+                "tool_choice": tool_choice,
+            },
+            "response": turn.get("response") or {},
+            "usage": usage,
+            "cost": cost,
+            "timing": {
+                "start_time": str(timing_start),
+                "end_time": str(timing_end),
+                "duration_seconds": (
+                    (timing_end - timing_start).total_seconds() if timing_start and timing_end else None
+                ),
+            },
+            "headers": metadata.get("headers"),
+        }
+
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         """Log successful requests for LLM training history"""
         # Check if logging should be skipped via header
@@ -485,15 +589,53 @@ class ProductionGCSLogger(CustomLogger):
             )
             session_id = self._get_session_id(kwargs, litellm_params, metadata)
 
-            is_realtime = isinstance(response_obj, LiteLLMRealtimeStreamLoggingObject)
+            realtime_turn_logs = kwargs.get("realtime_turn_logs")
+            realtime_turn_logging_enabled = bool(kwargs.get("realtime_turn_logging_enabled", True))
+            is_realtime = isinstance(response_obj, LiteLLMRealtimeStreamLoggingObject) or isinstance(
+                realtime_turn_logs, list
+            )
             realtime_model: Optional[str] = None
             realtime_messages: Optional[List[Dict[str, str]]] = None
             realtime_response: Dict[str, Any] = {}
             if is_realtime:
-                results = getattr(response_obj, "results", []) or []
+                if isinstance(response_obj, LiteLLMRealtimeStreamLoggingObject):
+                    results = getattr(response_obj, "results", []) or []
+                elif isinstance(response_obj, list):
+                    # RealTimeStreaming.log_messages passes the raw stored event list;
+                    # async_success_handler only uses the normalized object for cost.
+                    results = response_obj
+                else:
+                    results = []
                 realtime_session_id, realtime_model = _get_realtime_session_info(results)
-                correlation_id = realtime_session_id or str(uuid.uuid4())
                 session_id = session_id or realtime_session_id
+                if isinstance(realtime_turn_logs, list) and realtime_turn_logging_enabled:
+                    turn_success_logs: List[Dict[str, Any]] = []
+                    for turn in realtime_turn_logs:
+                        if not isinstance(turn, dict):
+                            continue
+                        turn_success_logs.append(
+                            self._build_realtime_turn_success_log(
+                                kwargs=kwargs,
+                                metadata=metadata,
+                                session_id=session_id,
+                                realtime_model=realtime_model,
+                                turn=turn,
+                                start_time=start_time,
+                                end_time=end_time,
+                            )
+                        )
+                    if self.success_bucket_name and turn_success_logs:
+                        semaphore = asyncio.Semaphore(_REALTIME_TURN_UPLOAD_CONCURRENCY)
+
+                        async def _upload_turn_log(turn_success_log: Dict[str, Any]) -> None:
+                            async with semaphore:
+                                await self._upload_to_gcs_async(
+                                    turn_success_log, self.success_bucket_name, "success"
+                                )
+
+                        await asyncio.gather(*(_upload_turn_log(log) for log in turn_success_logs))
+                    return
+                correlation_id = realtime_session_id or str(uuid.uuid4())
                 realtime_messages, realtime_response = _build_realtime_session_transcript(
                     results=results,
                     fallback_messages=kwargs.get("messages", []),

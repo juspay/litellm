@@ -229,3 +229,342 @@ async def test_realtime_success_log_handles_text_input_and_output(monkeypatch):
     payload = await _single_upload(logger)
     assert payload["conversation"]["messages"] == [{"role": "user", "content": "Hello by text"}]
     assert payload["response"]["content"] == "Hello by text back"
+
+
+def _response_done_event(
+    response_id: str,
+    input_tokens: int = 20,
+    output_tokens: int = 10,
+    text: str = "",
+):
+    return {
+        "type": "response.done",
+        "response": {
+            "id": response_id,
+            "status": "completed",
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
+            },
+            "output": [
+                {
+                    "id": f"item_{response_id}",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                }
+            ],
+        },
+    }
+
+
+def _make_turn(
+    messages,
+    response,
+    response_id,
+    results,
+    turn_index=1,
+    turn_complete=True,
+    tools=None,
+    turn_started_at=None,
+    turn_ended_at=None,
+):
+    turn = {
+        "turn_index": turn_index,
+        "turn_complete": turn_complete,
+        "response_id": response_id,
+        "messages": messages,
+        "response": response,
+        "tools": tools or [],
+        "tool_choice": None,
+        "results": results,
+    }
+    if turn_started_at is not None:
+        turn["turn_started_at"] = turn_started_at
+    if turn_ended_at is not None:
+        turn["turn_ended_at"] = turn_ended_at
+    return turn
+
+
+async def test_realtime_turn_logs_upload_one_object_per_turn(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    session_results = [
+        {"type": "session.created", "session": {"id": "sess_turns", "model": "juspay-multilingual-v2v"}}
+    ]
+    turn1 = _make_turn(
+        messages=[{"role": "user", "content": "Hello"}],
+        response={"finish_reason": "completed", "content": "Hi there."},
+        response_id="resp_1",
+        results=[_response_done_event("resp_1", input_tokens=10, output_tokens=5, text="Hi there.")],
+        turn_index=1,
+    )
+    turn2 = _make_turn(
+        messages=[{"role": "user", "content": "What is the weather?"}],
+        response={"finish_reason": "completed", "content": "It is sunny."},
+        response_id="resp_2",
+        results=[_response_done_event("resp_2", input_tokens=30, output_tokens=15, text="It is sunny.")],
+        turn_index=2,
+    )
+    kwargs = _make_kwargs([])
+    kwargs["realtime_turn_logs"] = [turn1, turn2]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=5),
+    )
+
+    assert logger._upload_to_gcs_async.await_count == 2
+    payloads = [call.args[0] for call in logger._upload_to_gcs_async.await_args_list]
+    assert [payload["correlation_id"] for payload in payloads] == ["resp_1", "resp_2"]
+    assert [payload["turn_index"] for payload in payloads] == [1, 2]
+    assert all(payload["turn_complete"] is True for payload in payloads)
+    assert payloads[0]["conversation"]["messages"] == [{"role": "user", "content": "Hello"}]
+    assert payloads[0]["response"]["content"] == "Hi there."
+    assert payloads[0]["usage"] == {
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "total_tokens": 15,
+    }
+    assert payloads[1]["usage"] == {
+        "prompt_tokens": 30,
+        "completion_tokens": 15,
+        "total_tokens": 45,
+    }
+
+
+async def test_realtime_turn_logs_include_tool_call_and_incomplete_turn(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    session_results = [
+        {"type": "session.created", "session": {"id": "sess_tool", "model": "juspay-multilingual-v2v"}}
+    ]
+    tool_call_message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": '{"city": "Pune"}'},
+            }
+        ],
+    }
+    final_turn = _make_turn(
+        messages=[
+            {"role": "user", "content": "Weather?"},
+            tool_call_message,
+            {"role": "tool", "tool_call_id": "call_1", "content": "28C"},
+        ],
+        response={"finish_reason": "completed", "content": "It is 28C."},
+        response_id="resp_tool_final",
+        results=[_response_done_event("resp_tool_final", text="It is 28C.")],
+        turn_index=1,
+    )
+    incomplete_turn = _make_turn(
+        messages=[
+            {"role": "user", "content": "Another question"},
+            tool_call_message,
+            {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        ],
+        response={},
+        response_id=None,
+        results=[_response_done_event("resp_tool_only", text="")],
+        turn_index=2,
+        turn_complete=False,
+    )
+    kwargs = _make_kwargs([])
+    kwargs["realtime_turn_logs"] = [final_turn, incomplete_turn]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=5),
+    )
+
+    assert logger._upload_to_gcs_async.await_count == 2
+    payloads = [call.args[0] for call in logger._upload_to_gcs_async.await_args_list]
+    assert payloads[0]["conversation"]["messages"][1]["tool_calls"] == tool_call_message["tool_calls"]
+    assert payloads[0]["conversation"]["messages"][2] == {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "28C",
+    }
+    assert payloads[1]["response"] == {}
+    assert payloads[1]["turn_complete"] is False
+    assert payloads[1]["correlation_id"] != "sess_tool"
+
+
+async def test_realtime_turn_logs_uploaded_when_response_obj_is_raw_event_list(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    results = [
+        {"type": "session.created", "session": {"id": "sess_raw", "model": "juspay-multilingual-v2v"}}
+    ]
+    turn = _make_turn(
+        messages=[{"role": "user", "content": "Hello"}],
+        response={"finish_reason": "completed", "content": "Hi there."},
+        response_id="resp_raw",
+        results=[_response_done_event("resp_raw", text="Hi there.")],
+    )
+    kwargs = _make_kwargs([])
+    kwargs["realtime_turn_logs"] = [turn]
+    start = datetime.now(timezone.utc)
+
+    # RealTimeStreaming.log_messages passes the raw event list; the normalized
+    # LiteLLMRealtimeStreamLoggingObject is only used for cost calculation.
+    await logger.async_log_success_event(
+        kwargs,
+        results,
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    logger._upload_to_gcs_async.assert_awaited_once()
+    payload = logger._upload_to_gcs_async.await_args.args[0]
+    assert payload["correlation_id"] == "resp_raw"
+    assert payload["litellm_session_id"] == "sess_raw"
+    assert payload["turn_index"] == 1
+
+
+async def test_realtime_turn_cost_uses_backend_realtime_model(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    captured = {}
+
+    def fake_completion_cost(completion_response=None, model=None, **kwargs):
+        captured["model"] = model
+        return 1.25
+
+    monkeypatch.setattr("litellm.completion_cost", fake_completion_cost)
+    session_results = [
+        {"type": "session.created", "session": {"id": "sess_cost", "model": "backend-realtime-model"}}
+    ]
+    turn = _make_turn(
+        messages=[{"role": "user", "content": "Hello"}],
+        response={"finish_reason": "completed", "content": "Hi there."},
+        response_id="resp_cost",
+        results=[_response_done_event("resp_cost", text="Hi there.")],
+    )
+    kwargs = _make_kwargs([])
+    kwargs["model"] = "requested-alias"
+    kwargs["realtime_turn_logs"] = [turn]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=2),
+    )
+
+    payload = logger._upload_to_gcs_async.await_args.args[0]
+    assert captured["model"] == "backend-realtime-model"
+    assert payload["model"]["requested"] == "requested-alias"
+    assert payload["model"]["used"] == "backend-realtime-model"
+    assert payload["cost"] == 1.25
+
+
+async def test_realtime_turn_timing_uses_turn_timestamps(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    session_results = [{"type": "session.created", "session": {"id": "sess_timing"}}]
+    turn_started_at = 1700000000.0
+    turn_ended_at = turn_started_at + 3.5
+    turn = _make_turn(
+        messages=[{"role": "user", "content": "Hello"}],
+        response={"finish_reason": "completed", "content": "Hi there."},
+        response_id="resp_timing",
+        results=[_response_done_event("resp_timing", text="Hi there.")],
+        turn_started_at=turn_started_at,
+        turn_ended_at=turn_ended_at,
+    )
+    kwargs = _make_kwargs([])
+    kwargs["litellm_params"]["metadata"]["llm_api_duration_ms"] = 9000
+    kwargs["realtime_turn_logs"] = [turn]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=90),
+    )
+
+    payload = logger._upload_to_gcs_async.await_args.args[0]
+    assert payload["timing"]["start_time"] == str(
+        datetime.fromtimestamp(turn_started_at, tz=timezone.utc)
+    )
+    assert payload["timing"]["duration_seconds"] == 3.5
+    assert "llm_api_duration_ms" not in payload["timing"]
+
+
+async def test_realtime_turn_tools_fallback_when_turn_omits_tools(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    session_results = [{"type": "session.created", "session": {"id": "sess_tools"}}]
+    turn = _make_turn(
+        messages=[{"role": "user", "content": "Hello"}],
+        response={"finish_reason": "completed", "content": "Hi there."},
+        response_id="resp_tools",
+        results=[_response_done_event("resp_tools", text="Hi there.")],
+    )
+    turn.pop("tools")
+    turn.pop("tool_choice")
+    kwargs = _make_kwargs([])
+    kwargs["tools"] = [{"type": "function", "name": "get_weather"}]
+    kwargs["tool_choice"] = "auto"
+    kwargs["realtime_turn_logs"] = [turn]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    payload = logger._upload_to_gcs_async.await_args.args[0]
+    assert payload["conversation"]["tools"] == [{"type": "function", "name": "get_weather"}]
+    assert payload["conversation"]["tool_choice"] == "auto"
+
+
+async def test_realtime_turn_logging_disabled_falls_back_to_session_record(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    results = [
+        {"type": "session.created", "session": {"id": "sess_fallback", "model": "juspay-multilingual-v2v"}},
+        _user_item("item_u1"),
+        _completed("item_u1", "Hello"),
+    ]
+    kwargs = _make_kwargs([{"role": "user", "content": "Hello"}])
+    kwargs["realtime_turn_logs"] = []
+    kwargs["realtime_turn_logging_enabled"] = False
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        results,
+        start,
+        start + timedelta(seconds=3),
+    )
+
+    payload = await _single_upload(logger)
+    assert payload["correlation_id"] == "sess_fallback"
+    assert payload["conversation"]["messages"] == [{"role": "user", "content": "Hello"}]
+    assert "turn_index" not in payload
+
+
+async def test_realtime_empty_turn_logs_do_not_fall_back_to_session_record(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    kwargs = _make_kwargs([])
+    kwargs["realtime_turn_logs"] = []
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object([{"type": "session.created", "session": {"id": "sess_empty"}}]),
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    logger._upload_to_gcs_async.assert_not_awaited()
