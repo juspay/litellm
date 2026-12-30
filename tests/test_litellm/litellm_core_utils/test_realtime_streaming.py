@@ -78,6 +78,18 @@ def test_realtime_streaming_store_message():
     assert len(streaming.messages) == 2  # Should not store the new message
 
 
+def test_default_logged_events_include_user_transcription():
+    """GCS per-session transcripts need user text in event order, not only input_messages."""
+    streaming = _streaming_with(_ga_client_ws())
+
+    streaming.store_message(_make_transcript_event("What is the weather?", item_id="item_1"))
+
+    assert len(streaming.messages) == 1
+    assert streaming.messages[0]["type"] == "conversation.item.input_audio_transcription.completed"
+    assert streaming.messages[0]["transcript"] == "What is the weather?"
+    assert streaming.messages[0]["item_id"] == "item_1"
+
+
 def test_remap_beta_session_to_ga_normalizes_modalities_and_audio():
     out = RealTimeStreaming._remap_beta_session_to_ga({"modalities": ["audio", "text"], "voice": "alloy"})
     assert out["type"] == "realtime"

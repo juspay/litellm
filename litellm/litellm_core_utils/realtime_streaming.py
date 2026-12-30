@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Union, ca
 import litellm
 from litellm._logging import verbose_logger
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
+from litellm.litellm_core_utils.realtime_turn_logging import RealtimeTurnLogAccumulator
 from litellm.llms.base_llm.realtime.transformation import BaseRealtimeConfig
 from litellm.types.llms.openai import (
     OpenAIRealtimeEvents,
@@ -41,6 +42,7 @@ DefaultLoggedRealTimeEventTypes = [
     "response.done",
     "conversation.item.added",  # GA
     "conversation.item.done",  # GA
+    "conversation.item.input_audio_transcription.completed",
 ]
 
 
@@ -66,6 +68,7 @@ class RealTimeStreaming:
         self.input_messages: List[Dict[str, str]] = []
         self.session_tools: List[Dict] = []
         self.tool_calls: List[Dict] = []
+        self._realtime_turn_logging = RealtimeTurnLogAccumulator()
 
         # Detect whether the client is explicitly opting into the beta protocol.
         self._client_wants_beta = self._detect_beta_header(websocket)
@@ -162,6 +165,13 @@ class RealTimeStreaming:
             return True
         return False
 
+    def _should_enable_realtime_turn_logging(self) -> bool:
+        """Per-turn logging needs response.done to close turns."""
+        event_types = self.logged_real_time_event_types
+        if event_types == "*":
+            return True
+        return isinstance(event_types, list) and "response.done" in event_types
+
     def store_message(self, message: Union[str, bytes, dict, OpenAIRealtimeEvents]):
         """Store message in list"""
         if isinstance(message, bytes):
@@ -172,6 +182,8 @@ class RealTimeStreaming:
         else:
             message_obj = cast(Dict[str, Any], json.loads(cast(str, message)))
         self._collect_tool_calls_from_response_done(cast(dict, message_obj))
+        if self._should_enable_realtime_turn_logging():
+            self._realtime_turn_logging.collect_backend_event(message_obj)
         if not self._should_store_message(message_obj):
             return
         try:
@@ -253,11 +265,12 @@ class RealTimeStreaming:
     def _capture_transcription_usage(self, event_obj: Union[dict, OpenAIRealtimeEvents]) -> None:
         """
         Append a usage-only transcription completed event to the logged results so
-        the cost calculator can bill it by audio duration. The default logged event
-        types exclude this event, so it is captured here directly for transcription
-        sessions rather than widening logging for every realtime session. Only the
-        type and usage are kept — the transcript is already captured separately in
-        input_messages, so it is not duplicated into the response log here.
+        the cost calculator can bill it by audio duration. This is a fallback for
+        deployments that override ``litellm.logged_real_time_event_types`` and
+        exclude the completed event; when it is already in the logged event list,
+        the full transcript event is stored once by ``store_message``. Only the type
+        and usage are kept in the fallback because the transcript is already
+        captured separately in ``input_messages``.
         """
         try:
             usage = event_obj.get("usage")
@@ -304,17 +317,26 @@ class RealTimeStreaming:
         """Store input message"""
         self.input_message = message if isinstance(message, dict) else {}
         self._collect_user_input_from_client_event(message)
+        if self._should_enable_realtime_turn_logging():
+            self._realtime_turn_logging.collect_client_event(message)
         if self.logging_obj:
             self.logging_obj.pre_call(input=message, api_key="")
 
     async def log_messages(self):
         """Log messages in list"""
+        turn_logging_enabled = self._should_enable_realtime_turn_logging()
+        realtime_turn_logs = (
+            self._realtime_turn_logging.finalize_and_get_turn_logs() if turn_logging_enabled else []
+        )
         if self.logging_obj:
             if self.input_messages:
                 self.logging_obj.model_call_details["messages"] = self.input_messages
             if self.session_tools or self.tool_calls:
                 self.logging_obj.model_call_details["realtime_tools"] = self.session_tools
                 self.logging_obj.model_call_details["realtime_tool_calls"] = self.tool_calls
+
+            self.logging_obj.model_call_details["realtime_turn_logs"] = realtime_turn_logs
+            self.logging_obj.model_call_details["realtime_turn_logging_enabled"] = turn_logging_enabled
             ## ASYNC LOGGING
             # Route through the bounded logging worker (per-coroutine timeout +
             # concurrency cap) instead of a bare create_task, so a slow callback
