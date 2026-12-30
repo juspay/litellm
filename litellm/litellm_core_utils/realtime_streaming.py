@@ -182,10 +182,10 @@ class RealTimeStreaming:
         else:
             message_obj = cast(Dict[str, Any], json.loads(cast(str, message)))
         self._collect_tool_calls_from_response_done(cast(dict, message_obj))
-        if not self._should_store_message(message_obj):
-            return
         if self._should_enable_realtime_turn_logging():
             self._realtime_turn_logging.collect_backend_event(message_obj)
+        if not self._should_store_message(message_obj):
+            return
         try:
             event_type = message_obj.get("type", "")
             if event_type in self._SESSION_EVENT_TYPES:

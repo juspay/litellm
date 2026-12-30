@@ -335,6 +335,36 @@ async def test_streaming_does_not_collect_excluded_backend_events():
 
 
 @pytest.mark.asyncio
+async def test_streaming_collects_filtered_transcription_for_turn_logs():
+    client_ws = MagicMock()
+    client_ws.scope = {"headers": []}
+    logging_obj = MagicMock()
+    logging_obj.model_call_details = {}
+    logging_obj.async_success_handler = AsyncMock()
+    logging_obj.success_handler = MagicMock()
+    streaming = RealTimeStreaming(client_ws, MagicMock(), logging_obj)
+    streaming.logged_real_time_event_types = ["response.done"]
+
+    streaming.store_message(
+        {
+            "type": "conversation.item.input_audio_transcription.completed",
+            "item_id": "item_1",
+            "transcript": "What is the weather?",
+        }
+    )
+    streaming.store_message(_response_done("resp_final", [_assistant_text("It is sunny.")]))
+    await streaming.log_messages()
+
+    details = logging_obj.model_call_details
+    assert details["realtime_turn_logging_enabled"] is True
+    assert details["realtime_turn_logs"][0]["messages"] == [
+        {"role": "user", "content": "What is the weather?"}
+    ]
+    assert details["realtime_turn_logs"][0]["response"]["content"] == "It is sunny."
+    assert [message["type"] for message in streaming.messages] == ["response.done"]
+
+
+@pytest.mark.asyncio
 async def test_streaming_marks_turn_logging_disabled_when_response_done_filtered():
     client_ws = MagicMock()
     client_ws.scope = {"headers": []}
