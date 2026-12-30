@@ -235,6 +235,31 @@ def test_cloud_none_is_reported_only_when_the_model_was_told(options, surface, b
     assert result["metadata"]["litellm_thinking_effort"] == {"requested": "none", "applied": applied}
 
 
+BUDGET = {"type": "enabled", "budget_tokens": 2000}
+
+
+@pytest.mark.parametrize(
+    "surface, body, expected, applied",
+    [
+        ("chat", {"reasoning_effort": "max"}, {"reasoning_effort": "high", "thinking": BUDGET}, "high"),
+        ("chat", {"reasoning_effort": "low"}, {"reasoning_effort": "low", "thinking": BUDGET}, "low"),
+        ("chat", {"reasoning_effort": "none"}, {}, "unsupported"),
+        ("messages", {"output_config": {"effort": "max"}}, {"output_config": {"effort": "high"}, "thinking": BUDGET}, "high"),
+        ("messages", {"output_config": {"effort": "none"}}, {"thinking": {"type": "disabled"}}, "none"),
+    ],
+)
+def test_cloud_budget_is_kept_but_the_effort_is_still_checked(surface, body, expected, applied):
+    result = _apply({**body, "thinking": BUDGET}, _deployment(["low", "high"], "high", model="anthropic/m"), surface)
+    assert result.pop("metadata")["litellm_thinking_effort"]["applied"] == applied
+    assert result == expected
+
+
+@pytest.mark.parametrize("surface", ["chat", "messages"])
+def test_cloud_budget_alone_is_untouched(surface):
+    result = _apply({"thinking": BUDGET}, _deployment(["low", "high"], "high", model="anthropic/m"), surface)
+    assert result == {"metadata": {}, "thinking": BUDGET}
+
+
 def test_self_hosted_none_is_always_reported_as_none():
     result = _apply({"reasoning_effort": "none"}, _deployment(["low", "high"], "high"))
     assert result["metadata"]["litellm_thinking_effort"]["applied"] == "none"

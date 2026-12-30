@@ -356,7 +356,10 @@ def apply_thinking_effort(
     raw_params = deployment.get("litellm_params")
     litellm_params = raw_params if isinstance(raw_params, Mapping) else {}
     policy = policy_from_model_info(model_info)
-    requested = requested_effort(kwargs, surface)
+    self_hosted = is_self_hosted(litellm_params)
+    thinking = kwargs.get("thinking")
+    keeps_budget = not self_hosted and isinstance(thinking, Mapping) and thinking.get("type") == "enabled"
+    requested = requested_effort({**kwargs, "thinking": None} if keeps_budget else kwargs, surface)
 
     if policy is None:
         is_proxy_chat = kwargs.get("proxy_server_request") is not None and surface != "responses"
@@ -364,21 +367,15 @@ def apply_thinking_effort(
         _record(kwargs, metadata_key, legacy_requested, _apply_legacy(kwargs) if is_proxy_chat else None)
         return
 
+    if requested is None and keeps_budget and not policy.options:
+        requested = requested_effort(kwargs, surface)
     if requested is None:
         _record(kwargs, metadata_key, None, None)
         return
 
-    self_hosted = is_self_hosted(litellm_params)
-    thinking = kwargs.get("thinking")
     decision = resolve_effort(requested, policy)
-    if (
-        not self_hosted
-        and isinstance(thinking, Mapping)
-        and thinking.get("type") == "enabled"
-        and not isinstance(decision, RemoveEffort)
-    ):
-        _record(kwargs, metadata_key, None, None)
-        return
+    if keeps_budget and isinstance(decision, ThinkingOff):
+        kwargs.pop("thinking", None)
 
     if self_hosted and surface == "messages" and _forwards_messages_untranslated(model_info):
         _write_native_messages(kwargs, decision)
