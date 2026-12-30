@@ -3,7 +3,6 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import orjson
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -39,7 +38,7 @@ async def test_request_body_caching():
     mock_request = MagicMock()
     test_data = {"key": "value"}
     # Use AsyncMock for the body method
-    mock_request.body = AsyncMock(return_value=orjson.dumps(test_data))
+    mock_request.body = AsyncMock(return_value=json.dumps(test_data).encode())
     mock_request.headers = {"content-type": "application/json"}
     mock_request.scope = {}
 
@@ -335,7 +334,7 @@ async def test_circular_reference_handling():
         "messages": [{"role": "user", "content": "Hello"}],
     }
 
-    mock_request.body = AsyncMock(return_value=orjson.dumps(initial_body))
+    mock_request.body = AsyncMock(return_value=json.dumps(initial_body).encode())
     mock_request.headers = {"content-type": "application/json"}
     mock_request.scope = {}
 
@@ -393,7 +392,6 @@ async def test_json_parsing_error_handling():
 
     assert exc_info.value.code == "400"
     assert "Invalid JSON payload" in exc_info.value.message
-    assert "trailing comma" in exc_info.value.message
 
     # Test case 2: Unquoted property name error
     mock_request2 = MagicMock()
@@ -463,7 +461,7 @@ async def test_surrogate_repair_skipped_above_size_limit(monkeypatch):
     the repair must be skipped and the existing 400 raised immediately, while bodies
     at or below the limit still get repaired.
 
-    `\\ud83d` is a lone high-surrogate escape: orjson rejects it, the json fallback
+    `\\ud83d` is a lone high-surrogate escape: the strict parse rejects it, the json fallback
     accepts it, so a body containing it is only salvaged when the repair path runs.
     """
     import litellm.proxy.common_utils.http_parsing_utils as http_parsing_utils
@@ -779,7 +777,7 @@ async def test_request_body_with_html_script_tags():
         }
 
         mock_request = MagicMock()
-        mock_request.body = AsyncMock(return_value=orjson.dumps(test_payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(test_payload).encode())
         mock_request.headers = {"content-type": "application/json"}
         mock_request.scope = {}
 
@@ -957,7 +955,7 @@ class TestReadRequestBodyNonCanonicalContentType:
         payload = {"user_config": {"model_list": []}, "model": "x"}
 
         mock_request = MagicMock()
-        mock_request.body = AsyncMock(return_value=orjson.dumps(payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(payload).encode())
         mock_request.form = AsyncMock(return_value={})
         mock_request.headers = {"content-type": content_type}
         mock_request.scope = {}
@@ -1013,7 +1011,7 @@ class TestGetRequestBody:
         payload = {"k": "v"}
         mock_request = MagicMock()
         mock_request.method = "POST"
-        mock_request.body = AsyncMock(return_value=orjson.dumps(payload))
+        mock_request.body = AsyncMock(return_value=json.dumps(payload).encode())
         mock_request.headers = {"content-type": "application/json; charset=utf-8"}
         mock_request.scope = {}
 

@@ -3,10 +3,9 @@
 import json
 from typing import Any, Dict, Optional, cast
 
-import orjson
 from fastapi import APIRouter, Depends, Request, Response, UploadFile
-from fastapi.responses import ORJSONResponse
 
+from litellm.proxy.common_utils.json_utils import CompactJSONResponse, strict_json_loads
 from litellm._logging import verbose_proxy_logger
 from litellm.ocr.main import convert_file_document_to_url_document, get_mime_type
 from litellm.proxy._types import *
@@ -151,8 +150,8 @@ async def _parse_ocr_request(request: Request) -> Dict[str, Any]:
         )
 
     try:
-        data = orjson.loads(body)
-    except orjson.JSONDecodeError as e:
+        data = strict_json_loads(body)
+    except json.JSONDecodeError as e:
         raise ValueError(
             f"Invalid JSON in request body: {e}. "
             "Ensure the request body is valid JSON with Content-Type: application/json, "
@@ -197,13 +196,13 @@ async def _parse_ocr_request(request: Request) -> Dict[str, Any]:
 @router.post(
     "/v1/ocr",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["ocr"],
 )
 @router.post(
     "/ocr",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["ocr"],
 )
 async def ocr(

@@ -1,9 +1,9 @@
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import ORJSONResponse  # pyright: ignore[reportDeprecated]  # required endpoint contract
 from pydantic import TypeAdapter, ValidationError
 
+from litellm.proxy.common_utils.json_utils import CompactJSONResponse
 from litellm.exceptions import BadRequestError
 from litellm.proxy.auth.user_api_key_auth import UserAPIKeyAuth, user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
@@ -20,13 +20,13 @@ _OPTIONAL_FLOAT_ADAPTER: Final[TypeAdapter[float | None]] = TypeAdapter(float | 
 @router.post(
     "/v1/decisions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,  # pyright: ignore[reportDeprecated]  # required endpoint contract
+    response_class=CompactJSONResponse,
     tags=["decisions"],
 )
 @router.post(
     "/decisions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,  # pyright: ignore[reportDeprecated]  # required endpoint contract
+    response_class=CompactJSONResponse,
     tags=["decisions"],
 )
 async def decisions(

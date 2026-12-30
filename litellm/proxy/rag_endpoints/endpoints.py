@@ -9,10 +9,9 @@ Provides:
 import base64
 from typing import Any, Dict, Optional, Tuple
 
-import orjson
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import ORJSONResponse
 
+from litellm.proxy.common_utils.json_utils import CompactJSONResponse, strict_json_loads
 import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
@@ -313,7 +312,7 @@ async def parse_rag_ingest_request(
         # Parse JSON from 'request' form field (contains full request body as JSON)
         request_json_str = form_data.get("request")
         if request_json_str:
-            request_data = orjson.loads(request_json_str)
+            request_data = strict_json_loads(request_json_str)
             ingest_options = request_data.get("ingest_options", {})
             file_url = request_data.get("file_url")
             file_id = request_data.get("file_id")
@@ -396,13 +395,13 @@ async def parse_rag_ingest_request(
 @router.post(
     "/v1/rag/ingest",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["rag"],
 )
 @router.post(
     "/rag/ingest",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["rag"],
 )
 async def rag_ingest(
@@ -540,13 +539,13 @@ async def rag_ingest(
 @router.post(
     "/v1/rag/query",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["rag"],
 )
 @router.post(
     "/rag/query",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=CompactJSONResponse,
     tags=["rag"],
 )
 async def rag_query(

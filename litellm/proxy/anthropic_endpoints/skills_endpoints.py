@@ -4,9 +4,9 @@ Anthropic Skills API endpoints - /v1/skills
 
 from typing import Optional
 
-import orjson
 from fastapi import APIRouter, Depends, Request, Response
 
+from litellm.proxy.common_utils.json_utils import strict_json_loads
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
@@ -176,7 +176,7 @@ async def list_skills(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Use query params if not in body
     if "limit" not in data and limit is not None:
@@ -278,7 +278,7 @@ async def get_skill(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set skill_id from path parameter
     data["skill_id"] = skill_id
@@ -377,7 +377,7 @@ async def delete_skill(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set skill_id from path parameter
     data["skill_id"] = skill_id

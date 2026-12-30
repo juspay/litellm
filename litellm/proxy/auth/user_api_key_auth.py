@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Protocol, Tuple, Union, cast
 
 import fastapi
-import orjson
 from fastapi import HTTPException, Request, WebSocket, status
 from fastapi.security.api_key import APIKeyHeader
 
+from litellm.proxy.common_utils.json_utils import compact_json_dumps
 import litellm
 from litellm._logging import verbose_logger, verbose_proxy_logger
 from litellm._service_logger import ServiceLogging
@@ -254,7 +254,7 @@ async def _check_key_model_budget_with_fallback(
         request_data["model"] = fallback_model
         _safe_set_request_parsed_body(request=request, parsed_body=request_data)
         request._json = request_data  # type: ignore[attr-defined]
-        request._body = orjson.dumps(request_data)  # type: ignore[attr-defined]
+        request._body = compact_json_dumps(request_data)  # type: ignore[attr-defined]
         path_params = request.scope.get("path_params")
         if isinstance(path_params, dict) and "model" in path_params:
             path_params["model"] = fallback_model
