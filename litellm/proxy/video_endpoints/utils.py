@@ -1,7 +1,7 @@
 from typing import Any, Dict, Optional
 
-import orjson
 
+from litellm.proxy.common_utils.json_utils import strict_json_loads
 from litellm.types.videos.utils import encode_character_id_with_provider
 
 
@@ -21,7 +21,7 @@ def get_custom_provider_from_data(data: Dict[str, Any]) -> Optional[str]:
     extra_body = data.get("extra_body")
     if isinstance(extra_body, str):
         try:
-            parsed_extra_body = orjson.loads(extra_body)
+            parsed_extra_body = strict_json_loads(extra_body)
             if isinstance(parsed_extra_body, dict):
                 extra_body = parsed_extra_body
         except Exception:

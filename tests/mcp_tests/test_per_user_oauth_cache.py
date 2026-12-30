@@ -13,12 +13,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Stub out modules that aren't available in the unit-test environment
-# so we can import the targets without a full proxy stack.
-for _mod in ("orjson",):
-    if _mod not in sys.modules:
-        sys.modules[_mod] = MagicMock()
-
 from litellm.proxy._experimental.mcp_server.oauth2_token_cache import (  # noqa: E402
     MCPPerUserTokenCache,
     _compute_per_user_token_ttl,
@@ -29,7 +23,7 @@ from litellm.types.mcp_server.mcp_server_manager import MCPServer  # noqa: E402
 
 
 def _import_validate():
-    """Lazy import to avoid pulling orjson at collection time."""
+    """Lazy import to avoid pulling the proxy stack at collection time."""
     from litellm.proxy._experimental.mcp_server.discoverable_endpoints import (
         _validate_token_response,
     )

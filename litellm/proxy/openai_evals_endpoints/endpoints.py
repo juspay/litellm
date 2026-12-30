@@ -4,9 +4,9 @@ OpenAI Evals API endpoints - /v1/evals
 
 from typing import Optional
 
-import orjson
 from fastapi import APIRouter, Depends, Request, Response
 
+from litellm.proxy.common_utils.json_utils import strict_json_loads
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
@@ -74,7 +74,7 @@ async def create_eval(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Extract model for routing (header > query > body)
     # When using extra_body={"model": "..."}, the OpenAI SDK merges it into the body
@@ -164,7 +164,7 @@ async def list_evals(
 
     # Read request body (optional for GET)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Use query params if not in body
     if "limit" not in data and limit is not None:
@@ -261,7 +261,7 @@ async def get_eval(
 
     # Read request body (optional for GET)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id from path parameter
     data["eval_id"] = eval_id
@@ -351,7 +351,7 @@ async def update_eval(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id from path parameter
     data["eval_id"] = eval_id
@@ -439,7 +439,7 @@ async def delete_eval(
 
     # Read request body (optional for DELETE)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id from path parameter
     data["eval_id"] = eval_id
@@ -527,7 +527,7 @@ async def cancel_eval(
 
     # Read request body (optional for cancel)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id from path parameter
     data["eval_id"] = eval_id
@@ -626,7 +626,7 @@ async def create_run(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id from path parameter
     data["eval_id"] = eval_id
@@ -899,7 +899,7 @@ async def cancel_run(
 
     # Read request body (optional for cancel)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id and run_id from path parameters
     data["eval_id"] = eval_id
@@ -988,7 +988,7 @@ async def delete_run(
 
     # Read request body (optional for delete)
     body = await request.body()
-    data = orjson.loads(body) if body else {}
+    data = strict_json_loads(body) if body else {}
 
     # Set eval_id and run_id from path parameters
     data["eval_id"] = eval_id

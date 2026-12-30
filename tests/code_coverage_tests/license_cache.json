@@ -16,7 +16,6 @@
   "langfuse:2.45.0": "MIT",
   "prometheus_client:0.20.0": "Apache Software License 2.0",
   "ddtrace:2.19.0": "LICENSE.BSD3",
-  "orjson:3.10.12": "Apache-2.0 OR MIT",
   "apscheduler:3.10.4": "MIT",
   "fastapi-sso:0.16.0": "MIT",
   "pyjwt:2.9.0": "MIT",

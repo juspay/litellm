@@ -123,6 +123,21 @@ def test_semantic_cache_key_isolates_tenants():
     assert key_a != key_team
 
 
+def test_semantic_cache_key_reads_tenant_identity_from_litellm_metadata():
+    cache = Cache(type=LiteLLMCacheType.LOCAL)
+    cache.type = LiteLLMCacheType.VALKEY_SEMANTIC
+    messages = [{"role": "user", "content": "What color is the sky?"}]
+    key_a = cache.get_cache_key(model="gpt-4o-mini", messages=messages, litellm_metadata={"user_api_key": "hash-A"})
+    key_b = cache.get_cache_key(model="gpt-4o-mini", messages=messages, litellm_metadata={"user_api_key": "hash-B"})
+    key_a_in_litellm_params = cache.get_cache_key(
+        model="gpt-4o-mini",
+        messages=messages,
+        litellm_params={"litellm_metadata": {"user_api_key": "hash-A"}},
+    )
+    assert key_a != key_b
+    assert key_a == key_a_in_litellm_params
+
+
 def test_semantic_cache_key_still_separates_models_and_params():
     cache = _semantic_cache()
     messages = [{"role": "user", "content": "hi"}]

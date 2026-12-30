@@ -16,7 +16,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-import orjson
+import json
 import pytest
 
 from litellm.ocr.main import convert_file_document_to_url_document, get_mime_type
@@ -269,7 +269,7 @@ class TestBuildDocumentFromUpload:
 
             self._build = _build_document_from_upload
         except ImportError:
-            pytest.skip("Proxy dependencies (fastapi/orjson) not installed")
+            pytest.skip("Proxy dependencies (fastapi) not installed")
 
     def test_should_build_document_url_for_pdf(self):
         content = b"%PDF-1.4 test content"
@@ -401,17 +401,17 @@ class TestProxySecurityGuard:
             self._parse = _parse_ocr_request
             self._parse_multipart = _parse_multipart_form
         except ImportError:
-            pytest.skip("Proxy dependencies (fastapi/orjson) not installed")
+            pytest.skip("Proxy dependencies (fastapi) not installed")
 
     @pytest.mark.asyncio
     async def test_should_reject_file_type_document_in_json_body(self):
         """type='file' in a JSON body must be rejected to prevent server-side file reads."""
-        body = orjson.dumps(
+        body = json.dumps(
             {
                 "model": "mistral/mistral-ocr-latest",
                 "document": {"type": "file", "file": "/etc/passwd"},
             }
-        )
+        ).encode()
 
         mock_request = MagicMock()
         mock_request.headers = {"content-type": "application/json"}
@@ -431,7 +431,7 @@ class TestProxySecurityGuard:
                 "document_url": "https://example.com/doc.pdf",
             },
         }
-        body = orjson.dumps(expected)
+        body = json.dumps(expected).encode()
 
         mock_request = MagicMock()
         mock_request.headers = {"content-type": "application/json"}
