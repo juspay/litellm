@@ -13,6 +13,7 @@ from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     encrypt_value_helper,
 )
 from litellm.proxy.types_utils.utils import get_instance_fn
+from litellm.router_utils.thinking_effort import EFFORT_NAME_PATTERN, METADATA_KEY
 from litellm.types.utils import (
     StandardLoggingGuardrailInformation,
     StandardLoggingPayload,
@@ -388,6 +389,12 @@ def get_logging_caching_headers(request_data: Dict) -> Optional[Dict]:
 
     if "semantic-similarity" in _metadata:
         headers["x-litellm-semantic-similarity"] = str(_metadata["semantic-similarity"])
+
+    thinking_effort = _metadata.get(METADATA_KEY)
+    if isinstance(thinking_effort, dict):
+        applied_effort = thinking_effort.get("applied")
+        if isinstance(applied_effort, str) and EFFORT_NAME_PATTERN.fullmatch(applied_effort):
+            headers["x-litellm-applied-thinking-effort"] = applied_effort
 
     is_trusted_pillar_metadata = _metadata.get(TRUSTED_PILLAR_RESPONSE_HEADERS_METADATA_KEY) is True
     pillar_headers = _metadata.get("pillar_response_headers")

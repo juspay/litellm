@@ -37,7 +37,7 @@ from litellm.proxy._types import (
     UserAPIKeyAuth,
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
-from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
+from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_value_helper, encrypt_value_helper
 from litellm.proxy.management_endpoints.common_utils import _is_user_team_admin
 from litellm.proxy.management_endpoints.team_endpoints import (
     _refresh_cached_team,
@@ -48,10 +48,21 @@ from litellm.proxy.management_endpoints.team_endpoints import (
     update_team as _legacy_update_team,
 )
 from litellm.proxy.management_helpers.audit_logs import create_object_audit_log
+from litellm.proxy.management_helpers.thinking_effort_groups import (
+    GroupMember,
+    check_edit_keeps_required_options,
+    check_new_model,
+    config_members,
+    db_member,
+    merged_policy,
+    siblings_to_update,
+    with_policy,
+)
 from litellm.proxy.utils import PrismaClient
 from litellm.repositories.model_repository import ModelRepository
 from litellm.repositories.table_repositories import ModelTableRepository
 from litellm.repositories.team_repository import TeamRepository
+from litellm.router_utils.thinking_effort import EffortPolicy, group_key
 from litellm.types.proxy.management_endpoints.model_management_endpoints import (
     UpdateUsefulLinksRequest,
 )
@@ -123,7 +134,13 @@ def update_db_model(db_model: Deployment, updated_patch: updateDeployment) -> Pr
     if updated_patch.model_info:
         if "model_info" not in merged_deployment_dict:
             merged_deployment_dict["model_info"] = {}
-        merged_deployment_dict["model_info"].update(updated_patch.model_info.model_dump(exclude_none=True))
+        current_model_info = dict(merged_deployment_dict["model_info"])
+        patch_model_info = updated_patch.model_info.model_dump(exclude_none=True)
+        merged_deployment_dict["model_info"].update(patch_model_info)
+        merged_deployment_dict["model_info"] = with_policy(
+            merged_deployment_dict["model_info"],
+            merged_policy(current_model_info, patch_model_info, frozenset(updated_patch.model_info.model_fields_set)),
+        )
 
     # Honor explicit-null clears LAST, after both merges, so a model_info blob the UI
     # passes through (which today re-sends the OLD pricing on every save) cannot
@@ -165,6 +182,65 @@ def update_db_model(db_model: Deployment, updated_patch: updateDeployment) -> Pr
         prisma_compatible_model_dict["blocked"] = updated_patch.blocked
 
     return prisma_compatible_model_dict
+
+
+async def _thinking_effort_group_members(
+    model_name: str, team_id: str | None, prisma_client: PrismaClient
+) -> tuple[GroupMember, ...]:
+    from litellm.proxy.proxy_server import llm_router
+
+    rows = (
+        await _get_team_deployments(team_id=team_id, prisma_client=prisma_client)
+        if team_id
+        else await ModelRepository(prisma_client).table.find_many(where={"model_name": model_name})
+    )
+    from_db = tuple(db_member(row.model_id, row.model_name, row.model_info) for row in rows or ())
+    from_config = config_members(llm_router.model_list) if llm_router is not None else ()
+    return (*from_db, *from_config)
+
+
+def _decrypted_routing_params(db_model: Deployment) -> dict[str, object]:
+    stored = db_model.litellm_params.model_dump(exclude_none=True)
+    return {
+        key: decrypt_value_helper(
+            value=stored[key],
+            key=key,
+            exception_type="debug",
+            return_original_value=True,
+            context=f"LiteLLM_ProxyModelTable:litellm_params.{key}",
+        )
+        for key in ("model", "custom_llm_provider", "api_base", "base_url", "litellm_credential_name")
+        if key in stored
+    }
+
+
+async def _plan_thinking_effort_edit(
+    model_id: str, db_model: Deployment, patch_data: updateDeployment, prisma_client: PrismaClient
+) -> tuple[tuple[GroupMember, ...], EffortPolicy | None]:
+    current_info = db_model.model_info.model_dump(exclude_none=True)
+    current = db_member(model_id, db_model.model_name, current_info)
+    patch_info = patch_data.model_info.model_dump(exclude_none=True) if patch_data.model_info else {}
+    patched_fields = frozenset(patch_data.model_info.model_fields_set) if patch_data.model_info else frozenset()
+    new_policy = merged_policy(current_info, patch_info, patched_fields)
+
+    if new_policy is None and (patch_data.litellm_params or patch_data.model_info):
+        current_params = _decrypted_routing_params(db_model)
+        patch_params = patch_data.litellm_params.model_dump(exclude_none=True) if patch_data.litellm_params else {}
+        check_edit_keeps_required_options(
+            current_params=current_params,
+            current_info=current_info,
+            new_params={**current_params, **patch_params},
+            new_info={**current_info, **patch_info},
+        )
+
+    team_id = patch_info.get("team_id") or current_info.get("team_id")
+    new_name = _get_public_model_name(patch_data=patch_data, db_model=db_model)
+    new_key = group_key(new_name, {"team_id": team_id})
+    if new_key == current.key and new_policy == current.policy:
+        return (), new_policy
+
+    members = await _thinking_effort_group_members(new_name, team_id, prisma_client)
+    return siblings_to_update(current, new_key, new_policy, members), new_policy
 
 
 @router.patch(
@@ -255,6 +331,10 @@ async def patch_model(
                 param="blocked",
             )
 
+        effort_siblings, effort_policy = await _plan_thinking_effort_edit(
+            model_id=model_id, db_model=db_model, patch_data=patch_data, prisma_client=prisma_client
+        )
+
         # Handle team model updates with proper alias management
         update_data = await _update_team_model_in_db(
             db_model=db_model,
@@ -268,10 +348,23 @@ async def patch_model(
         update_data["updated_at"] = cast(str, get_utc_datetime())
 
         # Perform partial update
-        updated_model = await ModelRepository(prisma_client).table.update(
-            where={"model_id": model_id},
-            data=update_data,
-        )
+        if effort_siblings:
+            async with prisma_client.db.tx() as tx:
+                for sibling in effort_siblings:
+                    await tx.litellm_proxymodeltable.update(
+                        where={"model_id": sibling.model_id},
+                        data={
+                            "model_info": json.dumps(with_policy(sibling.model_info, effort_policy)),
+                            "updated_by": update_data["updated_by"],
+                            "updated_at": update_data["updated_at"],
+                        },
+                    )
+                updated_model = await tx.litellm_proxymodeltable.update(where={"model_id": model_id}, data=update_data)
+        else:
+            updated_model = await ModelRepository(prisma_client).table.update(
+                where={"model_id": model_id},
+                data=update_data,
+            )
 
         # Clear cache and reload models (uses config setting or defaults to preserving config models for DB updates)
         await clear_cache()
@@ -289,6 +382,19 @@ async def patch_model(
                 litellm_proxy_admin_name=LITELLM_PROXY_ADMIN_NAME,
             )
         )
+        for sibling in effort_siblings:
+            asyncio.create_task(
+                create_object_audit_log(
+                    object_id=sibling.model_id,
+                    action="updated",
+                    user_api_key_dict=user_api_key_dict,
+                    table_name=LitellmTableNames.PROXY_MODEL_TABLE_NAME,
+                    before_value=json.dumps({"model_info": dict(sibling.model_info)}, default=str),
+                    after_value=json.dumps({"model_info": with_policy(sibling.model_info, effort_policy)}, default=str),
+                    litellm_changed_by=user_api_key_dict.user_id,
+                    litellm_proxy_admin_name=LITELLM_PROXY_ADMIN_NAME,
+                )
+            )
 
         return updated_model
 
@@ -1276,6 +1382,15 @@ async def add_new_model(
         model_response: Optional[LiteLLM_ProxyModelTable] = None
         # update DB
         if store_model_in_db is True:
+            new_model_info = model_params.model_info.model_dump(exclude_none=True)
+            check_new_model(
+                model_name=model_params.model_name,
+                litellm_params=model_params.litellm_params.model_dump(exclude_none=True),
+                model_info={k: v for k, v in new_model_info.items() if k != "team_public_model_name"},
+                members=await _thinking_effort_group_members(
+                    model_params.model_name, model_params.model_info.team_id, prisma_client
+                ),
+            )
             """
             - store model_list in db
             - store keys separately

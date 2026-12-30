@@ -147,6 +147,7 @@ from litellm.router_utils.router_callbacks.track_deployment_metrics import (
     increment_deployment_failures_for_current_minute,
     increment_deployment_successes_for_current_minute,
 )
+from litellm.router_utils.thinking_effort import apply_thinking_effort, generic_call_surface
 from litellm.scheduler import FlowItem, Scheduler
 from litellm.types.llms.openai import (
     AllMessageValues,
@@ -1913,6 +1914,7 @@ class Router:
                 thread.start()
 
             self._update_kwargs_with_deployment(deployment=deployment, kwargs=kwargs)
+            apply_thinking_effort(kwargs=kwargs, deployment=deployment, surface="chat")
             kwargs.pop("silent_model", None)  # Ensure it's not in kwargs either
             model_name = litellm_params["model"]
             potential_model_client = self._get_client(deployment=deployment, kwargs=kwargs)
@@ -2943,6 +2945,7 @@ class Router:
                 )
 
             self._update_kwargs_with_deployment(deployment=deployment, kwargs=kwargs)
+            apply_thinking_effort(kwargs=kwargs, deployment=deployment, surface="chat")
             kwargs.pop("silent_model", None)  # Ensure it's not in kwargs either
 
             model_name = litellm_params["model"]
@@ -4633,6 +4636,14 @@ class Router:
                 raise e
 
             self._update_kwargs_with_deployment(deployment=deployment, kwargs=kwargs, function_name=function_name)
+            effort_surface = generic_call_surface(original_generic_function, kwargs)
+            if effort_surface is not None:
+                apply_thinking_effort(
+                    kwargs=kwargs,
+                    deployment=deployment,
+                    surface=effort_surface,
+                    metadata_key=_get_router_metadata_variable_name(function_name=function_name),
+                )
 
             data = deployment["litellm_params"].copy()
             model_name = data["model"]

@@ -539,6 +539,7 @@ from litellm.router import (
     LiteLLM_Params,
     ModelGroupInfo,
 )
+from litellm.router_utils.thinking_effort import config_policy_errors
 from litellm.scheduler import FlowItem, Scheduler
 from litellm.secret_managers.aws_secret_manager import load_aws_kms
 from litellm.secret_managers.google_kms import load_google_kms
@@ -4723,6 +4724,9 @@ class ProxyConfig:
 
         if redis_usage_cache is not None and router.cache.redis_cache is None:
             router._update_redis_cache(cache=redis_usage_cache)
+
+        for effort_error in config_policy_errors(model_list or []):
+            verbose_proxy_logger.error("Invalid thinking effort config: %s", effort_error)
 
         # Guardrail settings
         guardrails_v2: Optional[List[Dict]] = None

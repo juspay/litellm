@@ -386,6 +386,10 @@ class LiteLLMMessagesToCompletionTransformationHandler:
         if reasoning_effort is None:
             return
 
+        model_info = completion_kwargs.get("model_info")
+        if isinstance(model_info, dict) and model_info.get("thinking_effort_options") is not None:
+            return
+
         model = cast(str, completion_kwargs.get("model", ""))
         custom_llm_provider = completion_kwargs.get("custom_llm_provider")
 

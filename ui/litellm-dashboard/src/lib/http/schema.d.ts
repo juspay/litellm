@@ -34068,6 +34068,8 @@ export interface components {
              * @default false
              */
             db_model: boolean;
+            /** Default Thinking Effort */
+            default_thinking_effort?: string | null;
             /** Id */
             id: string | null;
             /** Sticky Weight */
@@ -34076,6 +34078,8 @@ export interface components {
             team_id?: string | null;
             /** Team Public Model Name */
             team_public_model_name?: string | null;
+            /** Thinking Effort Options */
+            thinking_effort_options?: string[] | null;
             /** Tier */
             tier?: ("free" | "paid") | null;
             /** Updated At */

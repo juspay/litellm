@@ -4,7 +4,19 @@ import { useTags } from "@/app/(dashboard)/hooks/tags/useTags";
 import { all_admin_roles, isUserTeamAdminForAnyTeam } from "@/utils/roles";
 import { Switch, Text } from "@tremor/react";
 import type { FormInstance } from "antd";
-import { Select as AntdSelect, Button, Card, Col, Form, InputNumber, Modal, Row, Tooltip, Typography, Alert } from "antd";
+import {
+  Select as AntdSelect,
+  Button,
+  Card,
+  Col,
+  Form,
+  InputNumber,
+  Modal,
+  Row,
+  Tooltip,
+  Typography,
+  Alert,
+} from "antd";
 import type { UploadProps } from "antd/es/upload";
 import React, { useEffect, useMemo, useState } from "react";
 import TeamDropdown from "../common_components/team_dropdown";
@@ -17,6 +29,9 @@ import ConditionalPublicModelName from "./conditional_public_model_name";
 import LiteLLMModelNameField from "./litellm_model_name";
 import ConnectionErrorDisplay from "./model_connection_test";
 import ProviderSpecificFields from "./provider_specific_fields";
+import ThinkingEffortFields from "./ThinkingEffortFields";
+import { isChatMode, requiresThinkingEffort } from "./thinking_effort";
+import { useExistingThinkingEffort } from "./useExistingThinkingEffort";
 import { TEST_MODES } from "./add_model_modes";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 
@@ -72,6 +87,13 @@ const AddModelForm: React.FC<AddModelFormProps> = ({
     setConnectionTestId(`test-${Date.now()}`);
     setIsResultModalVisible(true);
   };
+
+  const formProvider = Form.useWatch("custom_llm_provider", form);
+  const formMode = Form.useWatch("mode", form);
+  const formApiBase = Form.useWatch("api_base", form);
+  const formModel = Form.useWatch("model", form);
+  const isWildcard = Array.isArray(formModel) && formModel.includes("all-wildcard");
+  const existingEffortModel = useExistingThinkingEffort(form);
 
   const [isTeamOnly, setIsTeamOnly] = useState<boolean>(false);
   const [modelAccessGroups, setModelAccessGroups] = useState<string[]>([]);
@@ -296,6 +318,19 @@ const AddModelForm: React.FC<AddModelFormProps> = ({
                 >
                   <InputNumber min={0} step={0.1} style={{ width: "100%" }} placeholder="e.g. 1 for H200, 2 for B300" />
                 </Form.Item>
+                {isChatMode(formMode) && (
+                  <ThinkingEffortFields
+                    required={!isWildcard && requiresThinkingEffort(formProvider, formMode, formApiBase)}
+                  />
+                )}
+                {existingEffortModel && (
+                  <Alert
+                    message={`"${existingEffortModel}" already exists, so its thinking effort options were filled in. All servers with this name must have the same options.`}
+                    type="info"
+                    showIcon
+                    className="mb-4"
+                  />
+                )}
                 {/* Team-only Model Switch - Only show for proxy admins, not team admins */}
                 {(isAdmin || !isTeamAdmin) && (
                   <Form.Item
