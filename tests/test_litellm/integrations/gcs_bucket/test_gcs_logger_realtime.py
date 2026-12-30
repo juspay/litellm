@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 from litellm.integrations.gcs_bucket.gcs_logger import ProductionGCSLogger
-from litellm.types.utils import LiteLLMRealtimeStreamLoggingObject, Usage
+from litellm.types.utils import LiteLLMRealtimeStreamLoggingObject, ModelResponse, Usage
 
 ENV_KEYS = (
     "GCS_SUCCESS_BUCKET_NAME",
@@ -20,6 +20,7 @@ def _make_logger(monkeypatch) -> ProductionGCSLogger:
     monkeypatch.setenv("GCS_ERROR_BUCKET_NAME", "test-error")
     logger = ProductionGCSLogger()
     logger.success_bucket_name = "test-success"
+    logger.error_bucket_name = "test-error"
     logger._upload_to_gcs_async = AsyncMock()
     return logger
 
@@ -35,6 +36,7 @@ def _make_kwargs(messages):
     return {
         "model": "openai/juspay-sts",
         "messages": messages,
+        "call_type": "_arealtime",
         "litellm_params": {
             "metadata": {
                 "model_group": "openai/juspay-sts",
@@ -130,6 +132,8 @@ async def test_realtime_success_log_builds_one_session_record(monkeypatch):
     payload = await _single_upload(logger)
     assert payload["correlation_id"] == "sess_test"
     assert payload["litellm_session_id"] == "sess_test"
+    assert payload["call_type"] == "_arealtime"
+    assert payload["log_kind"] == "realtime_session"
     assert payload["model"]["requested"] == "openai/juspay-sts"
     assert payload["model"]["used"] == "juspay-multilingual-v2v"
     assert payload["conversation"]["messages"] == [
@@ -321,9 +325,12 @@ async def test_realtime_turn_logs_upload_one_object_per_turn(monkeypatch):
     payloads = [call.args[0] for call in logger._upload_to_gcs_async.await_args_list]
     assert [payload["correlation_id"] for payload in payloads] == ["resp_1", "resp_2"]
     assert [payload["turn_index"] for payload in payloads] == [1, 2]
+    assert all(payload["call_type"] == "_arealtime" for payload in payloads)
+    assert all(payload["log_kind"] == "realtime_turn" for payload in payloads)
     assert all(payload["turn_complete"] is True for payload in payloads)
     assert payloads[0]["conversation"]["messages"] == [{"role": "user", "content": "Hello"}]
-    assert payloads[0]["response"]["content"] == "Hi there."
+    assert payloads[0]["response"]["content"] == "U: Hello\nA: Hi there."
+    assert payloads[1]["response"]["content"] == "U: What is the weather?\nA: It is sunny."
     assert payloads[0]["usage"] == {
         "prompt_tokens": 10,
         "completion_tokens": 5,
@@ -394,9 +401,54 @@ async def test_realtime_turn_logs_include_tool_call_and_incomplete_turn(monkeypa
         "tool_call_id": "call_1",
         "content": "28C",
     }
+    assert payloads[0]["response"]["content"] == "U: Weather?\nA: It is 28C."
     assert payloads[1]["response"] == {}
     assert payloads[1]["turn_complete"] is False
     assert payloads[1]["correlation_id"] != "sess_tool"
+
+
+async def test_realtime_turn_response_content_keeps_user_order_and_excludes_tools(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    session_results = [
+        {"type": "session.created", "session": {"id": "sess_ua", "model": "juspay-multilingual-v2v"}}
+    ]
+    turn = _make_turn(
+        messages=[
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "First"},
+            {"role": "assistant", "content": "Partial"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "28C"},
+            {"role": "user", "content": "Second"},
+        ],
+        response={"finish_reason": "completed", "content": "Final"},
+        response_id="resp_ua",
+        results=[_response_done_event("resp_ua", text="Final")],
+    )
+    kwargs = _make_kwargs([])
+    kwargs["realtime_turn_logs"] = [turn]
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        _make_logging_object(session_results),
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    payload = logger._upload_to_gcs_async.await_args.args[0]
+    assert payload["response"]["content"] == "U: First\nU: Second\nA: Final"
+    assert payload["conversation"]["messages"] == turn["messages"]
 
 
 async def test_realtime_turn_logs_uploaded_when_response_obj_is_raw_event_list(monkeypatch):
@@ -550,6 +602,8 @@ async def test_realtime_turn_logging_disabled_falls_back_to_session_record(monke
 
     payload = await _single_upload(logger)
     assert payload["correlation_id"] == "sess_fallback"
+    assert payload["call_type"] == "_arealtime"
+    assert payload["log_kind"] == "realtime_session"
     assert payload["conversation"]["messages"] == [{"role": "user", "content": "Hello"}]
     assert "turn_index" not in payload
 
@@ -568,3 +622,61 @@ async def test_realtime_empty_turn_logs_do_not_fall_back_to_session_record(monke
     )
 
     logger._upload_to_gcs_async.assert_not_awaited()
+
+
+async def test_chat_success_log_has_call_type_and_log_kind(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    response_obj = ModelResponse(
+        id="chatcmpl_test",
+        object="chat.completion",
+        created=1234567890,
+        model="gpt-4o",
+        choices=[
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "Hello!"},
+                "finish_reason": "stop",
+            }
+        ],
+        usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    )
+    kwargs = _make_kwargs([{"role": "user", "content": "Hi"}])
+    kwargs["call_type"] = "acompletion"
+    kwargs["model"] = "gpt-4o"
+    kwargs["litellm_params"]["metadata"]["model_info"] = {"mode": "chat"}
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_success_event(
+        kwargs,
+        response_obj,
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    payload = await _single_upload(logger)
+    assert payload["call_type"] == "acompletion"
+    assert payload["log_kind"] == "chat_completion"
+    assert payload["type"] == "SUCCESS"
+
+
+async def test_failure_log_has_call_type_and_log_kind(monkeypatch):
+    logger = _make_logger(monkeypatch)
+    kwargs = _make_kwargs([{"role": "user", "content": "Hi"}])
+    kwargs["call_type"] = "_arealtime"
+    kwargs["exception"] = "boom"
+    start = datetime.now(timezone.utc)
+
+    await logger.async_log_failure_event(
+        kwargs,
+        Exception("boom"),
+        start,
+        start + timedelta(seconds=1),
+    )
+
+    logger._upload_to_gcs_async.assert_awaited_once()
+    args = logger._upload_to_gcs_async.await_args.args
+    assert args[1] == "test-error"
+    assert args[2] == "error"
+    payload = args[0]
+    assert payload["call_type"] == "_arealtime"
+    assert payload["log_kind"] == "error"

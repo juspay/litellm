@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import anyio
 import anyio.to_process
@@ -192,6 +192,71 @@ def _get_realtime_session_info(results: Any) -> Tuple[Optional[str], Optional[st
                 if raw_model:
                     model = str(raw_model)
     return session_id, model
+
+
+LogKind = Literal[
+    "realtime_turn",
+    "realtime_session",
+    "chat_completion",
+    "other",
+    "error",
+]
+
+_CHAT_COMPLETION_CALL_TYPES = frozenset(
+    {
+        CallTypes.completion.value,
+        CallTypes.acompletion.value,
+    }
+)
+
+
+def _get_call_type(kwargs: Dict[str, Any]) -> Optional[str]:
+    call_type = kwargs.get("call_type")
+    if call_type:
+        return str(call_type)
+    standard_logging_object = kwargs.get("standard_logging_object")
+    if isinstance(standard_logging_object, dict):
+        call_type = standard_logging_object.get("call_type")
+        if call_type:
+            return str(call_type)
+    return None
+
+
+def _get_success_log_kind(
+    call_type: Optional[str], *, is_realtime: bool, is_turn: bool = False
+) -> LogKind:
+    if is_realtime:
+        return "realtime_turn" if is_turn else "realtime_session"
+    if call_type in _CHAT_COMPLETION_CALL_TYPES:
+        return "chat_completion"
+    return "other"
+
+
+def _build_realtime_turn_response(turn: Dict[str, Any]) -> Dict[str, Any]:
+    """Build the response object for a per-turn realtime log.
+
+    Completed turns keep their final assistant response fields, but
+    ``response.content`` becomes an ordered U/A transcript of the turn's user
+    messages followed by the final assistant response. Intermediate assistant
+    tool-call messages and tool outputs remain only in ``conversation.messages``.
+    Incomplete turns keep ``response`` empty.
+    """
+    raw_response = turn.get("response")
+    response = dict(raw_response) if isinstance(raw_response, dict) else {}
+    if not turn.get("turn_complete"):
+        return response
+
+    content_parts: List[str] = []
+    for message in turn.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        user_text = _realtime_content_text(message.get("content"))
+        if user_text:
+            content_parts.append(f"U: {user_text}")
+
+    content_parts.append(f"A: {_realtime_content_text(response.get('content'))}")
+    response["content"] = "\n".join(content_parts)
+    return response
 
 
 def _build_realtime_session_transcript(
@@ -527,11 +592,14 @@ class ProductionGCSLogger(CustomLogger):
             timing_start = datetime.fromtimestamp(turn_started_at, tz=timezone.utc)
             timing_end = datetime.fromtimestamp(turn_ended_at, tz=timezone.utc)
 
+        call_type = _get_call_type(kwargs)
         return {
             "correlation_id": turn.get("response_id") or str(uuid.uuid4()),
             "timestamp": time.time(),
             "timestamp_iso": datetime.utcnow().isoformat(),
             "litellm_session_id": session_id,
+            "call_type": call_type,
+            "log_kind": _get_success_log_kind(call_type, is_realtime=True, is_turn=True),
             "turn_index": turn.get("turn_index"),
             "turn_complete": turn.get("turn_complete"),
             "type": "SUCCESS",
@@ -563,7 +631,7 @@ class ProductionGCSLogger(CustomLogger):
                 "tools": tools,
                 "tool_choice": tool_choice,
             },
-            "response": turn.get("response") or {},
+            "response": _build_realtime_turn_response(turn),
             "usage": usage,
             "cost": cost,
             "timing": {
@@ -643,11 +711,15 @@ class ProductionGCSLogger(CustomLogger):
             else:
                 correlation_id = getattr(response_obj, "id", None) or str(uuid.uuid4())
 
+            call_type = _get_call_type(kwargs)
+            log_kind = _get_success_log_kind(call_type, is_realtime=is_realtime)
             success_log = {
                 "correlation_id": correlation_id,
                 "timestamp": time.time(),
                 "timestamp_iso": datetime.utcnow().isoformat(),
                 "litellm_session_id": session_id,
+                "call_type": call_type,
+                "log_kind": log_kind,
                 "type": "SUCCESS",
                 "user": {
                     "email": (
@@ -792,6 +864,8 @@ class ProductionGCSLogger(CustomLogger):
                 "timestamp": time.time(),
                 "timestamp_iso": datetime.utcnow().isoformat(),
                 "litellm_session_id": session_id,
+                "call_type": _get_call_type(kwargs),
+                "log_kind": "error",
                 "type": "ERROR",
                 "user": {
                     "email": metadata.get("user_api_key_user_email"),
