@@ -17,7 +17,7 @@ These are distinct from the A2A agent registry at /v1/agents.
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -141,7 +141,7 @@ def _proxy_server_imports():
 @router.post(
     "/v1beta/agents",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
 )
 async def create_gemini_agent(
     request: Request,
@@ -213,7 +213,7 @@ async def create_gemini_agent(
 @router.get(
     "/v1beta/agents",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
 )
 async def list_gemini_agents(
     request: Request,
@@ -270,7 +270,7 @@ async def list_gemini_agents(
 @router.get(
     "/v1beta/agents/{name}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
 )
 async def get_gemini_agent(
     request: Request,
@@ -328,7 +328,7 @@ async def get_gemini_agent(
 @router.delete(
     "/v1beta/agents/{name}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
 )
 async def delete_gemini_agent(
     request: Request,
@@ -386,7 +386,7 @@ async def delete_gemini_agent(
 @router.get(
     "/v1beta/agents/{name}/versions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
 )
 async def list_gemini_agent_versions(
     request: Request,

@@ -120,6 +120,7 @@ def _token_exchange_spec(server: MCPServer, resource: str) -> Optional[ServerSpe
         config=TokenExchangeConfig(
             subject_token_type=server.subject_token_type or "urn:ietf:params:oauth:token-type:access_token",
             token_exchange_endpoint=endpoint,
+            token_exchange_endpoint_preapproved=endpoint in server.preapproved_oauth_endpoints,
             audience=server.audience,
             client_id=server.client_id,
             client_secret=SecretStr(server.client_secret),

@@ -20,6 +20,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from litellm._logging import verbose_proxy_logger
 from litellm._uuid import uuid
+from litellm.litellm_core_utils.core_helpers import truncate_error_str
+from litellm.litellm_core_utils.safe_json_dumps import safe_dumps
 from litellm.proxy._types import *
 from litellm.proxy.auth.auth_checks import can_user_call_model, get_user_object
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -53,7 +55,6 @@ from litellm.types.proxy.management_endpoints.common_daily_activity import (
     SpendAnalyticsPaginatedResponse,
 )
 from litellm.utils import _update_dictionary
-from litellm.litellm_core_utils.core_helpers import truncate_error_str
 
 router = APIRouter()
 
@@ -410,8 +411,11 @@ async def _set_object_permission(
         return None
 
     if data.object_permission is not None:
+        permission_fields = data.object_permission.model_dump(exclude_none=True)
+        if data.object_permission.mcp_tool_permissions is not None:
+            permission_fields["mcp_tool_permissions"] = safe_dumps(data.object_permission.mcp_tool_permissions)
         created_object_permission = await ObjectPermissionRepository(prisma_client).table.create(
-            data=data.object_permission.model_dump(exclude_none=True),
+            data=permission_fields,
         )
         del data.object_permission
         return created_object_permission.object_permission_id

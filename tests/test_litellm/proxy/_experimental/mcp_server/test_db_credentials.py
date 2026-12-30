@@ -13,8 +13,10 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy._experimental.mcp_server.db import (
     _decode_user_credential,
     get_user_credential,
@@ -27,10 +29,13 @@ from litellm.proxy._experimental.mcp_server.db import (
     store_user_credential,
     store_user_oauth_credential,
 )
+from litellm.proxy._types import MCPTransport
 from litellm.proxy.common_utils.encrypt_decrypt_utils import (
     decrypt_value_helper,
     encrypt_value_helper,
 )
+from litellm.types.mcp import MCPAuth
+from litellm.types.mcp_server.mcp_server_manager import MCPServer
 
 SALT_KEY = "test-salt-key-for-byok-credential-tests-1234"
 
@@ -656,6 +661,7 @@ async def test_refresh_user_oauth_token_uses_client_secret_basic(monkeypatch):
 
     server = MagicMock()
     server.token_url = "https://idp.example.com/oauth2/token"
+    server.preapproved_oauth_endpoints = frozenset({server.token_url})
     server.server_id = "srv"
     server.client_id = "cid"
     server.client_secret = "sec"
@@ -665,7 +671,7 @@ async def test_refresh_user_oauth_token_uses_client_secret_basic(monkeypatch):
     mock_response.json.return_value = {"access_token": "new-at", "expires_in": 3600}
     mock_response.raise_for_status = MagicMock()
     mock_client = AsyncMock()
-    mock_client.post.return_value = mock_response
+    mock_client.client.post.return_value = mock_response
 
     monkeypatch.setattr(db_mod, "get_async_httpx_client", lambda **kwargs: mock_client)
     monkeypatch.setattr(db_mod, "store_user_oauth_credential", AsyncMock())
@@ -681,7 +687,7 @@ async def test_refresh_user_oauth_token_uses_client_secret_basic(monkeypatch):
     )
 
     assert result is not None
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     assert kwargs["headers"]["Authorization"] == "Basic " + base64.b64encode(b"cid:sec").decode()
     assert "client_secret" not in kwargs["data"]
     assert "client_id" not in kwargs["data"]
@@ -697,6 +703,7 @@ async def test_refresh_user_oauth_token_defaults_to_client_secret_post(monkeypat
 
     server = MagicMock()
     server.token_url = "https://idp.example.com/oauth2/token"
+    server.preapproved_oauth_endpoints = frozenset({server.token_url})
     server.server_id = "srv"
     server.client_id = "cid"
     server.client_secret = "sec"
@@ -706,7 +713,7 @@ async def test_refresh_user_oauth_token_defaults_to_client_secret_post(monkeypat
     mock_response.json.return_value = {"access_token": "new-at", "expires_in": 3600}
     mock_response.raise_for_status = MagicMock()
     mock_client = AsyncMock()
-    mock_client.post.return_value = mock_response
+    mock_client.client.post.return_value = mock_response
 
     monkeypatch.setattr(db_mod, "get_async_httpx_client", lambda **kwargs: mock_client)
     monkeypatch.setattr(db_mod, "store_user_oauth_credential", AsyncMock())
@@ -721,7 +728,81 @@ async def test_refresh_user_oauth_token_defaults_to_client_secret_post(monkeypat
         cred={"refresh_token": "rt"},
     )
 
-    _, kwargs = mock_client.post.call_args
+    _, kwargs = mock_client.client.post.call_args
     assert "Authorization" not in kwargs["headers"]
     assert kwargs["data"]["client_id"] == "cid"
     assert kwargs["data"]["client_secret"] == "sec"
+
+
+def _refresh_server(token_url: str, preapproved: frozenset[str]) -> MCPServer:
+    return MCPServer(
+        server_id="srv-refresh",
+        name="srv-refresh",
+        url="https://mcp.example.com/mcp",
+        transport=MCPTransport.http,
+        auth_type=MCPAuth.oauth2,
+        client_id="cid",
+        client_secret="sec",
+        token_url=token_url,
+        preapproved_oauth_endpoints=preapproved,
+    )
+
+
+def _recording_handler(seen: list[httpx.Request], route) -> AsyncHTTPHandler:
+    def _record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return route(request)
+
+    handler = AsyncHTTPHandler()
+    handler.client = httpx.AsyncClient(transport=httpx.MockTransport(_record), follow_redirects=True)
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_refresh_user_oauth_token_does_not_follow_redirect_to_metadata(monkeypatch):
+    import litellm.proxy._experimental.mcp_server.db as db_mod
+
+    def _route(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "169.254.169.254":
+            return httpx.Response(200, json={"access_token": "imds-creds", "expires_in": 3600})
+        return httpx.Response(308, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+    seen: list[httpx.Request] = []
+    monkeypatch.setattr(db_mod, "get_async_httpx_client", lambda **kwargs: _recording_handler(seen, _route))
+    store = AsyncMock()
+    monkeypatch.setattr(db_mod, "store_user_oauth_credential", store)
+    token_url = "https://idp.example.com/oauth2/token"
+
+    result = await db_mod.refresh_user_oauth_token(
+        prisma_client=MagicMock(),
+        user_id="alice",
+        server=_refresh_server(token_url, frozenset({token_url})),
+        cred={"refresh_token": "rt"},
+    )
+
+    assert result is None
+    assert [request.url.host for request in seen] == ["idp.example.com"]
+    store.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refresh_user_oauth_token_refuses_discovered_private_token_url(monkeypatch):
+    import litellm.proxy._experimental.mcp_server.db as db_mod
+
+    seen: list[httpx.Request] = []
+    monkeypatch.setattr(
+        db_mod,
+        "get_async_httpx_client",
+        lambda **kwargs: _recording_handler(seen, lambda request: httpx.Response(200, json={"access_token": "x"})),
+    )
+    monkeypatch.setattr(db_mod, "store_user_oauth_credential", AsyncMock())
+
+    result = await db_mod.refresh_user_oauth_token(
+        prisma_client=MagicMock(),
+        user_id="alice",
+        server=_refresh_server("http://10.0.0.5/token", frozenset()),
+        cred={"refresh_token": "rt"},
+    )
+
+    assert result is None
+    assert seen == []

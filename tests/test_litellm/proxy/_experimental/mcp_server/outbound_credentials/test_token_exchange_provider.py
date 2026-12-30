@@ -4,6 +4,7 @@
 the I/O edge that maps any transport/HTTP failure to None and parses a JSON body on success.
 """
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -34,10 +35,10 @@ def _client_raising_4xx(body: object):
             raise httpx.HTTPStatusError("bad request", request=request, response=response)
 
     class _Client:
-        async def post(self, url, headers, data):
+        async def post(self, url, headers, data, follow_redirects):
             return _Resp()
 
-    return _Client()
+    return SimpleNamespace(client=_Client())
 
 
 def test_build_token_exchanger_returns_an_exchanger():
@@ -52,7 +53,7 @@ def test_build_gives_each_caller_an_independent_cache():
 @pytest.mark.asyncio
 async def test_post_returns_none_on_transport_error():
     with patch(_HTTP_CLIENT, side_effect=RuntimeError("boom")):
-        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {})
+        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {}, preapproved=True)
     assert result is None
 
 
@@ -66,11 +67,11 @@ async def test_post_parses_json_body_on_success():
             return {"access_token": "x", "expires_in": 60}
 
     class _Client:
-        async def post(self, url, headers, data):
+        async def post(self, url, headers, data, follow_redirects):
             return _Resp()
 
-    with patch(_HTTP_CLIENT, return_value=_Client()):
-        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {})
+    with patch(_HTTP_CLIENT, return_value=SimpleNamespace(client=_Client())):
+        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {}, preapproved=True)
     assert result == {"access_token": "x", "expires_in": 60}
 
 
@@ -82,7 +83,7 @@ async def test_post_maps_gateway_fault_4xx_to_client_error(code):
     # RFC 6749 5.2 gateway-fault codes must raise TokenExchangeClientError (-> 500), not the caller 401.
     with patch(_HTTP_CLIENT, return_value=_client_raising_4xx({"error": code})):
         with pytest.raises(TokenExchangeClientError):
-            await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {})
+            await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {}, preapproved=True)
 
 
 @pytest.mark.asyncio
@@ -95,7 +96,7 @@ async def test_post_maps_subject_fault_4xx_to_subject_rejected(body):
     # A subject-fault code (or an unparseable/absent error) is the caller's problem -> SubjectTokenRejected (401).
     with patch(_HTTP_CLIENT, return_value=_client_raising_4xx(body)):
         with pytest.raises(SubjectTokenRejected):
-            await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {})
+            await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {}, preapproved=True)
 
 
 @pytest.mark.asyncio
@@ -110,9 +111,9 @@ async def test_post_returns_none_on_non_object_json(payload):
             return payload
 
     class _Client:
-        async def post(self, url, headers, data):
+        async def post(self, url, headers, data, follow_redirects):
             return _Resp()
 
-    with patch(_HTTP_CLIENT, return_value=_Client()):
-        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {})
+    with patch(_HTTP_CLIENT, return_value=SimpleNamespace(client=_Client())):
+        result = await _post_exchange_endpoint("https://idp/token", {"grant_type": "x"}, {}, preapproved=True)
     assert result is None

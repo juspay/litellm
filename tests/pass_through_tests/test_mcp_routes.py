@@ -2,6 +2,12 @@
 import asyncio
 import os
 
+import pytest
+
+pytest.importorskip("langchain_mcp_adapters")
+pytest.importorskip("langchain_openai")
+pytest.importorskip("langgraph")
+
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent

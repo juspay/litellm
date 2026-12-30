@@ -1,6 +1,8 @@
 import os
 import re
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import lru_cache
 from logging import Logger
 from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple, Union
@@ -21,6 +23,25 @@ from litellm.litellm_core_utils.url_utils import (
 from litellm.proxy._types import *
 from litellm.types.router import CONFIGURABLE_CLIENTSIDE_AUTH_PARAMS
 from litellm.types.utils import CustomPricingLiteLLMParams
+
+_AUTHENTICATION_FAILURE_MARKER = "_litellm_authentication_failure"
+
+
+def mark_authentication_failure(exception: BaseException) -> None:
+    setattr(exception, _AUTHENTICATION_FAILURE_MARKER, True)
+
+
+def is_authentication_failure(exception: object) -> bool:
+    return getattr(exception, _AUTHENTICATION_FAILURE_MARKER, False) is True
+
+
+@contextmanager
+def refusals_fail_authentication() -> Generator[None, None, None]:
+    try:
+        yield
+    except Exception as e:
+        mark_authentication_failure(e)
+        raise
 
 
 def _get_request_ip_address(request: Request, use_x_forwarded_for: Optional[bool] = False) -> Optional[str]:

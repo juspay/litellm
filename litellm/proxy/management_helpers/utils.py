@@ -32,7 +32,7 @@ from litellm.proxy._types import (  # key request types; user request types; tea
 )
 from litellm.proxy.common_utils.http_parsing_utils import _read_request_body
 from litellm.proxy.common_utils.timezone_utils import get_budget_reset_time
-from litellm.proxy.utils import PrismaClient
+from litellm.proxy.utils import PrismaClient, jsonify_object
 from litellm.repositories.budget_repository import BudgetRepository
 from litellm.repositories.table_repositories import TeamMembershipRepository
 from litellm.repositories.user_repository import UserRepository
@@ -41,9 +41,7 @@ from litellm.repositories.user_repository import UserRepository
 def get_new_internal_user_defaults(user_id: str, user_email: Optional[str] = None) -> dict:
     user_info = litellm.default_internal_user_params or {}
 
-    budget_duration = user_info.get(
-        "budget_duration", litellm.internal_user_budget_duration
-    )
+    budget_duration = user_info.get("budget_duration", litellm.internal_user_budget_duration)
 
     returned_dict: SSOUserDefinedValues = {
         "models": user_info.get("models") or [],
@@ -60,9 +58,7 @@ def get_new_internal_user_defaults(user_id: str, user_email: Optional[str] = Non
             non_null_dict[k] = v
 
     if budget_duration is not None:
-        non_null_dict["budget_reset_at"] = get_budget_reset_time(
-            budget_duration=budget_duration
-        )
+        non_null_dict["budget_reset_at"] = get_budget_reset_time(budget_duration=budget_duration)
 
     return non_null_dict
 
@@ -211,7 +207,7 @@ async def _clone_team_default_budget_for_member(
     if cloned_data.get("budget_duration"):
         cloned_data["budget_reset_at"] = get_budget_reset_time(cloned_data["budget_duration"])
 
-    new_budget = await BudgetRepository(prisma_client).table.create(data=cloned_data)
+    new_budget = await BudgetRepository(prisma_client).table.create(data=jsonify_object(cloned_data))
     return new_budget.budget_id
 
 

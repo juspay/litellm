@@ -1,3 +1,4 @@
+import pytest
 import io
 import os
 import sys
@@ -27,7 +28,7 @@ def test_lunary_logging():
 
 
 def test_lunary_template():
-    import lunary
+    lunary = pytest.importorskip("lunary")
 
     try:
         template = lunary.render_template("test-template", {"question": "Hello!"})

@@ -3051,7 +3051,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-            "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+            "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             return_value=token_payload,
         ) as mock_jwt_decode:
             # Act
@@ -3075,7 +3075,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3098,7 +3098,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3116,7 +3116,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3146,7 +3146,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "mock.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=token_payload,
             ):
             # Act
@@ -3161,7 +3161,7 @@ class TestGetAppRolesFromIdToken:
         mock_token = "invalid.jwt.token"
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 side_effect=Exception("Invalid token"),
             ):
             # Act
@@ -3226,7 +3226,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             with verified_payload:
@@ -3258,7 +3258,7 @@ class TestProcessSSOJWTAccessToken:
         result = {"id": "test_user", "email": "test@example.com", "name": "Test User"}
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=sample_jwt_payload,
             ) as mock_jwt_decode:
             # Act
@@ -3297,7 +3297,7 @@ class TestProcessSSOJWTAccessToken:
         }
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             with verified_payload:
@@ -3327,7 +3327,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with None access token
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             await process_sso_jwt_access_token(
                 access_token_str=None, sso_jwt_handler=mock_jwt_handler, result=result
@@ -3340,7 +3340,7 @@ class TestProcessSSOJWTAccessToken:
 
         # Test with empty string access token
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             await process_sso_jwt_access_token(
                 access_token_str="", sso_jwt_handler=mock_jwt_handler, result=result
@@ -3360,7 +3360,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             ) as mock_jwt_decode:
             # Act
             await process_sso_jwt_access_token(
@@ -3386,7 +3386,7 @@ class TestProcessSSOJWTAccessToken:
         result = CustomOpenID(id="test_user", email="test@example.com", team_ids=[])
 
         with patch(
-            "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+            "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
             side_effect=pyjwt.exceptions.InvalidKeyError("Invalid key"),
         ) as mock_jwt_decode:
             with pytest.raises(pyjwt.exceptions.InvalidKeyError, match="Invalid key"):
@@ -3413,7 +3413,7 @@ class TestProcessSSOJWTAccessToken:
         result = CustomOpenID(id="test_user", email="test@example.com", team_ids=[])
 
         with patch(
-                "litellm.proxy.management_endpoints.ui_sso._decode_sso_jwt_unverified",
+                "litellm.proxy.management_endpoints.ui_sso._probe_sso_jwt_shape",
                 return_value=sample_jwt_payload,
             ) as mock_jwt_decode:
             # Act
@@ -6443,8 +6443,8 @@ class TestCliSsoAttributionMetadata:
         update_data = mock_prisma.db.litellm_usertable.update_many.call_args.kwargs[
             "data"
         ]
-        assert update_data["metadata"]["acme_employment_type"] == "contractor"
-        assert update_data["metadata"]["auth_provider"] == "generic"
+        persisted_metadata = json.loads(update_data["metadata"])
+        assert persisted_metadata == {"acme_employment_type": "contractor", "auth_provider": "generic"}
 
     @pytest.mark.asyncio
     async def test_cli_poll_key_returns_attribution_metadata(self, monkeypatch):
@@ -7503,39 +7503,39 @@ def _make_jwt(alg: str, payload: dict) -> str:
     return f"{header}.{claims}."
 
 
-def test_decode_sso_jwt_unverified_accepts_signed_alg():
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+def test_probe_sso_jwt_shape_accepts_signed_alg():
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     token = _make_jwt("RS256", {"sub": "user-1", "email": "user@example.com"})
-    claims = _decode_sso_jwt_unverified(token)
+    claims = _probe_sso_jwt_shape(token)
 
     assert claims["sub"] == "user-1"
 
 
-def test_decode_sso_jwt_unverified_rejects_alg_none():
+def test_probe_sso_jwt_shape_rejects_alg_none():
     import jwt as pyjwt
 
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     token = _make_jwt("none", {"sub": "attacker"})
     with pytest.raises(pyjwt.exceptions.DecodeError):
-        _decode_sso_jwt_unverified(token)
+        _probe_sso_jwt_shape(token)
 
 
-def test_decode_sso_jwt_unverified_rejects_missing_alg():
+def test_probe_sso_jwt_shape_rejects_missing_alg():
     import base64
     import json
 
     import jwt as pyjwt
 
-    from litellm.proxy.management_endpoints.ui_sso import _decode_sso_jwt_unverified
+    from litellm.proxy.management_endpoints.ui_sso import _probe_sso_jwt_shape
 
     header = base64.urlsafe_b64encode(json.dumps({"typ": "JWT"}).encode()).rstrip(b"=").decode()
     claims = base64.urlsafe_b64encode(json.dumps({"sub": "attacker"}).encode()).rstrip(b"=").decode()
     token = f"{header}.{claims}."
 
     with pytest.raises(pyjwt.exceptions.DecodeError):
-        _decode_sso_jwt_unverified(token)
+        _probe_sso_jwt_shape(token)
 
 
 @pytest.mark.asyncio
@@ -7817,3 +7817,140 @@ class TestSsoIdTokenAlgorithmAllowlist:
         with self._patch_jwks_fetch(jwks):
             claims = await _decode_sso_id_token_verified(id_token, issuer=None, audience=None)
         assert claims["sub"] == "user-1"
+
+
+class TestSsoDiscoveryJwksUriFetch:
+    _DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration"
+    _RESOLVED_IPS = {
+        "accounts.google.com": "142.250.1.84",
+        "www.googleapis.com": "142.250.1.95",
+        "keycloak.corp.internal": "10.20.30.40",
+    }
+
+    @classmethod
+    def _fake_getaddrinfo(cls, host, port, *args, **kwargs):
+        import socket
+
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (cls._RESOLVED_IPS[host], port))]
+
+    @staticmethod
+    def _response(status_code: int, payload: dict) -> MagicMock:
+        response = MagicMock()
+        response.status_code = status_code
+        response.json = MagicMock(return_value=payload)
+        return response
+
+    def _client(self, jwks_uri: str, inner_response: MagicMock) -> MagicMock:
+        discovery = self._response(200, {"jwks_uri": jwks_uri})
+        client = MagicMock()
+        client.get = AsyncMock(side_effect=[discovery, inner_response])
+        return client
+
+    def _signed_token(self):
+        import time
+
+        import jwt as pyjwt
+
+        jwks, pem = TestSsoIdTokenAlgorithmAllowlist._make_rsa_jwks()
+        token = pyjwt.encode(
+            {"sub": "user-1", "exp": int(time.time()) + 600},
+            pem,
+            algorithm="RS256",
+            headers={"kid": "key-1"},
+        )
+        return token, jwks
+
+    async def _decode(self, monkeypatch, client: MagicMock, token: str, discovery_url: str = _DISCOVERY_URL):
+        from litellm.proxy.management_endpoints.ui_sso import _decode_sso_id_token_verified
+
+        monkeypatch.setattr("litellm.litellm_core_utils.url_utils.socket.getaddrinfo", self._fake_getaddrinfo)
+        monkeypatch.setattr(litellm, "user_url_validation", True)
+        monkeypatch.setenv("GENERIC_JWKS_ENDPOINT", discovery_url)
+        with patch("litellm.proxy.management_endpoints.ui_sso.get_async_httpx_client", return_value=client):
+            return await _decode_sso_id_token_verified(token, issuer=None, audience=None)
+
+    @pytest.mark.asyncio
+    async def test_cross_origin_public_jwks_uri_is_accepted(self, monkeypatch):
+        token, jwks = self._signed_token()
+        jwks_uri = "https://www.googleapis.com/oauth2/v3/certs"
+        client = self._client(jwks_uri, self._response(200, jwks))
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+
+        claims = await self._decode(monkeypatch, client, token)
+
+        assert claims["sub"] == "user-1"
+        assert client.get.await_args_list[1].args == (jwks_uri,)
+
+    @pytest.mark.asyncio
+    async def test_private_ip_jwks_uri_is_refused_without_allowlist(self, monkeypatch):
+        from litellm.proxy._types import ProxyException
+
+        token, jwks = self._signed_token()
+        client = self._client("https://keycloak.corp.internal/certs", self._response(200, jwks))
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+
+        with pytest.raises(ProxyException) as exc_info:
+            await self._decode(monkeypatch, client, token)
+
+        assert "user_url_allowed_hosts" in exc_info.value.message
+        assert client.get.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_private_ip_jwks_uri_is_accepted_when_allowlisted(self, monkeypatch):
+        token, jwks = self._signed_token()
+        client = self._client("https://keycloak.corp.internal/certs", self._response(200, jwks))
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", ["keycloak.corp.internal"])
+
+        claims = await self._decode(monkeypatch, client, token)
+
+        assert claims["sub"] == "user-1"
+
+    @pytest.mark.asyncio
+    async def test_private_jwks_uri_on_configured_discovery_origin_is_accepted(self, monkeypatch):
+        token, jwks = self._signed_token()
+        jwks_uri = "https://keycloak.corp.internal/realms/x/protocol/openid-connect/certs"
+        client = self._client(jwks_uri, self._response(200, jwks))
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+
+        claims = await self._decode(
+            monkeypatch,
+            client,
+            token,
+            discovery_url="https://keycloak.corp.internal/realms/x/.well-known/openid-configuration",
+        )
+
+        assert claims["sub"] == "user-1"
+        assert client.get.await_args_list[1].args == (jwks_uri,)
+
+    @pytest.mark.asyncio
+    async def test_private_jwks_uri_on_other_origin_than_discovery_is_refused(self, monkeypatch):
+        from litellm.proxy._types import ProxyException
+
+        token, jwks = self._signed_token()
+        client = self._client("http://keycloak.corp.internal/certs", self._response(200, jwks))
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+
+        with pytest.raises(ProxyException, match="user_url_allowed_hosts"):
+            await self._decode(
+                monkeypatch,
+                client,
+                token,
+                discovery_url="https://keycloak.corp.internal/realms/x/.well-known/openid-configuration",
+            )
+
+        assert client.get.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_redirect_from_jwks_uri_is_not_followed(self, monkeypatch):
+        from litellm.proxy._types import ProxyException
+
+        token, _ = self._signed_token()
+        redirect = self._response(302, {})
+        client = self._client("https://www.googleapis.com/oauth2/v3/certs", redirect)
+        monkeypatch.setattr(litellm, "user_url_allowed_hosts", [])
+
+        with pytest.raises(ProxyException, match="returned status 302"):
+            await self._decode(monkeypatch, client, token)
+
+        assert client.get.await_args_list[1].kwargs == {"follow_redirects": False}
+        assert client.get.await_count == 2

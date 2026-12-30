@@ -9383,3 +9383,33 @@ async def test_apply_search_filter_gates_api_base_on_admin():
         user_api_key_dict=internal_user,
     )
     assert [m["model_info"]["id"] for m in filtered] == ["model-bedrock"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "param"),
+    [
+        ({"user": {"$computed": "admin"}}, "user"),
+        ({"tags": ["prod", {"$ne": ""}]}, "tags"),
+        ({"metadata": {"tags": {"k": "v"}}}, "metadata.tags"),
+    ],
+)
+def test_embeddings_rejects_non_conforming_spend_log_fields_before_llm_call(client_no_auth, monkeypatch, extra, param):
+    from litellm.proxy import proxy_server
+
+    monkeypatch.setenv("LITELLM_ALLOW_NO_MASTER_KEY", "true")
+
+    with mock.patch.object(
+        proxy_server.llm_router, "aembedding", return_value=example_embedding_result
+    ) as mock_aembedding:
+        rejected = client_no_auth.post("/v1/embeddings", json={"model": "vllm_embed_model", "input": "hi", **extra})
+        accepted = client_no_auth.post(
+            "/v1/embeddings",
+            json={"model": "vllm_embed_model", "input": "hi", "user": "alice", "tags": ["prod"]},
+        )
+
+    assert rejected.status_code == 400
+    assert rejected.json()["error"]["type"] == "invalid_request_error"
+    assert rejected.json()["error"]["param"] == param
+    assert accepted.status_code == 200
+    mock_aembedding.assert_called_once()
+    assert mock_aembedding.call_args.kwargs["user"] == "alice"

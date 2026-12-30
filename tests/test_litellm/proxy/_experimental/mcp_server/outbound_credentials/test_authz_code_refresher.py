@@ -17,8 +17,10 @@ class _Server:
         client_id="cid",
         client_secret="sec",
         token_endpoint_auth_method=None,
+        preapproved_oauth_endpoints=frozenset({"https://idp.example.com/token"}),
     ):
         self.token_url = token_url
+        self.preapproved_oauth_endpoints = preapproved_oauth_endpoints
         self.client_id = client_id
         self.client_secret = client_secret
         self.token_endpoint_auth_method = token_endpoint_auth_method
@@ -28,10 +30,12 @@ def _lookup(server):
     return lambda server_id: server
 
 
-def _endpoint(body, sink=None):
-    async def post(url, form, headers):
+def _endpoint(body, sink=None, preapproved_sink=None):
+    async def post(url, form, headers, *, preapproved):
         if sink is not None:
             sink.append((url, form, headers))
+        if preapproved_sink is not None:
+            preapproved_sink.append(preapproved)
         return body
 
     return post
@@ -222,3 +226,20 @@ async def test_returned_scope_overrides_prior_when_present():
     assert token is not None
     assert token.scopes == ("read",)  # a present scope replaces the prior grant
     assert persisted[0][5] == ("read",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preapproved_endpoints", "expected"),
+    [(frozenset({"https://idp.example.com/token"}), True), (frozenset(), False)],
+)
+async def test_refresh_forwards_token_url_preapproval_to_the_post(preapproved_endpoints, expected):
+    flags = []
+    refresher = AuthorizationCodeRefresher(
+        _lookup(_Server(preapproved_oauth_endpoints=preapproved_endpoints)),
+        _endpoint({"access_token": "new-at"}, preapproved_sink=flags),
+        _recording_persist([]),
+        clock=lambda: 1000.0,
+    )
+    await refresher.refresh("u", "s", OAuthToken(access_token="old", refresh_token="rt"))
+    assert flags == [expected]

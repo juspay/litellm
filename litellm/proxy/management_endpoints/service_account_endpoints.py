@@ -60,17 +60,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status
 
 from litellm._logging import verbose_proxy_logger
+from litellm.constants import LITELLM_PROXY_MASTER_KEY_ALIAS
 from litellm.litellm_core_utils.duration_parser import duration_in_seconds
 from litellm.proxy._types import (
     ApproveServiceAccountRequest,
     ApproveServiceAccountResponse,
+    LitellmUserRoles,
     RejectServiceAccountRequest,
     RequestRotationRequest,
     ServiceAccountKeyInfo,
     ServiceAccountListItem,
     ServiceAccountListResponse,
     SpecialModelNames,
-    LitellmUserRoles,
     UserAPIKeyAuth,
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -625,15 +626,26 @@ async def list_service_accounts(
             detail=f"status must be one of {sorted(valid)}",
         )
 
-    where: dict = {}
-    if status == "my_keys":
-        where = {"is_active": True, "is_key_rotation_requested": False}
-        if owner_user_id:
-            where["owner_ids"] = {"has": owner_user_id}
-    elif status == "creation_requests":
-        where = {"is_active": False, "is_key_rotation_requested": False}
-    elif status == "rotation_requests":
-        where = {"is_active": True, "is_key_rotation_requested": True}
+    can_read_all = user_api_key_dict.user_role in (
+        LitellmUserRoles.PROXY_ADMIN,
+        LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY,
+    )
+    if status in ("creation_requests", "rotation_requests") and not can_read_all:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail="Only proxy admins can list service account request queues",
+        )
+
+    scope_user_id = owner_user_id if can_read_all else user_api_key_dict.user_id
+    if status == "my_keys" and not can_read_all and scope_user_id is None:
+        return ServiceAccountListResponse(service_accounts=[])
+
+    owner_filter = {"owner_ids": {"has": scope_user_id}} if scope_user_id is not None else {}
+    where = {
+        "my_keys": {"is_active": True, "is_key_rotation_requested": False, **owner_filter},
+        "creation_requests": {"is_active": False, "is_key_rotation_requested": False},
+        "rotation_requests": {"is_active": True, "is_key_rotation_requested": True},
+    }[status]
 
     try:
         sa_rows = await prisma_client.db.litellm_serviceaccounttable.find_many(where=where)
@@ -708,11 +720,12 @@ async def request_service_account_rotation(
 
         await prisma_client.db.litellm_serviceaccounttable.update(
             where={"user_id": data.user_id},
-            data={"is_key_rotation_requested": True},
+            data={"is_key_rotation_requested": True, "requester": requester_id},
         )
         sa_for_notification = _service_account_snapshot(
             sa,
             is_key_rotation_requested=True,
+            requester=requester_id,
         )
 
         asyncio.create_task(
@@ -795,6 +808,28 @@ async def approve_service_account(
             )
 
         sa_name = getattr(sa, "name", None) or data.user_id
+
+        # Separation of duties: the approver must differ from the user who
+        # filed the request. The SA row records the requester's user_id in
+        # `requester`; an admin who is also the requester must not approve
+        # (and thereby mint/extend/receive) their own key material.
+        sa_requester = getattr(sa, "requester", None)
+        if sa_requester is None and user_api_key_dict.api_key != LITELLM_PROXY_MASTER_KEY_ALIAS:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Separation of duties: this request has no recorded requester, so only the "
+                    "master key can approve it. Otherwise reject it and have the requester re-file."
+                ),
+            )
+        if sa_requester is not None and sa_requester == user_api_key_dict.user_id:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Separation of duties: the requester of a service account "
+                    "cannot approve it. Ask another proxy admin to approve."
+                ),
+            )
 
         # On creation approval, the approver may edit the request's fields
         # before the key is issued. Apply any provided editable fields to the

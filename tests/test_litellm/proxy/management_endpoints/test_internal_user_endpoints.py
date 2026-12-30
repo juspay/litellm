@@ -1640,7 +1640,6 @@ async def _setup_new_user_service_account_mocks(mocker):
     }
 
     mock_user_created_hook = mocker.AsyncMock()
-    mock_write_audit_log = mocker.AsyncMock()
 
     mocker.patch("litellm.proxy.proxy_server.prisma_client", mock_prisma_client)
     mocker.patch("litellm.proxy.proxy_server._license_check", mock_license_check)
@@ -1651,10 +1650,6 @@ async def _setup_new_user_service_account_mocks(mocker):
     mocker.patch(
         "litellm.proxy.management_endpoints.internal_user_endpoints.UserManagementEventHooks.async_user_created_hook",
         mock_user_created_hook,
-    )
-    mocker.patch(
-        "litellm.proxy.management_endpoints.internal_user_endpoints.write_audit_log",
-        mock_write_audit_log,
     )
 
     # upsert is awaited; default MagicMock isn't awaitable.
@@ -1687,7 +1682,7 @@ async def test_new_user_creates_service_account_when_toggle_on(mocker):
         public_key=_SA_TEST_PUBLIC_KEY,  # required — issued key is GPG-encrypted to it
         requester="owner-1",
     )
-    mock_user_api_key_dict = UserAPIKeyAuth(user_id="test_admin")
+    mock_user_api_key_dict = UserAPIKeyAuth(user_id="test_admin", user_role=LitellmUserRoles.PROXY_ADMIN)
 
     await new_user(data=user_request, user_api_key_dict=mock_user_api_key_dict)
 
@@ -1735,6 +1730,43 @@ async def test_new_user_creates_service_account_when_toggle_on(mocker):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller_role, supplied_requester, expected_requester",
+    [
+        (LitellmUserRoles.ORG_ADMIN, "victim-admin", "caller-1"),
+        (LitellmUserRoles.PROXY_ADMIN, "owner-1", "owner-1"),
+        (LitellmUserRoles.PROXY_ADMIN, None, "caller-1"),
+    ],
+)
+async def test_new_user_service_account_requester_bound_to_caller_unless_proxy_admin(
+    mocker, caller_role, supplied_requester, expected_requester
+):
+    from litellm.proxy._types import NewUserRequest, UserAPIKeyAuth
+    from litellm.proxy.management_endpoints.internal_user_endpoints import new_user
+
+    mock_prisma_client = await _setup_new_user_service_account_mocks(mocker)
+    mocker.patch(
+        "litellm.proxy.management_endpoints.internal_user_endpoints._check_permissions_caller_permission",
+    )
+
+    await new_user(
+        data=NewUserRequest(
+            user_email="sa@example.com",
+            user_role="internal_user",
+            is_service_account=True,
+            owner_ids=["owner-1", "owner-2"],
+            name="my-service-account",
+            public_key=_SA_TEST_PUBLIC_KEY,
+            requester=supplied_requester,
+        ),
+        user_api_key_dict=UserAPIKeyAuth(user_id="caller-1", user_role=caller_role),
+    )
+
+    create_data = mock_prisma_client.db.litellm_serviceaccounttable.upsert.call_args.kwargs["data"]["create"]
+    assert create_data["requester"] == expected_requester
+
+
+@pytest.mark.asyncio
 async def test_new_user_service_account_creation_request_dms_owners(mocker):
     """Filing a service-account creation request DMs the requester + owners."""
     import asyncio
@@ -1774,7 +1806,10 @@ async def test_new_user_service_account_creation_request_dms_owners(mocker):
         requester="owner-1",
     )
 
-    await new_user(data=user_request, user_api_key_dict=UserAPIKeyAuth(user_id="test_admin"))
+    await new_user(
+        data=user_request,
+        user_api_key_dict=UserAPIKeyAuth(user_id="test_admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
     await asyncio.sleep(0)
 
     sent_to = [call.kwargs["user_email"] for call in slack_instance.send_dm.await_args_list]
@@ -1839,7 +1874,10 @@ async def test_new_user_service_account_creation_request_continues_when_requeste
         requester="requester-1",
     )
 
-    await new_user(data=user_request, user_api_key_dict=UserAPIKeyAuth(user_id="test_admin"))
+    await new_user(
+        data=user_request,
+        user_api_key_dict=UserAPIKeyAuth(user_id="test_admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
     await asyncio.sleep(0)
 
     sent_to = [call.kwargs["user_email"] for call in slack_instance.send_dm.await_args_list]

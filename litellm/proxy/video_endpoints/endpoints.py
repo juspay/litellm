@@ -1,10 +1,10 @@
+import json
 #### Video Endpoints #####
 
 from typing import Any, Dict, Optional
 
-import orjson
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm.proxy._types import *
 from litellm.proxy.auth.user_api_key_auth import UserAPIKeyAuth, user_api_key_auth
@@ -32,13 +32,13 @@ router = APIRouter()
 @router.post(
     "/v1/videos",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.post(
     "/videos",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_generation(
@@ -118,13 +118,13 @@ async def video_generation(
 @router.get(
     "/v1/videos",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.get(
     "/videos",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_list(
@@ -203,13 +203,13 @@ async def video_list(
 @router.get(
     "/v1/videos/{video_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.get(
     "/videos/{video_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_status(
@@ -406,13 +406,13 @@ async def video_content(
 @router.post(
     "/v1/videos/{video_id}/remix",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.post(
     "/videos/{video_id}/remix",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_remix(
@@ -453,7 +453,7 @@ async def video_remix(
 
     # Read request body
     body = await request.body()
-    data = orjson.loads(body)
+    data = json.loads(body)
     data["video_id"] = video_id
 
     decoded = decode_video_id_with_provider(video_id)
@@ -509,13 +509,13 @@ async def video_remix(
 @router.post(
     "/v1/videos/characters",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.post(
     "/videos/characters",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_create_character(
@@ -612,13 +612,13 @@ async def video_create_character(
 @router.get(
     "/v1/videos/characters/{character_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.get(
     "/videos/characters/{character_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_get_character(
@@ -718,13 +718,13 @@ async def video_get_character(
 @router.post(
     "/v1/videos/edits",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.post(
     "/videos/edits",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_edit(
@@ -761,7 +761,7 @@ async def video_edit(
     )
 
     body = await request.body()
-    data = orjson.loads(body)
+    data = json.loads(body)
 
     # Extract video_id from nested video object
     video_ref = data.pop("video", {})
@@ -818,13 +818,13 @@ async def video_edit(
 @router.post(
     "/v1/videos/extensions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 @router.post(
     "/videos/extensions",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["videos"],
 )
 async def video_extension(
@@ -861,7 +861,7 @@ async def video_extension(
     )
 
     body = await request.body()
-    data = orjson.loads(body)
+    data = json.loads(body)
 
     # Extract video_id from nested video object
     video_ref = data.pop("video", {})

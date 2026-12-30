@@ -19,7 +19,6 @@ from typing import (
 
 import anyio
 import httpx
-import orjson
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
@@ -278,7 +277,7 @@ async def _parse_event_data_for_error(event_line: Union[str, bytes]) -> Optional
         if not json_str or json_str == "[DONE]":  # handle empty data or [DONE] message
             return None
         try:
-            data = orjson.loads(json_str)
+            data = json.loads(json_str)
             if isinstance(data, dict) and "error" in data and isinstance(data["error"], dict):
                 error_code_raw = data["error"].get("code")
                 error_code: Optional[int] = None
@@ -300,7 +299,7 @@ async def _parse_event_data_for_error(event_line: Union[str, bytes]) -> Optional
                     return error_code
                 elif error_code_raw is not None:  # Log if original code was present but not valid
                     verbose_proxy_logger.warning(f"Error has invalid or non-convertible code: {error_code_raw}")
-        except (orjson.JSONDecodeError, json.JSONDecodeError):
+        except json.JSONDecodeError:
             # not a known error chunk
             pass
     return None
@@ -332,12 +331,12 @@ def _extract_error_from_sse_chunk(event_line: Union[str, bytes]) -> dict:
             return default_error
 
         try:
-            data = orjson.loads(json_str)
+            data = json.loads(json_str)
             if isinstance(data, dict) and "error" in data:
                 error_obj = data["error"]
                 if isinstance(error_obj, dict):
                     return error_obj
-        except (orjson.JSONDecodeError, json.JSONDecodeError):
+        except json.JSONDecodeError:
             pass
 
     return default_error

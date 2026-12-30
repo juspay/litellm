@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Button, Dropdown, Tabs } from "antd";
-import { DownOutlined, PlusOutlined, CodeOutlined } from "@ant-design/icons";
+import { DownOutlined, PlusOutlined } from "@ant-design/icons";
 import { getGuardrailsList, deleteGuardrailCall } from "./networking";
 import AddGuardrailForm from "./guardrails/add_guardrail_form";
 import GuardrailTable from "./guardrails/guardrail_table";
@@ -11,7 +11,6 @@ import NotificationsManager from "./molecules/notifications_manager";
 import { Guardrail, GuardrailDefinitionLocation } from "./guardrails/types";
 import DeleteResourceModal from "./common_components/DeleteResourceModal";
 import { getGuardrailLogoAndName } from "./guardrails/guardrail_info_helpers";
-import { CustomCodeModal } from "./guardrails/custom_code";
 import GuardrailGarden from "./guardrails/guardrail_garden";
 import { TeamGuardrailsTab } from "./guardrails/TeamGuardrailsTab";
 
@@ -41,7 +40,6 @@ interface GuardrailsResponse {
 const GuardrailsPanel: React.FC<GuardrailsPanelProps> = ({ accessToken, userRole }) => {
   const [guardrailsList, setGuardrailsList] = useState<Guardrail[]>([]);
   const [isAddModalVisible, setIsAddModalVisible] = useState(false);
-  const [isCustomCodeModalVisible, setIsCustomCodeModalVisible] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [guardrailToDelete, setGuardrailToDelete] = useState<Guardrail | null>(null);
@@ -76,19 +74,8 @@ const GuardrailsPanel: React.FC<GuardrailsPanelProps> = ({ accessToken, userRole
     setIsAddModalVisible(true);
   };
 
-  const handleAddCustomCodeGuardrail = () => {
-    if (selectedGuardrailId) {
-      setSelectedGuardrailId(null);
-    }
-    setIsCustomCodeModalVisible(true);
-  };
-
   const handleCloseModal = () => {
     setIsAddModalVisible(false);
-  };
-
-  const handleCloseCustomCodeModal = () => {
-    setIsCustomCodeModalVisible(false);
   };
 
   const handleSuccess = () => {
@@ -156,12 +143,6 @@ const GuardrailsPanel: React.FC<GuardrailsPanelProps> = ({ accessToken, userRole
                                 label: "Add Provider Guardrail",
                                 onClick: handleAddGuardrail,
                               },
-                              {
-                                key: "custom_code",
-                                icon: <CodeOutlined />,
-                                label: "Create Custom Code Guardrail",
-                                onClick: handleAddCustomCodeGuardrail,
-                              },
                             ],
                           }}
                           trigger={["click"]}
@@ -195,13 +176,6 @@ const GuardrailsPanel: React.FC<GuardrailsPanelProps> = ({ accessToken, userRole
                       <AddGuardrailForm
                         visible={isAddModalVisible}
                         onClose={handleCloseModal}
-                        accessToken={accessToken}
-                        onSuccess={handleSuccess}
-                      />
-
-                      <CustomCodeModal
-                        visible={isCustomCodeModalVisible}
-                        onClose={handleCloseCustomCodeModal}
                         accessToken={accessToken}
                         onSuccess={handleSuccess}
                       />

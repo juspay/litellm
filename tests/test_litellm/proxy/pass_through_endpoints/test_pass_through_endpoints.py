@@ -3942,3 +3942,88 @@ async def test_pass_through_request_internal_failure_still_raises_proxy_exceptio
 
     assert int(exc_info.value.code) == 500
     assert "auth backend unavailable" in exc_info.value.message
+
+
+def _adapter_request(body: bytes) -> Request:
+    chunks = iter((body,))
+
+    async def receive():
+        return {"type": "http.request", "body": next(chunks, b""), "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/adapter",
+        "headers": [(b"content-type", b"application/json")],
+        "query_string": b"",
+    }
+    return Request(scope, receive)
+
+
+def _stub_adapter_dependencies(monkeypatch) -> AsyncMock:
+    from fastapi import HTTPException
+
+    add_litellm_data = AsyncMock(side_effect=HTTPException(status_code=418, detail="stop after the body is read"))
+    proxy_logging = MagicMock()
+    proxy_logging.post_call_failure_hook = AsyncMock()
+    monkeypatch.setattr("litellm.proxy.proxy_server.proxy_logging_obj", proxy_logging)
+    monkeypatch.setattr("litellm.proxy.proxy_server.add_litellm_data_to_request", add_litellm_data)
+    monkeypatch.setattr("litellm.proxy.proxy_server.llm_router", None)
+    monkeypatch.setattr("litellm.proxy.proxy_server.user_model", None)
+    monkeypatch.setattr("litellm.proxy.proxy_server.general_settings", {})
+    return add_litellm_data
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_pass_through_endpoint_reads_the_body_auth_read(monkeypatch):
+    from fastapi import Response
+
+    from litellm.proxy._types import ProxyException, UserAPIKeyAuth
+    from litellm.proxy.common_utils.http_parsing_utils import (
+        _read_request_body,
+        _safe_get_request_parsed_body,
+    )
+    from litellm.proxy.pass_through_endpoints.pass_through_endpoints import (
+        chat_completion_pass_through_endpoint,
+    )
+
+    add_litellm_data = _stub_adapter_dependencies(monkeypatch)
+    fields = {"model": "model-a", "messages": [{"role": "user", "content": "hi"}]}
+    request = _adapter_request(json.dumps(fields).encode("utf-16"))
+    auth_read = await _read_request_body(request)
+
+    with pytest.raises(ProxyException) as exc_info:
+        await chat_completion_pass_through_endpoint(
+            fastapi_response=Response(),
+            request=request,
+            adapter_id="anthropic",
+            user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+        )
+
+    assert exc_info.value.code == "418"
+    assert add_litellm_data.call_args.kwargs["data"] == {**auth_read, "adapter_id": "anthropic"}
+    assert _safe_get_request_parsed_body(request) == fields
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_pass_through_endpoint_refuses_a_python_literal_body(monkeypatch):
+    from fastapi import Response
+
+    from litellm.proxy._types import ProxyException, UserAPIKeyAuth
+    from litellm.proxy.pass_through_endpoints.pass_through_endpoints import (
+        chat_completion_pass_through_endpoint,
+    )
+
+    add_litellm_data = _stub_adapter_dependencies(monkeypatch)
+    request = _adapter_request(b"{'model': 'model-a', 'api_base': 'http://elsewhere'}")
+
+    with pytest.raises(ProxyException) as exc_info:
+        await chat_completion_pass_through_endpoint(
+            fastapi_response=Response(),
+            request=request,
+            adapter_id="anthropic",
+            user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+        )
+
+    assert exc_info.value.code == "400"
+    add_litellm_data.assert_not_called()

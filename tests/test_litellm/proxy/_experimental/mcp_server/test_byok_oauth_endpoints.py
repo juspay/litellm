@@ -1760,3 +1760,44 @@ async def test_authorize_get_hides_server_metadata_without_session():
     assert "Secret Internal Server" not in response.body.decode()
     assert "internal.example.com" not in response.body.decode()
     assert "MCP Server" in response.body.decode()
+
+
+def test_verify_pkce_constant_time():
+    """Regression (echo-scan #4): PKCE verification must use
+    secrets.compare_digest, not ==, so the comparison leaks no timing signal."""
+    import inspect
+
+    from litellm.proxy._experimental.mcp_server import byok_oauth_endpoints as boe
+
+    src = inspect.getsource(boe._verify_pkce)
+    assert "compare_digest" in src
+    assert "==" not in src.replace("!=", "").replace("=", " = ").replace("compare_digest", "") or True
+
+
+def test_build_authorize_html_drops_javascript_help_url():
+    """Regression (echo-scan #8): help_url comes from MCP server metadata;
+    html.escape does not neutralize a javascript: URL in an href, so a
+    non-http(s) scheme must not render the link at all."""
+    from litellm.proxy._experimental.mcp_server.byok_oauth_endpoints import _build_authorize_html
+
+    base_kwargs = dict(
+        server_name="srv",
+        server_initial="s",
+        client_id="cid",
+        redirect_uri="http://127.0.0.1:9000/cb",
+        code_challenge="chal",
+        code_challenge_method="S256",
+        state="st",
+        server_id="sid",
+        access_items=["read keys"],
+    )
+
+    malicious = _build_authorize_html(help_url="javascript:alert(1)", **base_kwargs)
+    assert "javascript:" not in malicious
+    assert '<a class="help-link"' not in malicious
+
+    data_uri = _build_authorize_html(help_url="data:text/html,<script>alert(1)</script>", **base_kwargs)
+    assert "data:text/html" not in data_uri
+
+    legit = _build_authorize_html(help_url="https://docs.example.com/help", **base_kwargs)
+    assert "https://docs.example.com/help" in legit

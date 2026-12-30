@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -457,7 +457,7 @@ def register_container_file_endpoints(router: APIRouter) -> None:
         # Register routes
         route_method = getattr(router, method)
 
-        # For binary endpoints, don't use ORJSONResponse
+        # For binary endpoints, don't use JSONResponse
         if returns_binary:
             # Register both /v1/... and /... paths without JSON response class
             route_method(
@@ -476,13 +476,13 @@ def register_container_file_endpoints(router: APIRouter) -> None:
             route_method(
                 f"/v1{path}",
                 dependencies=[Depends(user_api_key_auth)],
-                response_class=ORJSONResponse,
+                response_class=JSONResponse,
                 tags=["containers"],
             )(handler)
 
             route_method(
                 path,
                 dependencies=[Depends(user_api_key_auth)],
-                response_class=ORJSONResponse,
+                response_class=JSONResponse,
                 tags=["containers"],
             )(handler)

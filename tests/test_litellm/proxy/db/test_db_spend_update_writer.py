@@ -1386,6 +1386,40 @@ async def test_update_database_creates_single_task():
         assert mock_create_task.call_count == 1
 
 
+@pytest.mark.asyncio
+async def test_update_database_without_db_client_skips_spend_log_column_conformance():
+    db_writer = DBSpendUpdateWriter()
+    db_writer._insert_spend_log_to_db = AsyncMock()
+    db_writer._batch_database_updates = AsyncMock()
+
+    with (
+        patch("litellm.proxy.proxy_server.disable_spend_logs", False),
+        patch("litellm.proxy.proxy_server.prisma_client", None),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
+        patch("litellm.proxy.proxy_server.litellm_proxy_budget_name", "test-budget"),
+        patch(
+            "litellm.proxy.db.db_spend_update_writer.conform_spend_log_columns",
+            side_effect=RuntimeError("prisma client not generated"),
+        ),
+        patch("litellm.proxy.db.db_spend_update_writer.asyncio.create_task") as mock_create_task,
+    ):
+        await db_writer.update_database(
+            token="test-token",
+            user_id="test-user",
+            end_user_id="test-end-user",
+            start_time=datetime.now(),
+            end_time=datetime.now(),
+            team_id="test-team",
+            org_id="test-org",
+            completion_response=MagicMock(),
+            response_cost=0.1,
+            kwargs={"model": "gpt-4", "custom_llm_provider": "openai"},
+        )
+
+    db_writer._insert_spend_log_to_db.assert_awaited_once()
+    assert mock_create_task.call_count == 1
+
+
 @pytest.mark.parametrize(
     "request_model,payload_model,payload_model_group,expected_skip_spend_counters",
     [
@@ -1882,3 +1916,131 @@ async def test_update_database_does_not_deepcopy_on_request_path():
     fake_payload["nested"]["a"] = 999
     assert batch_payload["model"] == "gpt-4"
     assert batch_payload["nested"]["a"] == 1
+
+
+@pytest.mark.asyncio
+async def test_daily_tag_transaction_drops_non_string_tags():
+    writer = DBSpendUpdateWriter()
+    mock_prisma = MagicMock()
+    mock_prisma.get_request_status = MagicMock(return_value="success")
+    payload = {
+        "request_id": "req-1",
+        "request_tags": json.dumps(["prod-tag", {"not": {"equals": "x"}}, ["nested"], 7, "test-tag"]),
+        "user": "test-user",
+        "startTime": "2024-01-01T00:00:00",
+        "api_key": "test-key",
+        "model": "gpt-4",
+        "custom_llm_provider": "openai",
+        "model_group": "gpt-4-group",
+        "prompt_tokens": 100,
+        "completion_tokens": 50,
+        "spend": 0.05,
+        "metadata": '{"usage_object": {}}',
+    }
+    writer.daily_tag_spend_update_queue.add_update = AsyncMock()
+
+    await writer.add_spend_log_transaction_to_daily_tag_transaction(payload=payload, prisma_client=mock_prisma)
+
+    queued_tags = [
+        transaction["tag"]
+        for queued in writer.daily_tag_spend_update_queue.add_update.call_args_list
+        for transaction in queued.kwargs["update"].values()
+    ]
+    assert queued_tags == ["prod-tag", "test-tag"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_tags", ['{"not": "a list"}', "not json", '"prod-tag"'])
+async def test_daily_tag_transaction_skips_tags_that_are_not_a_list(request_tags):
+    writer = DBSpendUpdateWriter()
+    mock_prisma = MagicMock()
+    mock_prisma.get_request_status = MagicMock(return_value="success")
+    payload = {
+        "request_id": "req-1",
+        "request_tags": request_tags,
+        "user": "test-user",
+        "startTime": "2024-01-01T00:00:00",
+        "api_key": "test-key",
+        "model": "gpt-4",
+        "custom_llm_provider": "openai",
+        "model_group": "gpt-4-group",
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+        "spend": 0.0,
+        "metadata": "{}",
+    }
+    writer.daily_tag_spend_update_queue.add_update = AsyncMock()
+
+    await writer.add_spend_log_transaction_to_daily_tag_transaction(payload=payload, prisma_client=mock_prisma)
+
+    writer.daily_tag_spend_update_queue.add_update.assert_not_called()
+
+
+def test_tool_registry_enqueue_nulls_non_string_user_agent_and_key_alias():
+    writer = DBSpendUpdateWriter()
+    injected = {"not": {"equals": "x"}}
+    kwargs = {
+        "litellm_params": {"metadata": {"user_agent": injected, "user_api_key_alias": injected}},
+        "tools": [{"type": "function", "function": {"name": "get_weather"}}],
+    }
+
+    writer._enqueue_tool_registry_upsert(kwargs=kwargs, completion_response=None, hashed_token="hashed")
+
+    queued = writer.tool_discovery_queue.flush()
+    assert [(item["tool_name"], item["user_agent"], item["key_alias"]) for item in queued] == [
+        ("get_weather", None, None)
+    ]
+
+
+def test_tool_registry_enqueue_keeps_string_user_agent_and_key_alias():
+    writer = DBSpendUpdateWriter()
+    kwargs = {
+        "litellm_params": {"metadata": {"user_agent": "curl/8.7.1", "user_api_key_alias": "my-key"}},
+        "tools": [{"type": "function", "function": {"name": "get_weather"}}],
+    }
+
+    writer._enqueue_tool_registry_upsert(kwargs=kwargs, completion_response=None, hashed_token="hashed")
+
+    queued = writer.tool_discovery_queue.flush()
+    assert [(item["tool_name"], item["user_agent"], item["key_alias"]) for item in queued] == [
+        ("get_weather", "curl/8.7.1", "my-key")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_insert_spend_log_to_db_conforms_container_values_before_queueing():
+    from litellm.proxy.spend_tracking.spend_tracking_utils import get_logging_payload
+
+    now = datetime.now(timezone.utc)
+    payload = get_logging_payload(
+        kwargs={
+            "model": "openai/gpt-4o-mini",
+            "call_type": "acompletion",
+            "litellm_params": {
+                "metadata": {
+                    "user_api_key": "sk-test",
+                    "user_api_key_user_id": {"$computed": "admin"},
+                    "user_api_key_team_id": ["team-a"],
+                }
+            },
+        },
+        response_obj={
+            "id": "chatcmpl-conform",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+        start_time=now,
+        end_time=now,
+    )
+    prisma_client = MagicMock()
+    prisma_client.spend_log_transactions = []
+    prisma_client._spend_log_transactions_lock = asyncio.Lock()
+
+    await DBSpendUpdateWriter()._insert_spend_log_to_db(payload=payload, prisma_client=prisma_client)
+
+    assert len(prisma_client.spend_log_transactions) == 1
+    queued = prisma_client.spend_log_transactions[0]
+    assert queued["user"] is None
+    assert queued["team_id"] is None
+    assert queued["request_id"] == "chatcmpl-conform"
+    assert queued["model"] == "openai/gpt-4o-mini"
+    assert queued["total_tokens"] == 2

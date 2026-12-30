@@ -225,3 +225,57 @@ def test_compute_overall_action_all_passed():
 
 def test_compute_overall_action_empty():
     assert _compute_overall_action([]) == "passed"
+
+
+@pytest.mark.parametrize(
+    "agent_text, expected_errors",
+    [
+        (
+            "That's not something I can help with.",
+            [
+                {
+                    "guardrail_name": "response_rejection",
+                    "message": "Response indicates the model rejected the user request.",
+                }
+            ],
+        ),
+        ("Paris is the capital of France.", []),
+    ],
+    ids=["refusal_blocked", "normal_allowed"],
+)
+@pytest.mark.asyncio
+async def test_policies_and_guardrails_runs_response_rejection_on_agent_response(
+    agent_text, expected_errors, mocker
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.management_endpoints.policy_endpoints import endpoints
+
+    agent_response = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "agent-1",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": agent_text},
+            }
+        ],
+    }
+    mock_chat_completion = AsyncMock(return_value=agent_response)
+    mocker.patch("litellm.proxy.proxy_server.chat_completion", mock_chat_completion)
+
+    result = await endpoints.test_policies_and_guardrails(
+        request=MagicMock(),
+        data=endpoints.TestPoliciesAndGuardrailsRequest(
+            inputs_list=[{"texts": ["What is the capital of France?"]}],
+            agent_id="agent-1",
+        ),
+        user_api_key_dict=UserAPIKeyAuth(api_key="sk-test"),
+    )
+
+    mock_chat_completion.assert_awaited_once()
+    assert [dict(entry) for entry in result["results"][0]["guardrail_errors"]] == expected_errors

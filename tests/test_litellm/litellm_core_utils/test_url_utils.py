@@ -439,6 +439,36 @@ class TestValidationMasterSwitch:
         assert calls and calls[0][1].get("follow_redirects") is False
         assert calls[0][1].get("headers", {}).get("Host") == "example.com"
 
+    @pytest.mark.parametrize("helper", ["async_safe_post", "async_safe_get"])
+    def test_async_safe_fetch_resolves_dns_off_the_event_loop(self, monkeypatch, helper):
+        import asyncio
+
+        monkeypatch.setattr(litellm, "user_url_validation", True)
+        loop_running_during_validation = []
+
+        def fake_resolve(url):
+            try:
+                asyncio.get_running_loop()
+                loop_running_during_validation.append(True)
+            except RuntimeError:
+                loop_running_during_validation.append(False)
+            return "http://93.184.216.34/path", "example.com"
+
+        class FakeResponse:
+            is_redirect = False
+
+        class FakeAsyncClient:
+            async def post(self, url, **kwargs):
+                return FakeResponse()
+
+            async def get(self, url, **kwargs):
+                return FakeResponse()
+
+        monkeypatch.setattr(url_utils, "validate_url", fake_resolve)
+
+        asyncio.run(getattr(url_utils, helper)(FakeAsyncClient(), "http://example.com/path"))
+        assert loop_running_during_validation == [False]
+
     def test_enabled_still_blocks(self, monkeypatch):
         monkeypatch.setattr(litellm, "user_url_validation", True)
         with pytest.raises(SSRFError):

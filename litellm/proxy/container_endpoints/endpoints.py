@@ -3,7 +3,7 @@
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy._types import *
@@ -28,13 +28,13 @@ router = APIRouter()
 @router.post(
     "/v1/containers",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 @router.post(
     "/containers",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 async def create_container(
@@ -160,13 +160,13 @@ async def create_container(
 @router.get(
     "/v1/containers",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 @router.get(
     "/containers",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 async def list_containers(
@@ -263,13 +263,13 @@ async def list_containers(
 @router.get(
     "/v1/containers/{container_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 @router.get(
     "/containers/{container_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 async def retrieve_container(
@@ -368,13 +368,13 @@ async def retrieve_container(
 @router.delete(
     "/v1/containers/{container_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 @router.delete(
     "/containers/{container_id}",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["containers"],
 )
 async def delete_container(

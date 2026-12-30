@@ -1,10 +1,10 @@
+import json
 import asyncio
 import traceback
 from typing import List
 
-import orjson
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, status
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 import litellm
 from litellm._logging import verbose_proxy_logger
@@ -50,19 +50,19 @@ async def batch_to_bytesio(
 @router.post(
     "/v1/images/generations",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["images"],
 )
 @router.post(
     "/images/generations",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["images"],
 )
 @router.post(
     "/openai/deployments/{model:path}/images/generations",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["images"],
 )  # azure compatible endpoint
 async def image_generation(
@@ -83,9 +83,8 @@ async def image_generation(
 
     data = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
         body = await request.body()
-        data = orjson.loads(body)
+        data = json.loads(body)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -222,7 +221,7 @@ async def image_generation(
 @router.post(
     "/openai/deployments/{model:path}/images/edits",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["images"],
 )  # azure compatible endpoint
 async def image_edit_api(

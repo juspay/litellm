@@ -196,6 +196,7 @@ class TokenExchangeConfig(BaseModel):
     kind: Literal[AuthSpecKind.token_exchange] = AuthSpecKind.token_exchange
     subject_token_type: str = "urn:ietf:params:oauth:token-type:access_token"
     token_exchange_endpoint: str | None = None
+    token_exchange_endpoint_preapproved: bool = False
     audience: str | None = None
     client_id: str | None = None
     client_secret: SecretStr | None = None

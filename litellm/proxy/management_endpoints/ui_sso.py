@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import inspect
+import json
 import os
 import re
 import secrets
@@ -453,7 +454,8 @@ def build_cli_sso_attribution_metadata(
         if not _is_safe_cli_sso_scalar_claim_value(raw_value):
             continue
 
-        _set_nested_metadata_value(metadata=metadata, key_path=dest_key, value=raw_value)
+        value = raw_value.replace("\x00", "") if isinstance(raw_value, str) else raw_value
+        _set_nested_metadata_value(metadata=metadata, key_path=dest_key, value=value)
 
     return metadata
 
@@ -504,7 +506,7 @@ async def _persist_cli_sso_user_metadata(
         )
         await UserRepository(prisma_client).table.update_many(
             where={"user_id": user_id},
-            data={"metadata": merged_metadata},
+            data={"metadata": json.dumps(merged_metadata)},
         )
         verbose_proxy_logger.info(
             f"Persisted CLI SSO attribution metadata for user {user_id}: "
@@ -689,13 +691,17 @@ async def cli_sso_complete(request: Request, login_id: str):
     return HTMLResponse(content=html_content, status_code=200)
 
 
-def _decode_sso_jwt_unverified(token: str) -> dict:
+def _probe_sso_jwt_shape(token: str) -> dict:
     """
     Decode an SSO provider's JWT without signature verification.
 
-    Signature trust comes from the provider's token endpoint over TLS
-    (fastapi_sso), not from us verifying it. But an unsecured token
-    (alg=none) can be forged by anyone, so reject those outright.
+    PROBE ONLY — never use the returned claims for identity, role, or team
+    resolution. Signature trust comes from the provider's token endpoint
+    over TLS (fastapi_sso), not from us verifying it, so the only permitted
+    use is checking whether a token is a well-formed, secured-alg JWT before
+    attempting real signature verification. Identity-bearing claims must go
+    through _decode_sso_id_token_verified. Rejects alg=none outright since
+    those can be forged by anyone.
     """
     unverified_header = jwt.get_unverified_header(token)
     if unverified_header.get("alg") in (None, "none"):
@@ -704,6 +710,16 @@ def _decode_sso_jwt_unverified(token: str) -> dict:
 
 
 _SSO_ID_TOKEN_SIGNATURE_ALGORITHMS = frozenset(JWTHandler.SUPPORTED_JWT_ALGORITHMS)
+
+
+def _is_same_origin(candidate_url: str, expected_url: str) -> bool:
+    from litellm.litellm_core_utils.url_utils import assert_same_origin
+
+    try:
+        assert_same_origin(candidate_url, expected_url)
+    except ValueError:
+        return False
+    return True
 
 
 async def _decode_sso_id_token_verified(
@@ -766,7 +782,23 @@ async def _decode_sso_id_token_verified(
                 param="id_token_verification",
                 code=status.HTTP_401_UNAUTHORIZED,
             )
-        inner = await client.get(inner_jwks_uri)
+        from litellm.litellm_core_utils.url_utils import async_validate_outbound_url
+
+        try:
+            if not _is_same_origin(inner_jwks_uri, jwks_url):
+                await async_validate_outbound_url(inner_jwks_uri)
+        except ValueError as e:
+            raise ProxyException(
+                message=(
+                    f"Discovery document {jwks_url} advertised a jwks_uri ({inner_jwks_uri}) that failed "
+                    f"outbound URL validation: {e}. If this is a legitimate internal IdP, add its host to "
+                    "`user_url_allowed_hosts` in general_settings."
+                ),
+                type=ProxyErrorTypes.auth_error,
+                param="id_token_verification",
+                code=status.HTTP_401_UNAUTHORIZED,
+            ) from e
+        inner = await client.get(inner_jwks_uri, follow_redirects=False)
         if inner.status_code != 200:
             raise ProxyException(
                 message=f"JWKS endpoint {inner_jwks_uri} returned status {inner.status_code}",
@@ -940,7 +972,7 @@ async def process_sso_jwt_access_token(
         import jwt
 
         try:
-            _decode_sso_jwt_unverified(access_token_str)
+            _probe_sso_jwt_shape(access_token_str)
         except jwt.exceptions.DecodeError:
             verbose_proxy_logger.debug(
                 "Access token is not a valid JWT (possibly an opaque token), skipping JWT-based extraction"

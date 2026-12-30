@@ -1,12 +1,19 @@
 import json
 import re
-from typing import Any, Collection, Dict, List, Optional
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    List,
+    Optional,
+    cast,
+)
 
-import orjson
 from fastapi import Request, UploadFile, status
+from pydantic import TypeAdapter
+from python_multipart.multipart import parse_options_header
 
 from litellm._logging import verbose_proxy_logger
-from litellm.constants import MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB
 from litellm.proxy._types import ProxyException
 from litellm.proxy.common_utils.callback_utils import (
     get_metadata_variable_name_from_kwargs,
@@ -14,6 +21,8 @@ from litellm.proxy.common_utils.callback_utils import (
 from litellm.types.router import Deployment
 
 _FORM_CONTENT_TYPES: frozenset[str] = frozenset({"application/x-www-form-urlencoded", "multipart/form-data"})
+_STARLETTE_FORM_MEDIA_TYPES: frozenset[bytes] = frozenset(media_type.encode() for media_type in _FORM_CONTENT_TYPES)
+_DECODED_JSON: TypeAdapter[object] = TypeAdapter(object)
 
 
 def _normalize_media_type(content_type: str) -> str:
@@ -34,9 +43,62 @@ def _is_form_content_type(content_type: str) -> bool:
     return _normalize_media_type(content_type) in _FORM_CONTENT_TYPES
 
 
+def _is_unparsed_form_label(content_type: str) -> bool:
+    """True for a label Starlette treats as form (after RFC 7231 case-folding)
+    but whose non-canonical casing ``parse_options_header`` does not recognize,
+    so ``request.form()`` returns empty FormData without consuming the body.
+
+    The auth pre-read must parse such a body the way the route handler does
+    (raw JSON), or caller-controlled fields could smuggle past the checks that
+    run at authentication time.
+    """
+    return (
+        _is_form_content_type(content_type) and parse_options_header(content_type)[0] not in _STARLETTE_FORM_MEDIA_TYPES
+    )
+
+
 def _is_json_content_type(content_type: str) -> bool:
     """True iff the body should be parsed as JSON."""
     return _normalize_media_type(content_type) == "application/json"
+
+
+def _invalid_json_payload(error: str) -> ProxyException:
+    return ProxyException(
+        message=f"Invalid JSON payload: {error}",
+        type="invalid_request_error",
+        param="request_body",
+        code=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def _is_utf8(body: bytes) -> bool:
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _is_utf8_encodable(parsed: object) -> bool:
+    try:
+        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    except (UnicodeEncodeError, RecursionError):
+        return False
+    return True
+
+
+def _parse_json_body(body: bytes) -> object:
+    try:
+        parsed = _DECODED_JSON.validate_python(json.loads(body))
+    except (ValueError, RecursionError) as e:
+        if _is_utf8(body):
+            raise _invalid_json_payload(str(e))
+        return {}
+    if json.detect_encoding(body) == "utf-8" and _is_utf8(body):
+        return parsed
+    if not _is_utf8_encodable(parsed):
+        raise _invalid_json_payload("body decodes to text that is not valid UTF-8")
+    return parsed
 
 
 async def _read_request_body(request: Optional[Request]) -> Dict:
@@ -61,7 +123,7 @@ async def _read_request_body(request: Optional[Request]) -> Dict:
         _request_headers: dict = _safe_get_request_headers(request=request)
         content_type = _request_headers.get("content-type", "")
 
-        if _is_form_content_type(content_type):
+        if _is_form_content_type(content_type) and not _is_unparsed_form_label(content_type):
             try:
                 form_data = await request.form()
             except Exception as e:
@@ -82,56 +144,16 @@ async def _read_request_body(request: Optional[Request]) -> Dict:
             if "metadata" in parsed_body and isinstance(parsed_body["metadata"], str):
                 parsed_body["metadata"] = json.loads(parsed_body["metadata"])
         else:
-            # Read the request body
             body = await request.body()
-
-            # Return empty dict if body is empty or None
-            if not body:
-                parsed_body = {}
-            else:
-                try:
-                    parsed_body = orjson.loads(body)
-                except orjson.JSONDecodeError as e:
-                    # The surrogate-repair fallback below runs two full-body re.sub
-                    # passes, which block the event loop on multi-MB malformed bodies.
-                    # Above the configured size, skip the repair and raise the 400 now.
-                    repair_limit_bytes = MAX_REQUEST_BODY_SIZE_TO_REPAIR_MB * 1024 * 1024
-                    if repair_limit_bytes > 0 and len(body) > repair_limit_bytes:
-                        verbose_proxy_logger.error(f"Invalid JSON payload received: {str(e)}")
-                        raise ProxyException(
-                            message=f"Invalid JSON payload: {str(e)}",
-                            type="invalid_request_error",
-                            param="request_body",
-                            code=status.HTTP_400_BAD_REQUEST,
-                        )
-
-                    # First try the standard json module which is more forgiving
-                    # First decode bytes to string if needed
-                    body_str = body.decode("utf-8") if isinstance(body, bytes) else body
-
-                    # Replace invalid surrogate pairs
-                    # This regex finds incomplete surrogate pairs
-                    body_str = re.sub(r"[\uD800-\uDBFF](?![\uDC00-\uDFFF])", "", body_str)
-                    # This regex finds low surrogates without high surrogates
-                    body_str = re.sub(r"(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]", "", body_str)
-
-                    try:
-                        parsed_body = json.loads(body_str)
-                    except json.JSONDecodeError:
-                        # If both orjson and json.loads fail, throw a proper error
-                        verbose_proxy_logger.error(f"Invalid JSON payload received: {str(e)}")
-                        raise ProxyException(
-                            message=f"Invalid JSON payload: {str(e)}",
-                            type="invalid_request_error",
-                            param="request_body",
-                            code=status.HTTP_400_BAD_REQUEST,
-                        )
+            parsed_body = cast(  # cast-ok: non-object JSON passes through unchanged, pass-through routes rely on it
+                Dict[str, object], _parse_json_body(body) if body else {}
+            )
 
         # Cache the parsed result
         _safe_set_request_parsed_body(request=request, parsed_body=parsed_body)
         return parsed_body
 
-    except (json.JSONDecodeError, orjson.JSONDecodeError, ProxyException) as e:
+    except (json.JSONDecodeError, ProxyException) as e:
         # Re-raise ProxyException as-is
         verbose_proxy_logger.error(f"Invalid JSON payload received: {str(e)}")
         raise
@@ -272,6 +294,13 @@ async def get_form_data(request: Request) -> Dict[str, Any]:
 
     Handles when OpenAI SDKs pass form keys as `timestamp_granularities[]="word"` instead of `timestamp_granularities=["word", "sentence"]`
     """
+    content_type = request.headers.get("content-type", "")
+    if _is_unparsed_form_label(content_type):
+        # Non-canonical multipart casing: request.form() returns empty
+        # FormData without consuming the body. Fall through to the shared
+        # JSON parser so handlers see the same payload the auth pre-read
+        # validated.
+        return await _read_request_body(request)
     form = await request.form()
     form_data = dict(form)
     parsed_form_data: dict[str, Any] = {}
@@ -339,6 +368,11 @@ async def get_request_body(request: Request) -> Dict[str, Any]:
         if _is_json_content_type(content_type):
             return await _read_request_body(request)
         elif _is_form_content_type(content_type):
+            if _is_unparsed_form_label(content_type):
+                # Non-canonical multipart casing: request.form() would return
+                # empty FormData without consuming the body. Parse the raw
+                # body as JSON so the handler sees what the auth pre-read saw.
+                return await _read_request_body(request)
             return await get_form_data(request)
         else:
             raise ValueError(f"Unsupported content type: {content_type}")

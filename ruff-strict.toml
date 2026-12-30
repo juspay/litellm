@@ -31,3 +31,6 @@ max-args = 5
 "typing_extensions.TypeGuard".msg = "Same as typing.TypeGuard."
 "typing.TypeIs".msg = "Unverified narrowing (the body is trusted). Parse into a concrete type instead."
 "typing_extensions.TypeIs".msg = "Same as typing.TypeIs."
+# GHSA-rr9w-vmjp-9cg9: ImageMath integer divide/modulo crashes the process on crafted
+# mode-I images and no fixed Pillow exists yet. Nothing uses it; keep it that way.
+"PIL.ImageMath".msg = "Unpatched crash in ImageMath divide/modulo (GHSA-rr9w-vmjp-9cg9). Do the pixel math another way."

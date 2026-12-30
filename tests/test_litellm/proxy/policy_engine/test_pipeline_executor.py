@@ -10,9 +10,6 @@ import pytest
 
 import litellm
 from litellm.integrations.custom_guardrail import CustomGuardrail
-from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import (
-    CustomCodeGuardrail,
-)
 from litellm.proxy.policy_engine.pipeline_executor import PipelineExecutor
 from litellm.types.proxy.policy_engine.pipeline_types import (
     GuardrailPipeline,
@@ -219,11 +216,7 @@ async def test_block_carries_original_guardrail_exception():
 
     pipeline = GuardrailPipeline(
         mode="pre_call",
-        steps=[
-            PipelineStep(
-                guardrail="moderation-filter", on_fail="block", on_pass="allow"
-            )
-        ],
+        steps=[PipelineStep(guardrail="moderation-filter", on_fail="block", on_pass="allow")],
     )
 
     original_callbacks = litellm.callbacks.copy()
@@ -269,10 +262,7 @@ async def test_unsupported_mode_yields_error_outcome_without_exception():
         assert guard.calls == 0
         assert result.terminal_action == "block"
         assert result.step_results[0].outcome == "error"
-        assert (
-            "Unsupported pipeline mode: during_call"
-            in result.step_results[0].error_detail
-        )
+        assert "Unsupported pipeline mode: during_call" in result.step_results[0].error_detail
         assert result.original_exception is None
     finally:
         litellm.callbacks = original_callbacks
@@ -321,58 +311,6 @@ async def test_passthrough_guardrail_failure_can_pipeline_block():
         assert result.step_results[0].outcome == "fail"
         assert result.step_results[0].action_taken == "block"
         assert result.error_message == "Content policy violation"
-    finally:
-        litellm.callbacks = original_callbacks
-
-
-@pytest.mark.asyncio
-async def test_custom_code_guardrail_failure_can_pipeline_block():
-    """
-    Pipeline: custom code guardrail (on_fail: block)
-    Expected: custom code keeps its standalone passthrough block behavior, and
-    the pipeline converts that guardrail intervention into a block action.
-    """
-    custom_guard = CustomCodeGuardrail(
-        guardrail_name="custom-code-filter",
-        custom_code=(
-            "def apply_guardrail(inputs, request_data, input_type):\n"
-            '    return block("SSN detected")\n'
-        ),
-    )
-
-    pipeline = GuardrailPipeline(
-        mode="pre_call",
-        steps=[
-            PipelineStep(
-                guardrail="custom-code-filter",
-                on_fail="block",
-                on_pass="allow",
-            ),
-        ],
-    )
-
-    original_callbacks = litellm.callbacks.copy()
-    litellm.callbacks = [custom_guard]
-
-    try:
-        result = await PipelineExecutor.execute_steps(
-            steps=pipeline.steps,
-            mode=pipeline.mode,
-            data={
-                "model": "fake-model",
-                "messages": [{"role": "user", "content": "123-45-6789"}],
-            },
-            user_api_key_dict=MagicMock(),
-            call_type="completion",
-            policy_name="content-safety",
-        )
-
-        assert result.terminal_action == "block"
-        assert len(result.step_results) == 1
-        assert result.step_results[0].guardrail_name == "custom-code-filter"
-        assert result.step_results[0].outcome == "fail"
-        assert result.step_results[0].action_taken == "block"
-        assert result.error_message == "SSN detected"
     finally:
         litellm.callbacks = original_callbacks
 

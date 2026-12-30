@@ -162,7 +162,6 @@ try:
 
     import backoff
     import fastapi
-    import orjson
     import yaml  # type: ignore
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 except ImportError as e:
@@ -616,7 +615,6 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
-    ORJSONResponse,
     RedirectResponse,
     StreamingResponse,
 )
@@ -7017,7 +7015,7 @@ def _fast_serialize_simple_model_response_stream(
     for top_level_key in ("id", "object", "created"):
         if payload[top_level_key] is None:
             payload.pop(top_level_key)
-    return orjson.dumps(payload)
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
 
 
 def _serialize_streaming_chunk(chunk: BaseModel) -> Union[str, bytes]:
@@ -9010,25 +9008,25 @@ async def completion(
 @router.post(
     "/v1/embeddings",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["embeddings"],
 )
 @router.post(
     "/embeddings",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["embeddings"],
 )
 @router.post(
     "/engines/{model:path}/embeddings",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["embeddings"],
 )  # azure compatible endpoint
 @router.post(
     "/openai/deployments/{model:path}/embeddings",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["embeddings"],
 )  # azure compatible endpoint
 async def embeddings(
@@ -9141,13 +9139,13 @@ async def embeddings(
 @router.post(
     "/v1/moderations",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["moderations"],
 )
 @router.post(
     "/moderations",
     dependencies=[Depends(user_api_key_auth)],
-    response_class=ORJSONResponse,
+    response_class=JSONResponse,
     tags=["moderations"],
 )
 async def moderations(
@@ -9168,9 +9166,7 @@ async def moderations(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -9304,9 +9300,7 @@ async def audio_speech(
     data: Dict = {}
     live_audio: HttpxBinaryResponseContent | None = None
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -9449,7 +9443,6 @@ async def audio_transcriptions(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
         form_data = await get_form_data(request)
         data = {key: value for key, value in form_data.items() if key != "file"}
 
@@ -9803,7 +9796,6 @@ async def get_assistants(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
         await request.body()
 
         # Include original request and headers in the data
@@ -9895,9 +9887,7 @@ async def create_assistant(
     global proxy_logging_obj
     data = {}  # ensure data always dict
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -9988,8 +9978,6 @@ async def delete_assistant(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
             data=data,
@@ -10078,7 +10066,6 @@ async def create_threads(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
         await request.body()
 
         # Include original request and headers in the data
@@ -10259,9 +10246,7 @@ async def add_messages(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        # Use orjson to parse JSON data, orjson speeds up requests significantly
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
 
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
@@ -10441,8 +10426,7 @@ async def run_thread(
     global proxy_logging_obj
     data: Dict = {}
     try:
-        body = await request.body()
-        data = orjson.loads(body)
+        data = await _read_request_body(request=request)
         # Include original request and headers in the data
         data = await add_litellm_data_to_request(
             data=data,

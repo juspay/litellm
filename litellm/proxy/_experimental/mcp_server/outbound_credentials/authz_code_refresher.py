@@ -11,7 +11,7 @@ across replicas - is the wrapping store's distributed single-flight, not this re
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from litellm._logging import verbose_logger
@@ -27,7 +27,12 @@ if TYPE_CHECKING:
     from litellm.types.mcp_server.mcp_server_manager import MCPServer
 
 ServerLookup = Callable[[str], "MCPServer | None"]
-TokenEndpointPost = Callable[[str, dict[str, str], dict[str, str]], Awaitable["dict[str, object] | None"]]
+
+
+class TokenEndpointPost(Protocol):
+    async def __call__(
+        self, url: str, form: dict[str, str], headers: dict[str, str], /, *, preapproved: bool
+    ) -> dict[str, object] | None: ...
 
 
 class CredentialPersist(Protocol):
@@ -105,7 +110,12 @@ class AuthorizationCodeRefresher:
             "refresh_token": token.refresh_token,
             **client_auth.body,
         }
-        body = await self._token_endpoint(server.token_url, form, client_auth.headers)
+        body = await self._token_endpoint(
+            server.token_url,
+            form,
+            client_auth.headers,
+            preapproved=server.token_url in server.preapproved_oauth_endpoints,
+        )
         if body is None:
             return None
         access_token = body.get("access_token")

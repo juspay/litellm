@@ -1266,3 +1266,142 @@ async def test_track_cost_callback_enriches_user_id_for_mcp_style_metadata():
             kwargs["litellm_params"]["metadata"]["user_api_key_user_id"]
             == "mcp-user@example.com"
         )
+
+
+def _chat_request(body: dict):
+    import json
+
+    from fastapi import Request
+
+    raw_body = json.dumps(body).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": raw_body, "more_body": False}
+
+    return Request(
+        scope={
+            "type": "http",
+            "method": "POST",
+            "path": "/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive=receive,
+    )
+
+
+@pytest.fixture
+def proxy_with_spend_log_sinks(monkeypatch):
+    import litellm
+    import litellm.proxy.proxy_server as proxy_server
+    from litellm.caching import DualCache
+    from litellm.proxy._types import ProxyErrorTypes, ProxyException
+    from litellm.proxy.utils import ProxyLogging
+
+    proxy_logging_obj = ProxyLogging(user_api_key_cache=DualCache())
+    sinks = MagicMock(update_database=AsyncMock(), _insert_spend_log_to_db=AsyncMock())
+    proxy_logging_obj.db_spend_update_writer = sinks
+    monkeypatch.setattr(proxy_server, "proxy_logging_obj", proxy_logging_obj)
+    monkeypatch.setattr(proxy_server, "prisma_client", MagicMock())
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", DualCache())
+    monkeypatch.setattr(proxy_server, "master_key", "sk-master-key")
+    monkeypatch.setattr(proxy_server, "general_settings", {})
+    monkeypatch.setattr(proxy_server, "user_custom_auth", None)
+    monkeypatch.setattr(proxy_server, "disable_spend_logs", False)
+    monkeypatch.setattr(litellm, "callbacks", [_ProxyDBLogger()])
+
+    async def key_not_found(hashed_token: str):
+        raise ProxyException(
+            message="not found",
+            type=ProxyErrorTypes.token_not_found_in_db,
+            param="key",
+            code=401,
+        )
+
+    with patch(
+        "litellm.proxy.auth.resolvers.store.IdentityStore._resolve_key",
+        side_effect=key_not_found,
+    ):
+        yield sinks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_key", ["Bearer sk-not-a-real-key", "Bearer not-even-a-virtual-key", ""])
+async def test_request_failing_authentication_writes_no_spend_log(proxy_with_spend_log_sinks, api_key):
+    from litellm.proxy._types import ProxyException
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+
+    request = _chat_request(
+        {
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "hi"}],
+            "user": "attacker",
+            "metadata": {
+                "user_api_key": "forged",
+                "tags": [{"injected": True}],
+                "user_agent": {"injected": True},
+            },
+        }
+    )
+
+    with pytest.raises(ProxyException) as raised:
+        await user_api_key_auth(request=request, api_key=api_key)
+
+    assert str(raised.value.code) == "401"
+    proxy_with_spend_log_sinks.update_database.assert_not_called()
+    proxy_with_spend_log_sinks._insert_spend_log_to_db.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_failure_hook_still_records_authenticated_failures():
+    from litellm.proxy.auth.auth_utils import mark_authentication_failure
+
+    logger = _ProxyDBLogger()
+    authenticated_failure = Exception("budget exceeded")
+    unauthenticated_failure = Exception("invalid key")
+    mark_authentication_failure(unauthenticated_failure)
+
+    with patch(
+        "litellm.proxy.db.db_spend_update_writer.DBSpendUpdateWriter.update_database",
+        new_callable=AsyncMock,
+    ) as mock_update_database:
+        for exception in (unauthenticated_failure, authenticated_failure):
+            await logger.async_post_call_failure_hook(
+                request_data={"model": "gpt-4o-mini", "metadata": {}},
+                original_exception=exception,
+                user_api_key_dict=UserAPIKeyAuth(api_key="hashed", request_route="/chat/completions"),
+            )
+
+    mock_update_database.assert_called_once()
+    assert mock_update_database.call_args.kwargs["completion_response"] is authenticated_failure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key_fields, writes_spend_log",
+    [
+        ({"blocked": True}, False),
+        ({"expires": "2000-01-01T00:00:00+00:00"}, False),
+        ({"models": ["gpt-4o"]}, True),
+    ],
+)
+async def test_only_refusals_of_the_credential_skip_the_spend_log(
+    proxy_with_spend_log_sinks, key_fields, writes_spend_log
+):
+    from litellm.proxy._types import ProxyException
+    from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+    from litellm.proxy.common_utils.token_hash_utils import hash_token
+
+    raw_key = "sk-real-key"
+    key_object = UserAPIKeyAuth(token=hash_token(raw_key), user_id="key-owner", **key_fields)
+    request = _chat_request({"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]})
+
+    with patch(
+        "litellm.proxy.auth.resolvers.store.IdentityStore._resolve_key",
+        new_callable=AsyncMock,
+        return_value=key_object,
+    ):
+        with pytest.raises(ProxyException):
+            await user_api_key_auth(request=request, api_key=f"Bearer {raw_key}")
+
+    assert proxy_with_spend_log_sinks.update_database.called is writes_spend_log

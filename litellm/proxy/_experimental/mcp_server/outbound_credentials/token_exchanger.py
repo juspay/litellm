@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Protocol
 
 from litellm._logging import verbose_logger
@@ -64,11 +64,15 @@ _NON_ACCESS_ISSUED_TOKEN_TYPES = frozenset(
     }
 )
 
+
 # The IdP returns an opaque JSON object; the post adapter hands it over untyped and the exchanger
 # validates each field, so no Any leaks past this seam (None == any transport/HTTP failure). The
 # second dict is the form body; the third is the client-auth headers (HTTP Basic for
 # client_secret_basic, empty for client_secret_post).
-ExchangeHttpPost = Callable[[str, "dict[str, str]", "dict[str, str]"], Awaitable["dict[str, object] | None"]]
+class ExchangeHttpPost(Protocol):
+    async def __call__(
+        self, url: str, form: dict[str, str], headers: dict[str, str], /, *, preapproved: bool
+    ) -> dict[str, object] | None: ...
 
 
 class SubjectTokenRejected(Exception):
@@ -229,7 +233,9 @@ class Rfc8693TokenExchanger:
             verbose_logger.debug(
                 "Exchanging token for MCP server %s at %s (audience=%s)", server_id, endpoint, config.audience
             )
-            body = await self._http_post(endpoint, form, client_auth.headers)
+            body = await self._http_post(
+                endpoint, form, client_auth.headers, preapproved=config.token_exchange_endpoint_preapproved
+            )
             if body is None:
                 return None
             token = self._token_from_body(body)
