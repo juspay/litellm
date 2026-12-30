@@ -5,11 +5,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from litellm.proxy._types import LitellmUserRoles, ProxyException, UserAPIKeyAuth
+from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
 from litellm.proxy.management_endpoints.model_management_endpoints import add_new_model, patch_model, update_db_model
 from litellm.proxy.management_helpers.thinking_effort_groups import check_new_model, config_members, db_member
-from litellm.types.router import Deployment, ModelInfo, updateDeployment
+from litellm.types.router import Deployment, ModelInfo, updateDeployment, updateLiteLLMParams
 
 VLLM = {"model": "hosted_vllm/glm", "api_base": "http://gpu/v1"}
+
+
+@pytest.fixture(autouse=True)
+def _salt_key(monkeypatch):
+    monkeypatch.setenv("LITELLM_SALT_KEY", "sk-test-salt")
+
+
 ADMIN = UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN, user_id="admin")
 
 
@@ -21,11 +29,11 @@ def _info(options=None, default=None, **extra):
 GLM = _info(["none", "high", "max"], "high")
 
 
-def _row(model_id, name, info):
+def _row(model_id, name, info, params=VLLM):
     data = {
         "model_id": model_id,
         "model_name": name,
-        "litellm_params": dict(VLLM),
+        "litellm_params": dict(params),
         "model_info": {"id": model_id, **info},
     }
     row = MagicMock(**data)
@@ -206,6 +214,50 @@ async def test_edit_is_rejected_and_nothing_is_saved(proxy, fields, config, frag
         await _patch("1", **fields)
     assert fragment in error.value.message
     assert prisma.table.updates == {} and prisma.tx_table.updates == {}
+
+
+CLOUD = {"model": "openrouter/glm"}
+
+
+def _encrypted(params):
+    return {
+        k: encrypt_value_helper(v, context=f"LiteLLM_ProxyModelTable:litellm_params.{k}") for k, v in params.items()
+    }
+
+
+TO_VLLM = {"litellm_params": updateLiteLLMParams(**VLLM)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params, info, fields",
+    [
+        (CLOUD, {}, TO_VLLM),
+        (VLLM, GLM, {"model_info": ModelInfo(id="1", thinking_effort_options=None)}),
+        (VLLM, {"mode": "embedding"}, {"model_info": ModelInfo(id="1", mode="chat")}),
+    ],
+)
+async def test_edit_cannot_leave_a_self_hosted_model_without_options(proxy, params, info, fields):
+    prisma = proxy(_row("1", "glm", info, _encrypted(params)))
+    with pytest.raises(ProxyException) as error:
+        await _patch("1", **fields)
+    assert "is required for self-hosted" in error.value.message
+    assert prisma.table.updates == {} and prisma.tx_table.updates == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params, info, fields",
+    [
+        (VLLM, {}, {"litellm_params": updateLiteLLMParams(api_base="http://gpu2/v1")}),
+        (CLOUD, GLM, {"model_info": ModelInfo(id="1", thinking_effort_options=None)}),
+        (CLOUD, {}, {**TO_VLLM, "model_info": ModelInfo(id="1", **GLM)}),
+    ],
+)
+async def test_edit_that_does_not_drop_required_options_is_saved(proxy, params, info, fields):
+    prisma = proxy(_row("1", "glm", info, _encrypted(params)))
+    await _patch("1", **fields)
+    assert set(prisma.table.updates) == {"1"}
 
 
 @pytest.mark.parametrize(

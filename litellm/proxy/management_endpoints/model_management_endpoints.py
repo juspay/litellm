@@ -37,7 +37,7 @@ from litellm.proxy._types import (
     UserAPIKeyAuth,
 )
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
-from litellm.proxy.common_utils.encrypt_decrypt_utils import encrypt_value_helper
+from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_value_helper, encrypt_value_helper
 from litellm.proxy.management_endpoints.common_utils import _is_user_team_admin
 from litellm.proxy.management_endpoints.team_endpoints import (
     _refresh_cached_team,
@@ -50,6 +50,7 @@ from litellm.proxy.management_endpoints.team_endpoints import (
 from litellm.proxy.management_helpers.audit_logs import create_object_audit_log
 from litellm.proxy.management_helpers.thinking_effort_groups import (
     GroupMember,
+    check_edit_keeps_required_options,
     check_new_model,
     config_members,
     db_member,
@@ -198,6 +199,21 @@ async def _thinking_effort_group_members(
     return (*from_db, *from_config)
 
 
+def _decrypted_routing_params(db_model: Deployment) -> dict[str, object]:
+    stored = db_model.litellm_params.model_dump(exclude_none=True)
+    return {
+        key: decrypt_value_helper(
+            value=stored[key],
+            key=key,
+            exception_type="debug",
+            return_original_value=True,
+            context=f"LiteLLM_ProxyModelTable:litellm_params.{key}",
+        )
+        for key in ("model", "custom_llm_provider", "api_base", "base_url", "litellm_credential_name")
+        if key in stored
+    }
+
+
 async def _plan_thinking_effort_edit(
     model_id: str, db_model: Deployment, patch_data: updateDeployment, prisma_client: PrismaClient
 ) -> tuple[tuple[GroupMember, ...], EffortPolicy | None]:
@@ -206,6 +222,16 @@ async def _plan_thinking_effort_edit(
     patch_info = patch_data.model_info.model_dump(exclude_none=True) if patch_data.model_info else {}
     patched_fields = frozenset(patch_data.model_info.model_fields_set) if patch_data.model_info else frozenset()
     new_policy = merged_policy(current_info, patch_info, patched_fields)
+
+    if new_policy is None and (patch_data.litellm_params or patch_data.model_info):
+        current_params = _decrypted_routing_params(db_model)
+        patch_params = patch_data.litellm_params.model_dump(exclude_none=True) if patch_data.litellm_params else {}
+        check_edit_keeps_required_options(
+            current_params=current_params,
+            current_info=current_info,
+            new_params={**current_params, **patch_params},
+            new_info={**current_info, **patch_info},
+        )
 
     team_id = patch_info.get("team_id") or current_info.get("team_id")
     new_name = _get_public_model_name(patch_data=patch_data, db_model=db_model)

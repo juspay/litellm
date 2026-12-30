@@ -98,6 +98,28 @@ def _require_same_as_group(name: str, policy: EffortPolicy | None, siblings: Seq
     )
 
 
+def _options_required() -> ProxyException:
+    return _rejected(
+        f"model_info.{OPTIONS_FIELD} is required for self-hosted chat models, "
+        f'e.g. ["none", "high", "max"] with {DEFAULT_FIELD}="high". '
+        "Use [] for a non-thinking model. For embedding, rerank or audio models set model_info.mode."
+    )
+
+
+def check_edit_keeps_required_options(
+    current_params: Mapping[str, object],
+    current_info: Mapping[str, object],
+    new_params: Mapping[str, object],
+    new_info: Mapping[str, object],
+) -> None:
+    if not requires_effort_options(new_params, new_info):
+        return
+    already_unset = policy_from_model_info(current_info) is None
+    if already_unset and requires_effort_options(current_params, current_info):
+        return
+    raise _options_required()
+
+
 def check_new_model(
     model_name: str,
     litellm_params: Mapping[str, object],
@@ -106,11 +128,7 @@ def check_new_model(
 ) -> None:
     policy = policy_from_model_info(model_info)
     if policy is None and requires_effort_options(litellm_params, model_info):
-        raise _rejected(
-            f"model_info.{OPTIONS_FIELD} is required for self-hosted chat models, "
-            f'e.g. ["none", "high", "max"] with {DEFAULT_FIELD}="high". '
-            "Use [] for a non-thinking model. For embedding, rerank or audio models set model_info.mode."
-        )
+        raise _options_required()
     _require_valid(policy)
     key = group_key(model_name, model_info)
     _require_same_as_group(model_name, policy, tuple(member for member in members if member.key == key))
