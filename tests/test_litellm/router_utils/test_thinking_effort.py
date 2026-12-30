@@ -218,6 +218,28 @@ def test_responses_effort():
     assert "reasoning" not in removed and "extra_body" not in removed
 
 
+@pytest.mark.parametrize(
+    "options, surface, body, applied",
+    [
+        (["low", "high"], "chat", {"reasoning_effort": "none"}, "unsupported"),
+        (["low", "high"], "responses", {"reasoning": {"effort": "none"}}, "unsupported"),
+        (["low", "high"], "responses", {"thinking": {"type": "disabled"}}, "unsupported"),
+        (["low", "high"], "chat", {"thinking": {"type": "disabled"}}, "none"),
+        (["low", "high"], "messages", {"thinking": {"type": "disabled"}}, "none"),
+        (["none", "high"], "chat", {"reasoning_effort": "none"}, "none"),
+        (["none", "high"], "responses", {"reasoning": {"effort": "none"}}, "none"),
+    ],
+)
+def test_cloud_none_is_reported_only_when_the_model_was_told(options, surface, body, applied):
+    result = _apply(body, _deployment(options, "high", model="openrouter/m"), surface)
+    assert result["metadata"]["litellm_thinking_effort"] == {"requested": "none", "applied": applied}
+
+
+def test_self_hosted_none_is_always_reported_as_none():
+    result = _apply({"reasoning_effort": "none"}, _deployment(["low", "high"], "high"))
+    assert result["metadata"]["litellm_thinking_effort"]["applied"] == "none"
+
+
 def test_config_policy_errors():
     ok = _deployment(["low", "high"], "high")
     reordered = _deployment(["high", "low"], "high")

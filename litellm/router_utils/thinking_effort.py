@@ -290,6 +290,20 @@ def _forwards_messages_untranslated(model_info: Mapping[str, object]) -> bool:
     return isinstance(endpoints, (list, tuple)) and "/v1/messages" in endpoints
 
 
+def _cloud_model_not_told(kwargs: Mapping[str, object], decision: EffortDecision, surface: Surface) -> bool:
+    if not isinstance(decision, ThinkingOff) or decision.graded:
+        return False
+    match surface:
+        case "chat":
+            return kwargs.get("thinking") is None
+        case "messages":
+            return False
+        case "responses":
+            return True
+        case _:
+            assert_never(surface)
+
+
 def _applied_label(decision: EffortDecision) -> str:
     match decision:
         case SendEffort(effort=effort):
@@ -373,7 +387,8 @@ def apply_thinking_effort(
     else:
         _write_cloud(kwargs, decision, surface)
 
-    applied = _applied_label(decision)
+    not_told = not self_hosted and _cloud_model_not_told(kwargs, decision, surface)
+    applied = "unsupported" if not_told else _applied_label(decision)
     _record(kwargs, metadata_key, requested, applied)
     if applied != requested:
         verbose_router_logger.info(
