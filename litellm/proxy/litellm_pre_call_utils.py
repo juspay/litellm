@@ -1347,7 +1347,7 @@ async def add_litellm_data_to_request(
 
     if "messages" in data:
         _requested_effort = data.pop("thinking_effort", None) or data.get("reasoning_effort")
-        if _requested_effort is None and general_settings is not None:
+        if _requested_effort is None and data.get("thinking") is None and general_settings is not None:
             _requested_effort = general_settings.get("default_thinking_effort")
         if _requested_effort is not None:
             data["reasoning_effort"] = _requested_effort

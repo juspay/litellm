@@ -232,6 +232,11 @@ async def test_add_litellm_data_to_request_injects_default_thinking_effort():
     data = await call(base, {})
     assert "reasoning_effort" not in data
 
+    for client_thinking in ({"type": "enabled", "budget_tokens": 1024}, {"type": "disabled"}):
+        data = await call({**base, "thinking": client_thinking}, {"default_thinking_effort": "high"})
+        assert "reasoning_effort" not in data
+        assert data["thinking"] == client_thinking
+
     data = await call({"model": "text-embedding-3-small", "input": "hi"}, {"default_thinking_effort": "low"})
     assert "reasoning_effort" not in data
 
